@@ -1,0 +1,11 @@
+{
+  "name": "@ce/db",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "migrate:deploy": "prisma migrate deploy"
+  },
+  "devDependencies": {
+    "prisma": "7.10.0"
+  }
+}

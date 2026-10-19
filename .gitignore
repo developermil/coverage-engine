@@ -7,3 +7,4 @@ blobs/
 out/
 *.log
 .DS_Store
+generated/

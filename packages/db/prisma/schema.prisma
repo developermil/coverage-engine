@@ -1,0 +1,201 @@
+// 04-spec §3. Tenant tables (§8) arrive with B-26.
+
+generator client {
+  provider = "prisma-client"
+  output   = "../generated/client"
+}
+
+datasource db {
+  provider = "postgresql"
+}
+
+enum DocType {
+  RESULTS
+  ANNUAL_REPORT
+  TRANSCRIPT
+  CONCALL_AUDIO
+  INVESTOR_PPT
+  OTHER
+}
+
+enum DocStatus {
+  discovered
+  fetched
+  extracted
+  analysed
+  failed
+}
+
+enum MetricMethod {
+  xbrl
+  llm
+  computed
+}
+
+enum AnalysisLayer {
+  core
+  client
+}
+
+enum SignalKind {
+  quant
+  qual
+}
+
+model Stock {
+  id        Int     @id @default(autoincrement())
+  nseSymbol String? @unique @map("nse_symbol")
+  bseCode   String? @unique @map("bse_code")
+  isin      String  @unique
+  name      String
+  sector    String?
+  active    Boolean @default(true)
+
+  documents Document[]
+  metrics   Metric[]
+  prices    PriceDaily[]
+  signals   Signal[]
+
+  @@map("stock")
+}
+
+model Document {
+  id           Int       @id @default(autoincrement())
+  stockId      Int       @map("stock_id")
+  source       String
+  sourceId     String    @map("source_id")
+  docType      DocType   @map("doc_type")
+  url          String
+  filedAt      DateTime  @map("filed_at") @db.Timestamptz
+  discoveredAt DateTime  @default(now()) @map("discovered_at") @db.Timestamptz
+  sha256       String?   @unique
+  blobPath     String?   @map("blob_path")
+  pages        Int?
+  status       DocStatus @default(discovered)
+  error        String?
+
+  stock      Stock       @relation(fields: [stockId], references: [id])
+  extraction Extraction?
+  analyses   Analysis[]
+  metrics    Metric[]
+
+  @@unique([source, sourceId])
+  @@index([status])
+  @@map("document")
+}
+
+model Extraction {
+  documentId Int     @id @map("document_id")
+  textRef    String  @map("text_ref")
+  sections   Json?
+  xbrlFacts  Json?   @map("xbrl_facts")
+  needsOcr   Boolean @default(false) @map("needs_ocr")
+  ocrUsed    Boolean @default(false) @map("ocr_used")
+  confidence Float?
+
+  document Document @relation(fields: [documentId], references: [id])
+
+  @@map("extraction")
+}
+
+model Metric {
+  id          Int          @id @default(autoincrement())
+  stockId     Int          @map("stock_id")
+  periodEnd   DateTime     @map("period_end") @db.Date
+  metricName  String       @map("metric_name")
+  value       Decimal
+  unit        String
+  sourceDocId Int?         @map("source_doc_id")
+  method      MetricMethod
+
+  stock     Stock     @relation(fields: [stockId], references: [id])
+  sourceDoc Document? @relation(fields: [sourceDocId], references: [id])
+
+  @@unique([stockId, periodEnd, metricName])
+  @@map("metric")
+}
+
+model PriceDaily {
+  stockId Int      @map("stock_id")
+  date    DateTime @db.Date
+  close   Decimal
+  volume  BigInt
+
+  stock Stock @relation(fields: [stockId], references: [id])
+
+  @@id([stockId, date])
+  @@map("price_daily")
+}
+
+model Analysis {
+  id            Int           @id @default(autoincrement())
+  documentId    Int           @map("document_id")
+  docSha256     String        @map("doc_sha256")
+  promptId      String        @map("prompt_id")
+  promptVersion Int           @map("prompt_version")
+  model         String
+  layer         AnalysisLayer @default(core)
+  scope         String        @default("core")
+  output        Json
+  tokensIn      Int           @map("tokens_in")
+  tokensOut     Int           @map("tokens_out")
+  costInr       Decimal       @map("cost_inr")
+  createdAt     DateTime      @default(now()) @map("created_at") @db.Timestamptz
+
+  document Document @relation(fields: [documentId], references: [id])
+
+  @@unique([docSha256, promptId, promptVersion, model, scope])
+  @@map("analysis")
+}
+
+model Signal {
+  id         Int        @id @default(autoincrement())
+  stockId    Int        @map("stock_id")
+  ruleId     String     @map("rule_id")
+  kind       SignalKind
+  severity   Int        @db.SmallInt
+  score      Float
+  payload    Json
+  evidence   Json?
+  detectedAt DateTime   @default(now()) @map("detected_at") @db.Timestamptz
+  digestId   Int?       @map("digest_id")
+
+  stock  Stock   @relation(fields: [stockId], references: [id])
+  digest Digest? @relation(fields: [digestId], references: [id])
+
+  @@map("signal")
+}
+
+model Digest {
+  id          Int       @id @default(autoincrement())
+  forDate     DateTime  @unique @map("for_date") @db.Date
+  htmlRef     String?   @map("html_ref")
+  sentEmailAt DateTime? @map("sent_email_at") @db.Timestamptz
+  sentSlackAt DateTime? @map("sent_slack_at") @db.Timestamptz
+  nCards      Int       @default(0) @map("n_cards")
+  footer      Json?
+
+  signals Signal[]
+
+  @@map("digest")
+}
+
+model JobRun {
+  id        Int       @id @default(autoincrement())
+  stage     String
+  startedAt DateTime  @default(now()) @map("started_at") @db.Timestamptz
+  endedAt   DateTime? @map("ended_at") @db.Timestamptz
+  ok        Boolean?
+  nIn       Int       @default(0) @map("n_in")
+  nOut      Int       @default(0) @map("n_out")
+  error     String?
+
+  @@map("job_run")
+}
+
+model LlmSpendDaily {
+  date    DateTime @id @db.Date
+  costInr Decimal  @default(0) @map("cost_inr")
+
+  @@map("llm_spend_daily")
+}
