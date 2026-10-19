@@ -11,7 +11,7 @@
 | gate | after bead | measure | PASS | ADJUST | ABORT |
 |---|---|---|---|---|---|
 | **G0 Source** | B-04 | % of 20 seed stocks for which BSE source lists ≥ 1 RESULTS filing in last 120 days, 3 runs on 2 different days | ≥ 95 % | 70–95 % → add NSE source (B-19 pulled into P0), lower rate to 0.2 rps | < 70 % → stop; decision log: paid feed or manual-upload inbox |
-| **G1 Skeleton** | B-09 | 1 stock: discover → fetch → extract → analyse → signal → email, from a fresh clone via `make demo` | email received, ≤ 10 min wall, 0 manual steps | manual step needed → fix before G2 | n/a |
+| **G1 Skeleton** | B-09 | 1 stock: discover → fetch → extract → analyse → signal → email, from a fresh clone via `pnpm demo --stock <seed>` | email received, ≤ 10 min wall, 0 manual steps | manual step needed → fix before G2 | n/a |
 | **G2 Quality & cost** | B-16 | (a) XBRL metric accuracy vs 40 hand-checked values; (b) qual evidence string-match rate; (c) cost per stock-quarter; (d) analyst marks cards useful on 20 stocks × 2 quarters backfill | a ≥ 95 %, b ≥ 90 %, c ≤ ₹15, d ≥ 60 % | a 85–95 % → add validation rules; b 75–90 % → prompt v+1; c ₹15–30 → triage tier for transcripts; d 40–60 % → raise thresholds | a < 85 % or d < 40 % → re-plan signal layer (logged decision) |
 | **G3 Scale & no-miss** | B-21 | 200 stocks, 5-day shadow run: daily cycle wall time; missed filings vs. manual check of 20 random stocks on BSE site; cards/day | ≤ 60 min, **0 misses**, 3–15 cards/day | 60–120 min → parallel fetch; 16–30 cards → raise threshold; 1 miss → root-cause + test | ≥ 2 misses after fix → hold release |
 
@@ -33,7 +33,7 @@
 - **F4 Budget overrun in results season (100+ filings/day)** → 1) priority queue: RESULTS > TRANSCRIPT > AR > other; 2) triage-tier model for first pass, analysis tier only if triage finds a candidate signal; 3) defer remainder to next day (footer shows backlog); 4) hard stop at cap (I4).
 - **F5 Email not delivered** → 1) SMTP retry ×3; 2) fallback provider if configured; 3) write HTML to `out/digests/YYYY-MM-DD.html`; 4) `ce doctor` alerts on missing `sent_email_at` by 08:00.
 - **F6 Alert flood or silence** → flood: auto-raise threshold to keep ≤ `max_cards`, overflow rows; silence on a results-heavy day (≥ 10 RESULTS docs but 0 cards) → footer warning + log for threshold review.
-- **F7 Scanned PDF** → OCR fallback (U10), confidence low, severity cap 3.
+- **F7 Scanned PDF** → scanned PDF → needs_ocr=true, listed in the digest footer, OCR deferred to B-06b (P1).
 - **F8 Duplicate docs from BSE + NSE** → sha256 dedupe (D10); near-dup (different bytes, same stock+doc_type+period within 3 days) → keep first, link second.
 
 ## Critical path & schedule
