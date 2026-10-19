@@ -1,0 +1,337 @@
+# 06 — Beads. One bead per turn. done_when must be proven by the command shown, with numeric evidence.
+# Never loosen done_when; after 3 failed attempts split the bead and ask Milind.
+
+- id: B-01
+  title: Repo scaffold, Docker Postgres, migrations, CI check
+  tier: P0
+  est_min: 60
+  req: [R13]
+  spec: "§3, §7"
+  deliverable: pyproject (uv), docker-compose (postgres, minio), alembic migration for all §3 tables, `make check` (ruff + mypy + pytest)
+  done_when: "`git clone … && make up && make check` on a fresh clone exits 0; `psql -c '\\dt'` lists 10 tables"
+  if_fails: B-01a  # split: compose only, then migrations
+
+- id: B-02
+  title: Watchlist + stock master
+  tier: P0
+  est_min: 60
+  req: [R1]
+  spec: "§3 stock, §7 watchlist.csv, CLI"
+  deliverable: "`ce watchlist add|rm|list`, loader from CSV, ISIN↔BSE code↔NSE symbol resolution"
+  done_when: "20-stock seed CSV loads → `ce watchlist list | wc -l` = 20; tests for add/rm/duplicate ≥ 5 passing"
+  if_fails: B-02a  # manual mapping CSV, skip resolution
+  depends: [B-01]
+
+- id: B-03
+  title: BSE FilingSource (list + download), polite client
+  tier: P0
+  est_min: 90
+  req: [R2, R3]
+  spec: "§2 FilingSource, D1, U3, U6"
+  deliverable: src/sources/bse.py with rate limit 0.5 rps, retries, recorded-fixture tests + 1 live integration test (marked `live`)
+  done_when: "`pytest -m live -k bse` lists ≥ 1 filing for 3 of 3 sample stocks and downloads 1 PDF with sha256 logged; unit tests ≥ 6 pass offline"
+  if_fails: F1 cascade → B-19 (NSE) pulled forward
+  depends: [B-02]
+
+- id: B-04
+  title: DocType classifier + Discover stage
+  tier: P0
+  est_min: 60
+  req: [R2, R12]
+  spec: "§2 Classifier, §1 Discover"
+  deliverable: rule-based classifier (category + title regex), `ce run discover --since`, writes `document` rows (status=discovered), `job_run` row
+  done_when: "On a labelled set of 100 real announcement titles: RESULTS/TRANSCRIPT/ANNUAL_REPORT/CONCALL_AUDIO recall ≥ 95 %, precision ≥ 90 %; re-running discover inserts 0 new rows"
+  if_fails: add LLM-triage fallback for UNKNOWN titles (B-04a)
+  depends: [B-03]
+  gate_after: G0
+
+- id: B-05
+  title: Fetch + blob store + dedupe
+  tier: P0
+  est_min: 90
+  req: [R3, R12]
+  spec: "§3 document, D10, F8"
+  deliverable: "`ce run fetch`; sha256 unique; status discovered→fetched|failed with error"
+  done_when: "Fetch of 30 discovered docs: ≥ 28 fetched, all failures have error text; second run downloads 0 bytes; duplicate-hash test passes"
+  if_fails: F1 cascade
+  depends: [B-04]
+
+- id: B-06
+  title: Extractor — PDF text, sections, OCR fallback
+  tier: P0
+  est_min: 90
+  req: [R4]
+  spec: "§2 Extractor, U7, U10, F7"
+  deliverable: pymupdf text per page; section splitter for AR (auditor report, MD&A, borrowings, RPT, contingent liabilities); OCR when chars/page < 200
+  done_when: "On 10 fixture PDFs (3 results, 3 transcripts, 3 ARs, 1 scanned): non-empty text 10/10; AR section splitter finds auditor report in 3/3; scanned file has ocr_used=true"
+  if_fails: B-06a  # drop section splitting, cap pages
+  depends: [B-05]
+
+- id: B-07
+  title: XBRL financial facts → metric table
+  tier: P0
+  est_min: 90
+  req: [R6]
+  spec: "§3 metric, U4, D5"
+  deliverable: parser for Ind-AS results XBRL → revenue, EBITDA (computed), PAT, EPS, finance cost, total borrowings (when present); method=xbrl
+  done_when: "For 5 stocks × 2 quarters (1 quarter in the pre-Mar-2025 Reg 33 format, 1 in Integrated Filing format), 8 metrics each: ≥ 76/80 match hand-checked values within 0.5 %; consolidated chosen when both exist (test); banks/NBFC/insurers detected and skipped with reason logged"
+  if_fails: F2 cascade (LLM table extraction, B-07a)
+  depends: [B-05]
+
+- id: B-08
+  title: Bhavcopy prices + P/E, market cap computation
+  tier: P0
+  est_min: 60
+  req: [R6]
+  spec: "§3 price_daily, U5"
+  deliverable: daily EOD price ingest; TTM PAT; P/E series method=computed
+  done_when: "P/E for 5 stocks on 3 dates within 3 % of a manual calculation; ingest is idempotent (2nd run inserts 0)"
+  if_fails: use a free alternate EOD source behind same interface (B-08a)
+  depends: [B-07]
+
+- id: B-09
+  title: Walking skeleton — LLM client, one prompt, one rule, plain email
+  tier: P0
+  est_min: 75
+  req: [R4, R7, R8, R9]
+  spec: "§1 end-to-end, D4, D8"
+  deliverable: LLMClient (one provider) with JSON-schema validation; `results_summary` v1; `pat_surprise` rule; minimal HTML email via SMTP; `make demo STOCK=X`
+  done_when: "From fresh clone `make demo STOCK=<seed>` backfills 5 quarters for that stock (needed for YoY) and delivers an email in ≤ 10 min containing ≥ 1 signal with a working source link; spend logged > 0"
+  if_fails: split into B-09a (LLM+schema) and B-09b (email)
+  depends: [B-06, B-08]
+  gate_after: G1
+
+- id: B-10
+  title: Prompt registry (YAML, versioned, hot-reload)
+  tier: P0
+  est_min: 90
+  req: [R4, R5]
+  spec: "§4, D6, I2, I7"
+  deliverable: loader + validator for prompts/*.yaml; templating; analysis keyed by (sha, prompt@ver, model)
+  done_when: "Adding a new YAML file is picked up by next `ce run analyse` with 0 code changes (test); invalid YAML rejected with message; bumping version re-analyses exactly the affected docs (count asserted)"
+  if_fails: B-10a  # no hot reload, restart required
+  depends: [B-09]
+
+- id: B-11
+  title: Seed prompts — results, transcript, AR flags
+  tier: P0
+  est_min: 90
+  req: [R4, R7]
+  spec: "§4 seed prompts, §5 qual signals"
+  deliverable: results_summary v2, transcript_analysis v1, annual_report_flags v1 with output schemas
+  done_when: "On 6 fixture docs: schema-valid output 6/6 within 1 repair retry; every qual signal has evidence_page + quote"
+  if_fails: F3 cascade
+  depends: [B-10]
+
+- id: B-12
+  title: Evidence matcher (I3)
+  tier: P0
+  est_min: 45
+  req: [R11]
+  spec: "§5 evidence, I3"
+  deliverable: fuzzy (normalised whitespace, ≥ 0.9 ratio) quote match against page ±1
+  done_when: "Test set of 30 quotes (20 real, 10 fabricated): 20/20 real matched, 10/10 fabricated rejected"
+  if_fails: exact-match only + page tolerance ±2
+  depends: [B-06]
+
+- id: B-13
+  title: Quant signal rules (all 7) + config thresholds
+  tier: P0
+  est_min: 90
+  req: [R6, R7]
+  spec: "§5 table, I6"
+  deliverable: rules in src/signals/rules/*.py, thresholds from signals.yaml
+  done_when: "Each rule has ≥ 2 firing and ≥ 2 non-firing synthetic tests (≥ 28 tests pass); LLM-method metrics never yield severity ≥ 4 (test); a rule with insufficient history returns None, never fires (7/7 tests)"
+  if_fails: ship 4 core rules (pat_surprise, margin_shift, debt_change, pe_rerating), move rest to P1
+  depends: [B-08]
+
+- id: B-14
+  title: Budget guard + priority queue
+  tier: P0
+  est_min: 60
+  req: [R4, R13]
+  spec: "I4, F4, A9"
+  deliverable: spend ledger, refusal at cap, priority RESULTS > TRANSCRIPT > AR > OTHER, deferred backlog
+  done_when: "Simulated 150-doc day with cap ₹50: spend ≤ ₹50.00, all RESULTS processed before any AR, backlog count reported = unprocessed count"
+  if_fails: hard cap only, no priority
+  depends: [B-10]
+
+- id: B-15
+  title: Scoring + scenario writer
+  tier: P0
+  est_min: 60
+  req: [R7, R8]
+  spec: "§5 score, D9, §4 scenario_writer"
+  deliverable: stock score with recency decay; scenario_writer prompt producing bull/base/bear + what-to-check
+  done_when: "Score unit tests (≥ 6) pass; scenario output schema-valid for 5/5 sample stocks and contains no numeric point price target (regex test)"
+  if_fails: drop scenarios to template text from signals
+  depends: [B-11, B-12, B-13]
+
+- id: B-16
+  title: Digest renderer v1 + footer (R12) + backfill command
+  tier: P0
+  est_min: 90
+  req: [R8, R9, R11, R12]
+  spec: "§6"
+  deliverable: Jinja2 HTML cards, footer with failed docs/sources/spend/stale; `ce backfill --quarters 2`
+  done_when: "Backfill 20 stocks × 2 quarters completes; digest renders with ≤ 20 cards, footer lists every failed doc (count equals SQL count); email HTML passes a 600 px width check"
+  if_fails: plain-text digest
+  depends: [B-14, B-15]
+  gate_after: G2
+
+- id: B-17
+  title: Scheduler + daily cycle + idempotent digest send
+  tier: P0
+  est_min: 60
+  req: [R13]
+  spec: "A2, A3, D7, I5"
+  deliverable: APScheduler jobs (poll 2 h, bhavcopy 18:30, sweep 05:30, digest 07:30 IST); `ce serve`
+  done_when: "With a fake clock test, one simulated day triggers exactly: 9 polls, 1 bhavcopy, 1 sweep, 1 digest; sending twice for same date sends 1 email"
+  if_fails: system cron calling `ce run all`
+  depends: [B-16]
+
+- id: B-18
+  title: ce doctor + invariant checks
+  tier: P0
+  est_min: 45
+  req: [R12]
+  spec: "Invariants I1–I7"
+  deliverable: "`ce doctor` reports each invariant pass/fail, source reachability, keys, budget"
+  done_when: "Each of I1–I7 has a test that seeds a violation and doctor exits non-zero naming it (7/7)"
+  if_fails: reduce to I1, I4, I5
+  depends: [B-16]
+
+- id: B-19
+  title: NSE FilingSource + cross-source dedupe
+  tier: P1   # pulled to P0 if G0 = ADJUST
+  est_min: 90
+  req: [R2]
+  spec: "D1, F1, F8"
+  deliverable: src/sources/nse.py with session warm-up; near-dup linking
+  done_when: "Live test lists filings for 3/3 stocks; on 20 stocks, BSE+NSE union produces 0 duplicate analyses"
+  if_fails: keep BSE only, footer note
+  depends: [B-05]
+
+- id: B-20
+  title: Scale to 200 stocks — parallel fetch, perf
+  tier: P0
+  est_min: 90
+  req: [R1, R13, G1-goal]
+  spec: "§1, D7"
+  deliverable: bounded concurrency per source, batch DB writes, timings in job_run; 8-quarter metric backfill for all 200 (history needed by rev_accel and YoY rules)
+  done_when: "Full daily cycle on 200 stocks (non-results day, warm cache) ≤ 60 min wall, per-source rate limit never exceeded (asserted from logs); ≥ 190/200 non-financial stocks have ≥ 8 quarters of metrics"
+  if_fails: split stocks into 2 shifts
+  depends: [B-17]
+
+- id: B-21
+  title: 5-day shadow run + miss audit
+  tier: P0
+  est_min: 60   # active time; elapsed 5 days
+  req: [R12, G1-goal]
+  spec: "G3"
+  deliverable: audit script comparing system documents vs. manual BSE check for 20 random stocks; handoff G3
+  done_when: "0 missed RESULTS/TRANSCRIPT/AR filings across 5 days for audited stocks; cards/day within 3–15 on ≥ 4 of 5 days"
+  if_fails: root-cause each miss → regression test → rerun 2 days
+  depends: [B-20, B-18]
+  gate_after: G3
+
+# ---- P1 ----
+- id: B-22
+  title: Concall audio detection + transcription
+  tier: P1
+  est_min: 90
+  req: [R2a]
+  spec: "U2, U9"
+  deliverable: extract MP3 link from Reg 30 audio filings; faster-whisper large-v3; doc_type CONCALL_AUDIO → transcript text, labelled unverified
+  done_when: "3 real calls transcribed; transcript_analysis runs on them; result labelled 'from audio'; when official transcript later arrives, audio-derived analysis is superseded (test)"
+  if_fails: API transcription provider instead of local
+  depends: [B-11]
+
+- id: B-23
+  title: Slack delivery
+  tier: P1
+  est_min: 60
+  req: [R10]
+  spec: "§6, D8"
+  deliverable: Block Kit summary (top 10 cards) + link to HTML
+  done_when: "Test webhook receives 1 message per digest date; payload < 40 blocks; resend for same date sends 0"
+  if_fails: plain text message with link
+  depends: [B-17]
+
+- id: B-24
+  title: 1,000-stock scale + 12-quarter backfill
+  tier: P1
+  est_min: 90
+  req: [G1-goal]
+  spec: "D7"
+  deliverable: move to RQ worker pool if needed; backfill job
+  done_when: "1,000 stocks daily cycle ≤ 90 min on non-results day; backfill 12 quarters for 200 stocks completes within budget setting"
+  if_fails: keep 200 + sector rotation
+  depends: [B-21]
+
+# ---- D16 modularity (added 2026-10-18) ----
+- id: B-25
+  title: Eval set v0 — 30 labelled past filings
+  tier: P0   # MVP; done during dry run (days 7–10)
+  est_min: 90
+  req: [R4, R7]
+  spec: "§8 Eval set, D16(d)"
+  deliverable: eval/ with 30 Q1/Q2 FY27 filings (results + transcripts) and hand-labelled expected signals + 5 metrics each; `ce eval --model X`
+  done_when: "`ce eval --model <default>` prints signal recall, precision, evidence-match %, ₹ cost for 30/30 filings; numbers recorded in handoffs/G2.md"
+  if_fails: 15 filings, signals only
+  depends: [B-15]
+
+- id: B-26
+  title: Tenants + shared core cache + per-tenant digests
+  tier: P0
+  est_min: 75
+  req: [R1, R8]
+  spec: "§8 Tenancy, Cache"
+  deliverable: tenants.yaml loader, tenant_watchlist, core analysis shared across tenants, one digest per tenant
+  done_when: "2 tenants with 10 overlapping + 5 distinct stocks each: core analyses run = 25 (not 30); each tenant's digest contains only its stocks (test)"
+  if_fails: one digest per tenant with no cache sharing
+  depends: [B-16]
+
+- id: B-27
+  title: Two-layer prompts — client layer + prompt test command
+  tier: P0   # MVP-lite: client layer written by us for each tester
+  est_min: 75
+  req: [R5]
+  spec: "§8 Two-layer prompts"
+  deliverable: layer=client prompts with `extends`; client_flags; `ce prompt test --last-quarter`
+  done_when: "A client prompt adds checklist answers to its tenant's cards only; a client prompt trying to output core `qual_signals` is rejected (test); prompt test runs on 5 past filings without writing to the digest"
+  if_fails: client questions appended to core prompt (no separate pass)
+  depends: [B-26, B-10]
+
+- id: B-28
+  title: Renderer interface + Excel export
+  tier: P0   # cheap with exceljs; cut first if schedule slips
+  est_min: 60
+  req: [R8]
+  spec: "§8 Canonical digest → renderers"
+  deliverable: DigestJSON schema, DigestRenderer interface, email_html refactored onto it, xlsx attachment (one row per signal, source link column)
+  done_when: "Same DigestJSON renders email + xlsx; xlsx opens with row count = signal count and every link resolves (test)"
+  if_fails: email only; xlsx moves to P1
+  depends: [B-16]
+
+- id: B-29
+  title: Markdown notes + PPT deck renderers
+  tier: P1
+  est_min: 90
+  req: [R8]
+  spec: "§8 renderers"
+  deliverable: markdown notes per stock; pptx (pptxgenjs) one slide per card on a tenant template
+  done_when: "Deck for a 10-card digest has 10 + 1 (summary) slides, no text overflow on a 16:9 template (render check); notes file per stock with evidence links"
+  if_fails: markdown only, pptx to P2
+  depends: [B-28]
+
+- id: B-30
+  title: Model routing + approved model list
+  tier: P1
+  est_min: 60
+  req: [R4]
+  spec: "§8 Model routing, D16(d)"
+  deliverable: models.yaml, per-tenant model_policy restricted to approved list, core layer pinned to default
+  done_when: "A tenant choosing an unapproved model is rejected at load; switching a tenant's client-layer model leaves core cache hits at 100 % (test)"
+  if_fails: single default model for everyone
+  depends: [B-25, B-27]
