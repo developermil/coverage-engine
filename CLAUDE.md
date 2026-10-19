@@ -20,3 +20,16 @@ Equity research coverage engine for Indian equities. Read plan/00-context.md fir
 - Every qualitative signal must carry a page + quote that matches the extracted text.
 - Secrets live in .env (gitignored). Never log API keys.
 - No Groww code, data or internal material, ever.
+
+## LLM / API key
+- Until B-09, use a fake LLMClient in tests and code. Make no real API calls.
+- Before starting B-09 (or anything that needs a real LLM call), STOP and tell me:
+  "Time to buy $25 API credits and add ANTHROPIC_API_KEY to .env." Wait for my OK.
+- Before the B-20/B-26 backfill, STOP and tell me to top up $50 and to raise the daily budget for that run.
+- If the API returns a credit/billing error, stop the run, show the error, and do not retry in a loop.
+- Load the key only from .env via the app. Never `export` it in the shell.
+
+## Environment
+- Windows + Git Bash, VS Code, Docker Desktop on the Hyper-V backend.
+- Postgres data in a named Docker volume (no bind mounts into the project folder).
+- pnpm pinned via "packageManager" in the root package.json.
