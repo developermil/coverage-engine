@@ -7,7 +7,7 @@
   est_min: 60
   req: [R13]
   spec: "§3, §7"
-  deliverable: "pnpm workspace (root package.json with \"packageManager\": \"pnpm@12.14.0\", engines node 24, .nvmrc), docker-compose (postgres:16, minio) on named volumes, Prisma migration for all §3 tables, `pnpm check` (ESLint + tsc --noEmit + vitest)"
+  deliverable: "pnpm workspace (root package.json with \"packageManager\": \"pnpm@12.14.0\", engines node 24, .nvmrc), docker-compose (postgres:16; MinIO dropped per D18) on named volumes, Prisma migration for all §3 tables, `pnpm check` (ESLint + tsc --noEmit + vitest)"
   done_when: "`git clone … && pnpm install && pnpm db:up && pnpm db:migrate && pnpm check` on a fresh clone exits 0; `psql -c '\\dt'` lists 10 tables (excluding `_prisma_migrations`)"
   if_fails: B-01a  # split: compose only, then migrations
 
@@ -27,9 +27,9 @@
   tier: P0
   est_min: 90
   req: [R2, R3]
-  spec: "§2 FilingSource, D1, U3, U6"
-  deliverable: apps/engine/src/sources/bse.ts with rate limit 0.5 rps, retries, recorded-fixture tests + 1 live integration test (vitest project `live`, `bse.live.test.ts`)
-  done_when: "`pnpm test:live bse` lists ≥ 1 filing for 3 of 3 sample stocks and downloads 1 PDF with sha256 logged; unit tests ≥ 6 pass offline"
+  spec: "§2 FilingSource, D1, U3, U6, D18"
+  deliverable: apps/engine/src/sources/bse.ts with rate limit 0.5 rps, retries, recorded-fixture tests + 1 live integration test (vitest project `live`, `bse.live.test.ts`); ISIN↔BSE code↔NSE symbol resolution for `pnpm ce watchlist add` from official exchange master data (moved from B-02, D18)
+  done_when: "`pnpm test:live bse` lists ≥ 1 filing for 3 of 3 sample stocks and downloads 1 PDF with sha256 logged; unit tests ≥ 6 pass offline; every watchlist BSE code is verified live against BSE: the returned company name matches the CSV name for 20/20 stocks; any mismatch fails the run"
   if_fails: F1 cascade → B-19 (NSE) pulled forward
   depends: [B-02]
 
@@ -50,8 +50,8 @@
   tier: P0
   est_min: 90
   req: [R3, R12]
-  spec: "§3 document, D10, F8"
-  deliverable: "`pnpm ce run fetch`; sha256 unique; status discovered→fetched|failed with error"
+  spec: "§3 document, §7 blob store, D10, D18, F8"
+  deliverable: "`pnpm ce run fetch`; BlobStore interface + local filesystem implementation (D18); sha256 unique; status discovered→fetched|failed with error"
   done_when: "Fetch of 30 discovered docs: ≥ 28 fetched, all failures have error text; second run downloads 0 bytes; duplicate-hash test passes"
   if_fails: F1 cascade
   depends: [B-04]

@@ -135,8 +135,8 @@ Qualitative signals come from prompt `qual_signals[]`; types: `guidance_up/down`
 
 ```
 config/
-  settings.yaml   # timezone, schedule, blob URL, budget_inr_daily, max_cards, card_threshold
-  watchlist.csv   # nse_symbol,bse_code,isin  (R1)
+  settings.yaml   # timezone, schedule, blob dir, budget_inr_daily, max_cards, card_threshold
+  watchlist.csv   # nse_symbol,bse_code,isin,name  (R1; name = NSE company name, needed by stock.name)
   signals.yaml    # rule thresholds
   sources.yaml    # enabled sources, rate limits (bse: 0.5 rps), user-agent
   tenants.yaml    # §8 tenancy
@@ -172,15 +172,11 @@ services:
     environment: {POSTGRES_USER: ce, POSTGRES_PASSWORD: ce, POSTGRES_DB: ce}
     ports: ["5432:5432"]
     volumes: [ce_pgdata:/var/lib/postgresql/data]
-  minio:
-    image: minio/minio
-    command: server /data
-    ports: ["9000:9000"]
-    volumes: [ce_blobs:/data]
 volumes:
   ce_pgdata: {}
-  ce_blobs: {}
 ```
+
+**Blob store (D18).** `BlobStore` interface (`put(sha256, bytes)`, `get(path)`, `exists(sha256)`); MVP implementation = local filesystem under `BLOB_DIR` (default `data/blobs/`, gitignored), content-addressed by sha256. S3/MinIO implementation later behind the same interface.
 
 CLI: `pnpm ce watchlist add|rm|list`, `pnpm ce run <stage>|all [--since]`, `pnpm ce digest --date --dry-run`, `pnpm ce backfill --quarters 8`, `pnpm ce doctor` (checks sources reachable, DB, keys, budget), `pnpm ce serve` (scheduler + worker).
 
