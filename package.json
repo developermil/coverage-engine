@@ -14,7 +14,8 @@
     "test:live": "vitest run --project live",
     "db:up": "docker compose up -d --wait",
     "db:down": "docker compose down",
-    "db:migrate": "pnpm --filter @ce/db migrate:deploy"
+    "db:migrate": "pnpm --filter @ce/db migrate:deploy",
+    "ce": "node apps/engine/src/cli.ts"
   },
   "devDependencies": {
     "@eslint/js": "10.0.1",

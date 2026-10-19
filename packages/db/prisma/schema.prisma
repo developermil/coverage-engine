@@ -1,8 +1,11 @@
 // 04-spec §3. Tenant tables (§8) arrive with B-26.
 
 generator client {
-  provider = "prisma-client"
-  output   = "../generated/client"
+  provider            = "prisma-client"
+  output              = "../generated/client"
+  runtime             = "nodejs"
+  moduleFormat        = "esm"
+  importFileExtension = "ts"
 }
 
 datasource db {

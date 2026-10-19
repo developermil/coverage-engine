@@ -1,0 +1,22 @@
+nse_symbol,bse_code,isin,name
+# Source: NSE EQUITY_L.csv + BSE bhavcopy 2026-10-19 (joined on ISIN); results dates from NSE event calendar, Q2 FY27 board meetings 21 Oct-6 Nov 2026
+INFY,500209,INE009A01021,Infosys Limited
+COFORGE,532541,INE591G01025,Coforge Limited
+LT,500510,INE018A01030,Larsen & Toubro Limited
+CGPOWER,500093,INE067A01029,CG Power and Industrial Solutions Limited
+BEL,500049,INE263A01024,Bharat Electronics Limited
+MARUTI,532500,INE585B01010,Maruti Suzuki India Limited
+TVSMOTOR,532343,INE494B01023,TVS Motor Company Limited
+SONACOMS,543300,INE073K01018,Sona BLW Precision Forgings Limited
+ITC,500875,INE154A01025,ITC Limited
+HINDUNILVR,500696,INE030A01027,Hindustan Unilever Limited
+DABUR,500096,INE016A01026,Dabur India Limited
+CIPLA,500087,INE059A01026,Cipla Limited
+SUNPHARMA,524715,INE044A01036,Sun Pharmaceutical Industries Limited
+APOLLOHOSP,508869,INE437A01024,Apollo Hospitals Enterprise Limited
+TATASTEEL,500470,INE081A01020,Tata Steel Limited
+HINDALCO,500440,INE038A01020,Hindalco Industries Limited
+HINDPETRO,500104,INE094A01015,Hindustan Petroleum Corporation Limited
+ADANIPORTS,532921,INE742F01042,Adani Ports and Special Economic Zone Limited
+INDHOTEL,500850,INE053A01029,The Indian Hotels Company Limited
+NAVINFLUOR,532504,INE048G01026,Navin Fluorine International Limited
