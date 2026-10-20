@@ -27,9 +27,9 @@
   tier: P0
   est_min: 90
   req: [R2, R3]
-  spec: "§2 FilingSource, D1, U3, U6, D18"
+  spec: "§2 FilingSource, D1, U3, U6, D18, D19"
   deliverable: apps/engine/src/sources/bse.ts with rate limit 0.5 rps, retries, recorded-fixture tests + 1 live integration test (vitest project `live`, `bse.live.test.ts`); ISIN↔BSE code↔NSE symbol resolution for `pnpm ce watchlist add` from official exchange master data (moved from B-02, D18)
-  done_when: "`pnpm test:live bse` lists ≥ 1 filing for 3 of 3 sample stocks and downloads 1 PDF with sha256 logged; unit tests ≥ 6 pass offline; every watchlist BSE code is verified live against BSE: the returned company name matches the CSV name for 20/20 stocks; any mismatch fails the run"
+  done_when: "`pnpm test:live bse` lists ≥ 1 filing for 3 of 3 sample stocks and downloads 1 PDF with sha256 logged; unit tests ≥ 6 pass offline; every watchlist BSE code is verified live against BSE: the ISIN BSE returns equals the CSV ISIN for 20/20 stocks; any mismatch fails the run; a response with no ISIN stops the run; normalised name mismatch = warning only (D19)"
   if_fails: F1 cascade → B-19 (NSE) pulled forward
   depends: [B-02]
 

@@ -36,5 +36,5 @@ describe('database schema (B-01)', () => {
       { cwd: pkgDir, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] },
     );
     expect(migrationSql().trim()).toBe(generated.trim());
-  }, 60_000);
+  }, 180_000); // prisma CLI is slow when the full unit suite runs in parallel
 });

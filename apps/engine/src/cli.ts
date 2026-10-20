@@ -1,14 +1,16 @@
 import { readFileSync } from 'node:fs';
 import { parseArgs } from 'node:util';
 import { createDb } from '@ce/db';
+import { BseSource } from './sources/bse.ts';
 import { parseWatchlistCsv } from './watchlist/csv.ts';
 import { PrismaStockRepo } from './watchlist/prisma-repo.ts';
+import { resolveFromBse } from './watchlist/resolve.ts';
 import { Watchlist, WatchlistError } from './watchlist/watchlist.ts';
 
 const USAGE = `usage:
   ce watchlist list
   ce watchlist load [config/watchlist.csv]
-  ce watchlist add --nse <SYMBOL> --bse <CODE> --isin <ISIN> --name <NAME>
+  ce watchlist add --nse <SYMBOL> --bse <CODE> [--isin <ISIN>] [--name <NAME>]   (ISIN/name looked up on BSE)
   ce watchlist rm <SYMBOL|CODE|ISIN>`;
 
 async function main(argv: string[]): Promise<number> {
@@ -36,7 +38,10 @@ async function main(argv: string[]): Promise<number> {
         return 0;
       }
       case 'add': {
-        const s = await wl.add({ nseSymbol: values.nse ?? '', bseCode: values.bse ?? '', isin: values.isin ?? '', name: values.name ?? '' });
+        const { day, master } = await new BseSource().fetchMaster();
+        const ids = resolveFromBse({ nseSymbol: values.nse ?? '', bseCode: values.bse ?? '', isin: values.isin, name: values.name }, master);
+        console.error(`BSE bhavcopy ${day}: ${ids.bseCode} = ${ids.isin} (${ids.name})`);
+        const s = await wl.add(ids);
         console.error(`added ${s.nseSymbol} (${s.isin})`);
         return 0;
       }
