@@ -15,8 +15,35 @@ const SPEC_TABLES = [
 const migrationSql = () =>
   readdirSync(migrationsDir, { withFileTypes: true })
     .filter((d) => d.isDirectory())
-    .map((d) => readFileSync(new URL(`${d.name}/migration.sql`, migrationsDir), 'utf8'))
+    .map((d) => d.name)
+    .sort()
+    .map((name) => readFileSync(new URL(`${name}/migration.sql`, migrationsDir), 'utf8'))
     .join('\n');
+
+const statements = (sql: string) =>
+  sql
+    .split(';')
+    .map((s) => s.replace(/--.*$/gm, '').replace(/\s+/g, ' ').trim())
+    .filter(Boolean);
+
+/**
+ * Net effect of the migrations as a set of statements: `DROP INDEX "x"` removes the statement that created x.
+ * Diffing a migrations directory needs a shadow database (Prisma 7), and unit tests run without one, so any
+ * other change statement fails loudly here rather than being compared wrongly.
+ */
+function netStatements(sql: string): string[] {
+  const out: string[] = [];
+  for (const s of statements(sql)) {
+    const drop = /^DROP INDEX "(\w+)"$/.exec(s);
+    if (drop) {
+      const i = out.findIndex((c) => c.includes(`INDEX "${drop[1]}" ON`));
+      if (i < 0) throw new Error(`migration drops unknown index ${drop[1]}`);
+      out.splice(i, 1);
+    } else if (/^(CREATE|ALTER TABLE "\w+" ADD CONSTRAINT)\b/.test(s)) out.push(s);
+    else throw new Error(`schema test can't replay "${s.slice(0, 60)}"; diff against a shadow database instead`);
+  }
+  return out.sort();
+}
 
 describe('database schema (B-01)', () => {
   it('migrations create exactly the 10 §3 tables', () => {
@@ -30,11 +57,17 @@ describe('database schema (B-01)', () => {
     );
   });
 
-  it('committed migration matches schema.prisma', () => {
+  it('document.sha256 is indexed, not unique (D21: one blob per sha256, many rows)', () => {
+    const sql = migrationSql();
+    expect(sql).toMatch(/DROP INDEX "document_sha256_key"/);
+    expect(sql).toMatch(/CREATE INDEX "document_sha256_idx" ON "document"\("sha256"\)/);
+  });
+
+  it('committed migrations match schema.prisma', () => {
     const generated = execSync(
       'pnpm exec prisma migrate diff --from-empty --to-schema prisma/schema.prisma --script',
       { cwd: pkgDir, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] },
     );
-    expect(migrationSql().trim()).toBe(generated.trim());
+    expect(netStatements(migrationSql())).toEqual(statements(generated).sort());
   }, 180_000); // prisma CLI is slow when the full unit suite runs in parallel
 });

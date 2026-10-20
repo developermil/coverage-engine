@@ -50,8 +50,8 @@
   tier: P0
   est_min: 90
   req: [R3, R12]
-  spec: "§3 document, §7 blob store, D10, D18, F8"
-  deliverable: "`pnpm ce run fetch`; BlobStore interface + local filesystem implementation (D18); sha256 unique; status discovered→fetched|failed with error"
+  spec: "§3 document, §7 blob store, D10, D18, D21, F8"
+  deliverable: "`pnpm ce run fetch`; BlobStore interface + local filesystem implementation (D18); one blob per sha256 (D21); status discovered→fetched|failed with error"
   done_when: "Fetch of 30 discovered docs: ≥ 28 fetched, all failures have error text; second run downloads 0 bytes; duplicate-hash test passes"
   if_fails: F1 cascade
   depends: [B-04]

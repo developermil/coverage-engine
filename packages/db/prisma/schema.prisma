@@ -71,7 +71,7 @@ model Document {
   url          String
   filedAt      DateTime  @map("filed_at") @db.Timestamptz
   discoveredAt DateTime  @default(now()) @map("discovered_at") @db.Timestamptz
-  sha256       String?   @unique
+  sha256       String? // D21: indexed, not unique; one blob per sha256
   blobPath     String?   @map("blob_path")
   pages        Int?
   status       DocStatus @default(discovered)
@@ -84,6 +84,7 @@ model Document {
 
   @@unique([source, sourceId])
   @@index([status])
+  @@index([sha256])
   @@map("document")
 }
 
