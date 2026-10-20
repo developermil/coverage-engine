@@ -15,6 +15,17 @@ const [header, ...rows] = parseCsv(readFileSync(new URL('./fixtures/classifier/l
 const labelled = rows.map(([scripCode, date, category, title, label]) => ({ scripCode, date, category: category!, title: title!, label: label as DocType }));
 const MEASURED: DocType[] = ['RESULTS', 'TRANSCRIPT', 'ANNUAL_REPORT', 'CONCALL_AUDIO'];
 
+describe('RuleClassifier regressions (D20)', () => {
+  const classifier = new RuleClassifier();
+  // G0 run #1 misses: Q1 FY27 results filed only as generic board outcomes (titles/categories exactly as BSE returns them).
+  it.each([
+    ['ADANIPORTS 532921 2026-07-29', 'Board Meeting Outcome for Outcome Of Board Meeting'],
+    ['BEL 500049 2026-07-27', 'Board Meeting Outcome for Outcome Of Board Meeting Held On 27Th July, 2026.'],
+  ])('%s generic board outcome is RESULTS', (_who, title) => {
+    expect(classifier.classify(title, 'Board Meeting / Outcome of Board Meeting')).toBe('RESULTS');
+  });
+});
+
 describe('RuleClassifier on labelled-100.csv (B-04)', () => {
   const classifier = new RuleClassifier();
   const predicted = labelled.map((r) => ({ ...r, got: classifier.classify(r.title, r.category) }));
@@ -39,5 +50,22 @@ describe('RuleClassifier on labelled-100.csv (B-04)', () => {
         expect(precision, `${cls} precision`).toBeGreaterThanOrEqual(0.9);
       }
     }
+  });
+});
+
+describe('RuleClassifier on holdout-board-outcomes.csv (D20; labels from the attachments)', () => {
+  const [hHeader, ...hRows] = parseCsv(readFileSync(new URL('./fixtures/classifier/holdout-board-outcomes.csv', import.meta.url), 'utf8'));
+  const classifier = new RuleClassifier();
+
+  it('RESULTS recall ≥ 95 % and precision ≥ 90 % on board outcomes the rules were not written against', () => {
+    expect(hHeader).toEqual(['scrip_code', 'date', 'category', 'title', 'label', 'evidence']);
+    const rows = hRows.map(([code, date, category, title, label]) => ({ code, date, label, got: classifier.classify(title!, category!) }));
+    for (const r of rows.filter((x) => x.got !== x.label)) console.log(`holdout miss: ${r.code} ${r.date} label=${r.label} got=${r.got}`);
+    const tp = rows.filter((r) => r.label === 'RESULTS' && r.got === 'RESULTS').length;
+    const actual = rows.filter((r) => r.label === 'RESULTS').length;
+    const claimed = rows.filter((r) => r.got === 'RESULTS').length;
+    console.log(`holdout RESULTS: recall ${tp}/${actual} = ${((tp / actual) * 100).toFixed(1)} %, precision ${tp}/${claimed} = ${claimed ? ((tp / claimed) * 100).toFixed(1) : '0.0'} %`);
+    expect(tp / actual).toBeGreaterThanOrEqual(0.95);
+    expect(claimed ? tp / claimed : 0).toBeGreaterThanOrEqual(0.9);
   });
 });

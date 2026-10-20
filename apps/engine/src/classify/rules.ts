@@ -16,9 +16,11 @@ const RULES: { type: DocType; match: (title: string, category: string) => boolea
   { type: 'INVESTOR_PPT', match: (t, c) => /investor presentation/i.test(c) || /investor (presentation|handout)|earnings presentation/i.test(t) },
   {
     type: 'RESULTS',
+    // D20: every board outcome counts as RESULTS. Generic titles ("Outcome Of Board Meeting") can't be told
+    // apart by title; on 40 held-out outcomes labelled from their attachments this is recall 37/37, precision 37/40.
     match: (t, c) =>
-      !/intimation|to consider|considering|consideration/i.test(t) &&
-      (/^result\b/i.test(c) || (/outcome of board meeting/i.test(c) && /results/i.test(t)) || /\bfinancial results\b/i.test(t)),
+      /outcome of board meeting/i.test(c) ||
+      (!/intimation|to consider|considering|consideration/i.test(t) && (/^result\b/i.test(c) || /\bfinancial results\b/i.test(t))),
   },
 ];
 
