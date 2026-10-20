@@ -23,6 +23,8 @@ export interface PoliteClientOptions {
   fetch?: typeof fetch;
   /** Used only after fetch rejects a response with a folded header (see isFoldedHeaderError). */
   lenientFetch?: (url: string, init: { headers: Record<string, string> }) => Promise<Response>;
+  /** A 403 from one of these hosts is retried once after `afterMs` (transient CDN blocks); a second 403 fails. */
+  blockedRetry?: { hosts: string[]; afterMs: number };
   now?: () => number;
   sleep?: (ms: number) => Promise<void>;
 }
@@ -60,6 +62,7 @@ export class PoliteClient {
     this.opts = {
       fetch: (input, init) => fetch(input, init),
       lenientFetch,
+      blockedRetry: { hosts: [], afterMs: 0 },
       now: () => Date.now(),
       sleep: (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
       ...opts,
@@ -74,6 +77,7 @@ export class PoliteClient {
 
   private async getWithRetries(url: string, headers: Record<string, string>): Promise<Uint8Array> {
     let lenient = false;
+    let blockedRetried = false;
     for (let attempt = 0; ; attempt++) {
       let retryAfterMs = 0;
       let failure: Error;
@@ -92,6 +96,12 @@ export class PoliteClient {
       } catch (err) {
         if (!lenient && isFoldedHeaderError(err)) {
           lenient = true; // re-request at once (still paced) without spending a retry
+          attempt--;
+          continue;
+        }
+        if (err instanceof SourceBlockedError && !blockedRetried && this.opts.blockedRetry.hosts.includes(new URL(url).host)) {
+          blockedRetried = true; // once, after a long pause; does not spend a retry
+          await this.opts.sleep(this.opts.blockedRetry.afterMs);
           attempt--;
           continue;
         }

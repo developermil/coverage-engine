@@ -14,7 +14,13 @@ const IST_MS = 330 * 60_000;
 const MAX_PAGES = 50;
 
 export function bseClient(): PoliteClient {
-  return new PoliteClient({ userAgent: BSE_USER_AGENT, minIntervalMs: 2000, retries: 3, backoffMs: 2000 });
+  return new PoliteClient({
+    userAgent: BSE_USER_AGENT,
+    minIntervalMs: 2000,
+    retries: 3,
+    backoffMs: 2000,
+    blockedRetry: { hosts: ['api.bseindia.com'], afterMs: 60_000 }, // transient Akamai 403s (seen 2026-10-21)
+  });
 }
 
 interface AnnRow {
