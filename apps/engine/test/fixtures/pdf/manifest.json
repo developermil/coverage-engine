@@ -1,0 +1,95 @@
+{
+  "note": "B-06 extractor fixtures. PDFs are not in git: `pnpm fixtures:pdf` copies them from BLOB_DIR or downloads them from BSE (www host, 0.5 req/s) into data/fixtures/pdf and checks sha256. Chosen before running the extractor (2026-10-21).",
+  "files": [
+    {
+      "name": "results-dabur-2025-10-30.pdf",
+      "kind": "results",
+      "docType": "RESULTS",
+      "url": "https://www.bseindia.com/xml-data/corpfiling/AttachHis/189fed23-10e9-4a29-b550-2b93516faef8.pdf",
+      "sha256": "1554f67559d354a97c953f7ef50af2787bac5667bda301e1e2d8051d68e2d317",
+      "bytes": 1399745,
+      "source": "held-out board outcome (B-04)"
+    },
+    {
+      "name": "results-hindunilvr-2025-07-31.pdf",
+      "kind": "results",
+      "docType": "RESULTS",
+      "url": "https://www.bseindia.com/xml-data/corpfiling/AttachHis/c52bd51c-36a4-4e1e-816c-1dc4f7517e65.pdf",
+      "sha256": "337f78973fbf9618b7e4a9b423cd1885c7d19f86bcf97154b556cc1d0974148c",
+      "bytes": 855299,
+      "source": "held-out board outcome (B-04)"
+    },
+    {
+      "name": "results-maruti-2025-07-31.pdf",
+      "kind": "results",
+      "docType": "RESULTS",
+      "url": "https://www.bseindia.com/xml-data/corpfiling/AttachHis/8b4d022b-2665-46bd-971b-40a10c0d8b72.pdf",
+      "sha256": "0fab4bb6c9696c390acd89921c28c7dbbfd2c90611701a12dd52665ce21b8993",
+      "bytes": 1957238,
+      "source": "held-out board outcome (B-04)"
+    },
+    {
+      "name": "transcript-cipla-2026-07-27.pdf",
+      "kind": "transcript",
+      "docType": "TRANSCRIPT",
+      "url": "https://www.bseindia.com/xml-data/corpfiling/AttachHis/a036a014-e0e9-4194-9a9e-9d44134da589.pdf",
+      "sha256": "f7151b370c8499e79a171cc172c92b356aadc963d6125c413803419f4eeeb1c5",
+      "bytes": 418821,
+      "source": "document #620"
+    },
+    {
+      "name": "transcript-coforge-2026-07-29.pdf",
+      "kind": "transcript",
+      "docType": "TRANSCRIPT",
+      "url": "https://www.bseindia.com/xml-data/corpfiling/AttachHis/7666a654-ba42-4a24-9c31-76f5e9ac5474.pdf",
+      "sha256": "204ac9c428d6068bfc79b0c0cba4749781686f4f58cc6cd22b02e28e65e78b22",
+      "bytes": 363419,
+      "source": "document #705"
+    },
+    {
+      "name": "transcript-dabur-2026-08-03.pdf",
+      "kind": "transcript",
+      "docType": "TRANSCRIPT",
+      "url": "https://www.bseindia.com/xml-data/corpfiling/AttachHis/b5aff243-6fa8-478f-a640-3d2cdae6e417.pdf",
+      "sha256": "3de33c371aa838fc9b375c1bfcc000577985fd8b07abea20f53375dc16ccf779",
+      "bytes": 573339,
+      "source": "document #753"
+    },
+    {
+      "name": "annual_report-apollohosp-2026-08-01.pdf",
+      "kind": "annual_report",
+      "docType": "ANNUAL_REPORT",
+      "url": "https://www.bseindia.com/xml-data/corpfiling/AttachHis/f9b40997-8116-48ba-949a-ca2e7775e3c2.pdf",
+      "sha256": "3a0accbe0987bdb0ec001f6660cb583fe3404862971945a6ae03b673587e286f",
+      "bytes": 16882027,
+      "source": "document #516"
+    },
+    {
+      "name": "annual_report-bel-2026-08-05.pdf",
+      "kind": "annual_report",
+      "docType": "ANNUAL_REPORT",
+      "url": "https://www.bseindia.com/xml-data/corpfiling/AttachHis/fe7510ea-01e4-4f93-99bd-b41007aebe1d.pdf",
+      "sha256": "c9bd3de33371906f80061253768b7eb4efad7e2f10acae36e97ea0b9b8537453",
+      "bytes": 16199415,
+      "source": "document #541"
+    },
+    {
+      "name": "annual_report-coforge-2026-08-02.pdf",
+      "kind": "annual_report",
+      "docType": "ANNUAL_REPORT",
+      "url": "https://www.bseindia.com/xml-data/corpfiling/AttachHis/b6778798-69aa-4fea-b818-8182497957b3.pdf",
+      "sha256": "fca9a73d9a39e7f80e3ca5d1288619afdd2f9c57f9a3771507df27e1ade23569",
+      "bytes": 11332865,
+      "source": "document #698"
+    },
+    {
+      "name": "scanned-coforge-2026-07-28.pdf",
+      "kind": "scanned",
+      "docType": "RESULTS",
+      "url": "https://www.bseindia.com/xml-data/corpfiling/AttachHis/6ac58fd5-ce7a-4c4b-a6dd-acdfe3eaa83b.pdf",
+      "sha256": "44dc88bb4e3f4de1e14c39f97e74e1363e77ec7830860ee445d2a2022fea2910",
+      "bytes": 6294751,
+      "source": "document #709"
+    }
+  ]
+}

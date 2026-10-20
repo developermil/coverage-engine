@@ -3,6 +3,7 @@
   "private": true,
   "type": "module",
   "dependencies": {
-    "@ce/db": "workspace:*"
+    "@ce/db": "workspace:*",
+    "unpdf": "1.9.1"
   }
 }

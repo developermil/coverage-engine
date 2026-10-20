@@ -12,6 +12,8 @@
     "typecheck": "tsc -p tsconfig.json",
     "test": "vitest run --project unit",
     "test:live": "vitest run --project live --silent=false",
+    "test:fixtures": "vitest run --project fixtures --silent=false",
+    "fixtures:pdf": "node apps/engine/scripts/fixtures-pdf.ts",
     "db:up": "docker compose up -d --wait",
     "db:down": "docker compose down",
     "db:migrate": "pnpm --filter @ce/db migrate:deploy",
