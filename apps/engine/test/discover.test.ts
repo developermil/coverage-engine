@@ -49,6 +49,15 @@ describe('discover stage (B-04)', () => {
     expect(repo.documents).toHaveLength(2);
   });
 
+  it('re-classifies existing rows that are still discovered; never touches fetched rows', async () => {
+    const repo = new MemoryDiscoverRepo();
+    await runDiscover({ source: fakeSource({ 1: [ref(1, 'a', 'OTHER'), ref(1, 'b', 'OTHER')] }), stocks: [stock(1, '500209')], repo, since });
+    repo.documents[1]!.status = 'fetched';
+    const report = await runDiscover({ source: fakeSource({ 1: [ref(1, 'a', 'RESULTS'), ref(1, 'b', 'RESULTS')] }), stocks: [stock(1, '500209')], repo, since });
+    expect(report).toMatchObject({ ok: true, nIn: 2, nOut: 0, reclassified: 1 });
+    expect(repo.documents.map((d) => [d.sourceId, d.docType, d.status])).toEqual([['a', 'RESULTS', 'discovered'], ['b', 'OTHER', 'fetched']]);
+  });
+
   it('a failing stock is recorded in job_run.error; other stocks still run', async () => {
     const repo = new MemoryDiscoverRepo();
     const src = fakeSource({ 1: new Error('HTTP 503'), 2: [ref(2, 'c')] });

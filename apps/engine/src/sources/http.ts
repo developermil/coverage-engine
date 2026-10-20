@@ -1,3 +1,6 @@
+import { get as httpGet } from 'node:http';
+import { get as httpsGet } from 'node:https';
+
 export class HttpError extends Error {
   readonly status: number;
   readonly url: string;
@@ -18,11 +21,34 @@ export interface PoliteClientOptions {
   retries: number;
   backoffMs: number; // doubles per retry; Retry-After wins when larger
   fetch?: typeof fetch;
+  /** Used only after fetch rejects a response with a folded header (see isFoldedHeaderError). */
+  lenientFetch?: (url: string, init: { headers: Record<string, string> }) => Promise<Response>;
   now?: () => number;
   sleep?: (ms: number) => Promise<void>;
 }
 
 const RETRYABLE = new Set([408, 429, 500, 502, 503, 504]);
+
+// Some BSE responses use obsolete header line folding, which Node's fetch rejects with this parser error.
+const isFoldedHeaderError = (err: unknown) =>
+  err instanceof Error && /Unexpected whitespace after header value/.test(String((err.cause as Error | undefined)?.message));
+
+/** node:http(s) GET with insecureHTTPParser, which accepts folded headers. Same headers; no redirects. */
+export function lenientFetch(url: string, init: { headers: Record<string, string> }): Promise<Response> {
+  const get = url.startsWith('https:') ? httpsGet : httpGet;
+  return new Promise((resolve, reject) => {
+    get(url, { headers: init.headers, insecureHTTPParser: true }, (res) => {
+      const chunks: Buffer[] = [];
+      res.on('data', (c: Buffer) => chunks.push(c));
+      res.on('end', () => {
+        const headers = new Headers();
+        for (const [k, v] of Object.entries(res.headers)) if (typeof v === 'string') headers.set(k, v);
+        resolve(new Response(Buffer.concat(chunks), { status: res.statusCode ?? 0, headers }));
+      });
+      res.on('error', reject);
+    }).on('error', reject);
+  });
+}
 
 /** One client per source: requests are serialised and spaced ≥ minIntervalMs apart, retries included. */
 export class PoliteClient {
@@ -33,6 +59,7 @@ export class PoliteClient {
   constructor(opts: PoliteClientOptions) {
     this.opts = {
       fetch: (input, init) => fetch(input, init),
+      lenientFetch,
       now: () => Date.now(),
       sleep: (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
       ...opts,
@@ -46,11 +73,12 @@ export class PoliteClient {
   }
 
   private async getWithRetries(url: string, headers: Record<string, string>): Promise<Uint8Array> {
+    let lenient = false;
     for (let attempt = 0; ; attempt++) {
       let retryAfterMs = 0;
       let failure: Error;
       try {
-        const res = await this.paced(url, headers);
+        const res = await this.paced(url, headers, lenient);
         const body = new Uint8Array(await res.arrayBuffer());
         if (res.ok) return body;
         const text = new TextDecoder().decode(body.subarray(0, 500));
@@ -62,6 +90,11 @@ export class PoliteClient {
         if (!RETRYABLE.has(res.status)) throw failure;
         retryAfterMs = Number(res.headers.get('retry-after') ?? 0) * 1000 || 0;
       } catch (err) {
+        if (!lenient && isFoldedHeaderError(err)) {
+          lenient = true; // re-request at once (still paced) without spending a retry
+          attempt--;
+          continue;
+        }
         if (err instanceof HttpError && !RETRYABLE.has(err.status)) throw err;
         failure = err instanceof Error ? err : new Error(String(err));
       }
@@ -70,10 +103,11 @@ export class PoliteClient {
     }
   }
 
-  private async paced(url: string, headers: Record<string, string>): Promise<Response> {
+  private async paced(url: string, headers: Record<string, string>, lenient: boolean): Promise<Response> {
     const wait = this.lastAt + this.opts.minIntervalMs - this.opts.now();
     if (wait > 0) await this.opts.sleep(wait);
     this.lastAt = this.opts.now();
-    return this.opts.fetch(url, { headers: { 'User-Agent': this.opts.userAgent, ...headers } });
+    const init = { headers: { 'User-Agent': this.opts.userAgent, ...headers } };
+    return lenient ? this.opts.lenientFetch(url, init) : this.opts.fetch(url, init);
   }
 }

@@ -1,10 +1,13 @@
 import { appendFileSync, existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { parseArgs } from 'node:util';
 import { createDb } from '@ce/db';
+import { LocalBlobStore } from './blob/local.ts';
 import { g0LogRow, runG0 } from './gates/g0.ts';
 import { BseSource } from './sources/bse.ts';
 import { runDiscover } from './stages/discover.ts';
+import { runFetch } from './stages/fetch.ts';
 import { PrismaDiscoverRepo } from './stages/prisma-discover-repo.ts';
+import { PrismaFetchRepo } from './stages/prisma-fetch-repo.ts';
 import { parseWatchlistCsv } from './watchlist/csv.ts';
 import { PrismaStockRepo } from './watchlist/prisma-repo.ts';
 import { resolveFromBse } from './watchlist/resolve.ts';
@@ -16,6 +19,7 @@ const USAGE = `usage:
   ce watchlist add --nse <SYMBOL> --bse <CODE> [--isin <ISIN>] [--name <NAME>]   (ISIN/name looked up on BSE)
   ce watchlist rm <SYMBOL|CODE|ISIN>
   ce run discover --since <YYYY-MM-DD>                (IST date)
+  ce run fetch [--first <N>]                          (non-OTHER docs; --first: only the first N by id)
   ce g0 --run <N>                                     (appends to handoffs/G0-runs.md)`;
 
 const G0_LOG = 'handoffs/G0-runs.md';
@@ -31,7 +35,7 @@ async function main(argv: string[]): Promise<number> {
     allowPositionals: true,
     options: {
       nse: { type: 'string' }, bse: { type: 'string' }, isin: { type: 'string' }, name: { type: 'string' },
-      since: { type: 'string' }, run: { type: 'string' },
+      since: { type: 'string' }, run: { type: 'string' }, first: { type: 'string' },
     },
   });
   const [group, cmd, arg] = positionals;
@@ -47,7 +51,7 @@ async function main(argv: string[]): Promise<number> {
       if (!/^\d{4}-\d{2}-\d{2}$/.test(values.since ?? '')) throw new WatchlistError('--since YYYY-MM-DD is required');
       const since = new Date(`${values.since}T00:00:00+05:30`);
       const r = await runDiscover({ source: new BseSource(), stocks: await wl.list(), repo: new PrismaDiscoverRepo(db), since });
-      console.error(`discover: job_run ${r.jobRunId} ok=${r.ok} listed=${r.nIn} inserted=${r.nOut}${r.error ? ` error=${r.error}` : ''}`);
+      console.error(`discover: job_run ${r.jobRunId} ok=${r.ok} listed=${r.nIn} inserted=${r.nOut} reclassified=${r.reclassified}${r.error ? ` error=${r.error}` : ''}`);
       return r.ok ? 0 : 1;
     }
     if (group === 'g0') {
@@ -59,6 +63,17 @@ async function main(argv: string[]): Promise<number> {
       appendFileSync(G0_LOG, `${row}\n`);
       console.log(row);
       return 0;
+    }
+    if (group === 'run' && cmd === 'fetch') {
+      const first = values.first === undefined ? undefined : Number(values.first);
+      if (first !== undefined && !(Number.isInteger(first) && first > 0)) throw new WatchlistError('--first must be a positive integer');
+      const blobs = new LocalBlobStore(process.env.BLOB_DIR || 'data/blobs');
+      const r = await runFetch({ repo: new PrismaFetchRepo(db), sources: { bse: new BseSource() }, blobs, first });
+      console.error(
+        `fetch: job_run ${r.jobRunId} ok=${r.ok} to_fetch=${r.nIn} fetched=${r.nOut} failed=${r.failed} ` +
+          `bytes_downloaded=${r.bytesDownloaded} bytes_written=${r.bytesWritten}${r.error ? ` error=${r.error}` : ''}`,
+      );
+      return r.ok ? 0 : 1;
     }
     if (group === 'run') {
       console.error(USAGE);

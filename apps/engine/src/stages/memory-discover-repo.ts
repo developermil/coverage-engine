@@ -1,25 +1,24 @@
-import type { DocType, FilingRef } from '../sources/types.ts';
-import type { DiscoverRepo, JobRunResult } from './discover.ts';
+import type { DocStatus, FilingRef } from '../sources/types.ts';
+import type { DiscoverRepo } from './discover.ts';
+import { MemoryJobLog } from './job-log.ts';
 
 /** In-memory DiscoverRepo for tests; mirrors the (source, source_id) unique key. */
-export class MemoryDiscoverRepo implements DiscoverRepo {
-  readonly documents: (FilingRef & { docType: DocType; status: 'discovered' })[] = [];
-  readonly jobRuns: ({ id: number; stage: string } & Partial<JobRunResult>)[] = [];
+export class MemoryDiscoverRepo extends MemoryJobLog implements DiscoverRepo {
+  readonly documents: (FilingRef & { status: DocStatus })[] = [];
 
-  async insertDiscovered(refs: FilingRef[]): Promise<number> {
-    let n = 0;
+  async upsertDiscovered(refs: FilingRef[]): Promise<{ inserted: number; reclassified: number }> {
+    let inserted = 0;
+    let reclassified = 0;
     for (const r of refs) {
-      if (this.documents.some((d) => d.source === r.source && d.sourceId === r.sourceId)) continue;
-      this.documents.push({ ...r, status: 'discovered' });
-      n++;
+      const existing = this.documents.find((d) => d.source === r.source && d.sourceId === r.sourceId);
+      if (!existing) {
+        this.documents.push({ ...r, status: 'discovered' });
+        inserted++;
+      } else if (existing.status === 'discovered' && existing.docType !== r.docType) {
+        Object.assign(existing, { docType: r.docType });
+        reclassified++;
+      }
     }
-    return n;
-  }
-  async startJob(stage: string): Promise<number> {
-    this.jobRuns.push({ id: this.jobRuns.length + 1, stage });
-    return this.jobRuns.length;
-  }
-  async finishJob(id: number, result: JobRunResult): Promise<void> {
-    Object.assign(this.jobRuns[id - 1]!, result);
+    return { inserted, reclassified };
   }
 }

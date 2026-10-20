@@ -4,6 +4,8 @@ export type Stock = StockRow;
 
 export type DocType = 'RESULTS' | 'ANNUAL_REPORT' | 'TRANSCRIPT' | 'CONCALL_AUDIO' | 'INVESTOR_PPT' | 'OTHER';
 
+export type DocStatus = 'discovered' | 'fetched' | 'extracted' | 'analysed' | 'failed';
+
 export interface FilingRef {
   readonly source: string;
   readonly sourceId: string;
