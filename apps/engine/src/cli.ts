@@ -1,7 +1,10 @@
-import { readFileSync } from 'node:fs';
+import { appendFileSync, existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { parseArgs } from 'node:util';
 import { createDb } from '@ce/db';
+import { g0LogRow, runG0 } from './gates/g0.ts';
 import { BseSource } from './sources/bse.ts';
+import { runDiscover } from './stages/discover.ts';
+import { PrismaDiscoverRepo } from './stages/prisma-discover-repo.ts';
 import { parseWatchlistCsv } from './watchlist/csv.ts';
 import { PrismaStockRepo } from './watchlist/prisma-repo.ts';
 import { resolveFromBse } from './watchlist/resolve.ts';
@@ -11,16 +14,28 @@ const USAGE = `usage:
   ce watchlist list
   ce watchlist load [config/watchlist.csv]
   ce watchlist add --nse <SYMBOL> --bse <CODE> [--isin <ISIN>] [--name <NAME>]   (ISIN/name looked up on BSE)
-  ce watchlist rm <SYMBOL|CODE|ISIN>`;
+  ce watchlist rm <SYMBOL|CODE|ISIN>
+  ce run discover --since <YYYY-MM-DD>                (IST date)
+  ce g0 --run <N>                                     (appends to handoffs/G0-runs.md)`;
+
+const G0_LOG = 'handoffs/G0-runs.md';
+const G0_HEADER = `# G0 source gate runs (05-plan: >= 95 % of 20 seed stocks list >= 1 RESULTS filing in the last 120 days; 3 runs on 2 different days)
+
+| run | at | stocks with RESULTS | % | misses |
+|---|---|---|---|---|
+`;
 
 async function main(argv: string[]): Promise<number> {
   const { positionals, values } = parseArgs({
     args: argv,
     allowPositionals: true,
-    options: { nse: { type: 'string' }, bse: { type: 'string' }, isin: { type: 'string' }, name: { type: 'string' } },
+    options: {
+      nse: { type: 'string' }, bse: { type: 'string' }, isin: { type: 'string' }, name: { type: 'string' },
+      since: { type: 'string' }, run: { type: 'string' },
+    },
   });
   const [group, cmd, arg] = positionals;
-  if (group !== 'watchlist' || !cmd) {
+  if (!['watchlist', 'run', 'g0'].includes(group ?? '') || (group !== 'g0' && !cmd)) {
     console.error(USAGE);
     return 2;
   }
@@ -28,6 +43,27 @@ async function main(argv: string[]): Promise<number> {
   const db = createDb();
   const wl = new Watchlist(new PrismaStockRepo(db));
   try {
+    if (group === 'run' && cmd === 'discover') {
+      if (!/^\d{4}-\d{2}-\d{2}$/.test(values.since ?? '')) throw new WatchlistError('--since YYYY-MM-DD is required');
+      const since = new Date(`${values.since}T00:00:00+05:30`);
+      const r = await runDiscover({ source: new BseSource(), stocks: await wl.list(), repo: new PrismaDiscoverRepo(db), since });
+      console.error(`discover: job_run ${r.jobRunId} ok=${r.ok} listed=${r.nIn} inserted=${r.nOut}${r.error ? ` error=${r.error}` : ''}`);
+      return r.ok ? 0 : 1;
+    }
+    if (group === 'g0') {
+      const run = Number(values.run);
+      if (!Number.isInteger(run) || run < 1) throw new WatchlistError('--run <N> is required');
+      const r = await runG0(new BseSource(), await wl.list());
+      const row = g0LogRow(run, r);
+      if (!existsSync(G0_LOG)) writeFileSync(G0_LOG, G0_HEADER);
+      appendFileSync(G0_LOG, `${row}\n`);
+      console.log(row);
+      return 0;
+    }
+    if (group === 'run') {
+      console.error(USAGE);
+      return 2;
+    }
     switch (cmd) {
       case 'list':
         for (const s of await wl.list()) console.log([s.nseSymbol, s.bseCode, s.isin, s.name].join('\t'));

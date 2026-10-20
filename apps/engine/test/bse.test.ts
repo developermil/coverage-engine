@@ -94,7 +94,7 @@ describe('BseSource (B-03)', () => {
       source: 'bse',
       sourceId: 'a1f0c2d4-0001-4b6e-9c11-000000000001',
       stockId: 1,
-      docType: 'OTHER',
+      docType: 'RESULTS', // category "Result / Financial Results"
       title: 'Infosys Ltd - 500209 - Outcome of Board Meeting',
       url: 'https://www.bseindia.com/xml-data/corpfiling/AttachLive/aaaa0001-1111-2222-3333-444444444444.pdf',
     });

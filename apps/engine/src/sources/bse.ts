@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import { type Classifier, RuleClassifier } from '../classify/rules.ts';
 import type { StockIds } from '../watchlist/ids.ts';
 import { HttpError, PoliteClient } from './http.ts';
 import type { FilingRef, FilingSource, Stock } from './types.ts';
@@ -22,6 +23,8 @@ interface AnnRow {
   ATTACHMENTNAME: string | null;
   HEADLINE: string | null;
   NEWSSUB: string | null;
+  CATEGORYNAME: string | null;
+  SUBCATNAME: string | null;
   PDFFLAG: number;
 }
 
@@ -43,9 +46,11 @@ const decode = (b: Uint8Array) => new TextDecoder().decode(b);
 export class BseSource implements FilingSource {
   readonly name = 'bse';
   private readonly http: PoliteClient;
+  private readonly classifier: Classifier;
 
-  constructor(http: PoliteClient = bseClient()) {
+  constructor(http: PoliteClient = bseClient(), classifier: Classifier = new RuleClassifier()) {
     this.http = http;
+    this.classifier = classifier;
   }
 
   async listFilings(stock: Stock, since: Date, until: Date = new Date()): Promise<FilingRef[]> {
@@ -69,12 +74,13 @@ export class BseSource implements FilingSource {
       for (const r of rows) {
         const filedAt = parseIst(r.DT_TM);
         if (!r.ATTACHMENTNAME || filedAt < since) continue;
+        const title = (r.NEWSSUB || r.HEADLINE || '').trim(); // HEADLINE is often just "Enclosed"
         refs.push({
           source: 'bse',
           sourceId: r.NEWSID,
           stockId: stock.id,
-          docType: 'OTHER', // classified in B-04
-          title: (r.NEWSSUB || r.HEADLINE || '').trim(), // HEADLINE is often just "Enclosed"
+          docType: this.classifier.classify(title, `${(r.CATEGORYNAME ?? '').trim()} / ${(r.SUBCATNAME ?? '').trim()}`),
+          title,
           url: `${ATTACH}/${r.PDFFLAG === 1 ? 'AttachHis' : 'AttachLive'}/${r.ATTACHMENTNAME}`,
           filedAt,
         });
