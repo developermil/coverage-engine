@@ -26,6 +26,27 @@ describe('RuleClassifier regressions (D20)', () => {
   });
 });
 
+describe('RuleClassifier fixes from the out-of-set spot check (B-04)', () => {
+  const classifier = new RuleClassifier();
+  const GENERAL = 'Company Update / General';
+
+  it('an annual-report web-link letter written "Web - Link" is OTHER (Maruti 2025-08-05)', () => {
+    expect(classifier.classify('Web - Link Of The Annual Report For The Financial Year 2024 - 25', GENERAL)).toBe('OTHER');
+  });
+
+  it.each([
+    ['L&T 2025-10-29', 'Analyst Presentation.- Q2 / H1 FY26'],
+    ['Coforge 2025-12-09', 'Intimation Of Investors Presentation'],
+    ['Coforge 2025-07-23', 'Intimation Of Fact Sheet And Web Presentation'],
+  ])('%s analyst/investor/web presentation is INVESTOR_PPT', (_who, title) => {
+    expect(classifier.classify(title, GENERAL)).toBe('INVESTOR_PPT');
+  });
+
+  it("a subsidiary's results update is OTHER (Hindalco/Novelis 2025-11-05)", () => {
+    expect(classifier.classify('Update: Q2FY26 Financial Results Of Novelis Inc., (Wholly Owned Subsidiary) Of The Company', GENERAL)).toBe('OTHER');
+  });
+});
+
 describe('RuleClassifier on labelled-100.csv (B-04)', () => {
   const classifier = new RuleClassifier();
   const predicted = labelled.map((r) => ({ ...r, got: classifier.classify(r.title, r.category) }));
