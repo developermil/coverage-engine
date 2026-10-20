@@ -61,8 +61,8 @@
   tier: P0
   est_min: 90
   req: [R4]
-  spec: "§2 Extractor, U7, U10, F7, D17"
-  deliverable: unpdf text per page; section splitter for AR (auditor report, MD&A, borrowings, RPT, contingent liabilities); scanned detection (chars/page < 200 → needs_ocr=true, no OCR in MVP)
+  spec: "§2 Extractor, U7, U10, F7, D17, D22"
+  deliverable: unpdf text per page; section splitter for AR (auditor report, MD&A, borrowings, RPT, contingent liabilities); scanned detection (page < 200 non-whitespace chars = low-text; needs_ocr=true when ≥ 2 low-text pages and ≥ 25 % of pages, D22; no OCR in MVP)
   done_when: "On 10 fixture PDFs (3 results, 3 transcripts, 3 ARs, 1 scanned): non-empty text 9/9 text-layer files; AR section splitter finds auditor report in 3/3; scanned file has needs_ocr=true"
   if_fails: B-06a  # drop section splitting, cap pages
   depends: [B-05]

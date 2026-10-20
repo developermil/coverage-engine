@@ -1,5 +1,5 @@
 {
-  "note": "B-06 extractor fixtures. PDFs are not in git: `pnpm fixtures:pdf` copies them from BLOB_DIR or downloads them from BSE (www host, 0.5 req/s) into data/fixtures/pdf and checks sha256. Chosen before running the extractor (2026-10-21).",
+  "note": "B-06 extractor fixtures. PDFs are not in git: `pnpm fixtures:pdf` copies them from BLOB_DIR or downloads them from BSE (www host, 0.5 req/s) into data/fixtures/pdf and checks sha256. Chosen before running the extractor (2026-10-21). 2026-10-21: transcript-coforge-2026-07-29 (a 1-page link letter, not a transcript) replaced by transcript-bel-2026-07-28.",
   "files": [
     {
       "name": "results-dabur-2025-10-30.pdf",
@@ -29,6 +29,15 @@
       "source": "held-out board outcome (B-04)"
     },
     {
+      "name": "transcript-bel-2026-07-28.pdf",
+      "kind": "transcript",
+      "docType": "TRANSCRIPT",
+      "url": "https://www.bseindia.com/xml-data/corpfiling/AttachHis/d2a747a3-664c-4c5d-9373-fcddc0d2a3ae.pdf",
+      "sha256": "cc0efddac6115ef6a1adc6e4153cdbf2d1ddfd9cd61267c14dbaef8a495afacd",
+      "bytes": 5997343,
+      "source": "document #546"
+    },
+    {
       "name": "transcript-cipla-2026-07-27.pdf",
       "kind": "transcript",
       "docType": "TRANSCRIPT",
@@ -36,15 +45,6 @@
       "sha256": "f7151b370c8499e79a171cc172c92b356aadc963d6125c413803419f4eeeb1c5",
       "bytes": 418821,
       "source": "document #620"
-    },
-    {
-      "name": "transcript-coforge-2026-07-29.pdf",
-      "kind": "transcript",
-      "docType": "TRANSCRIPT",
-      "url": "https://www.bseindia.com/xml-data/corpfiling/AttachHis/7666a654-ba42-4a24-9c31-76f5e9ac5474.pdf",
-      "sha256": "204ac9c428d6068bfc79b0c0cba4749781686f4f58cc6cd22b02e28e65e78b22",
-      "bytes": 363419,
-      "source": "document #705"
     },
     {
       "name": "transcript-dabur-2026-08-03.pdf",

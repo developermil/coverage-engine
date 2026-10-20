@@ -32,6 +32,7 @@ describe('extractor on 10 real fixture PDFs (B-06)', () => {
       return;
     }
     expect(chars, 'non-empty text').toBeGreaterThan(0);
+    expect(x.needsOcr, 'text-layer file is not flagged for OCR (D22)').toBe(false);
     expect(x.textByPage.some((t) => t.replace(/\s/g, '').length >= LOW_TEXT_CHARS), 'at least one page with a usable text layer').toBe(true);
     if (f.kind === 'annual_report') {
       expect(x.sections!.auditorReport.length, 'auditor report found').toBeGreaterThan(0);

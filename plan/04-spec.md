@@ -42,7 +42,7 @@ export interface Classifier {                     // announcement title/category
 
 export interface Extractor {
   extract(doc: Document): Promise<Extraction>;
-  // Extraction: textByPage, sections, xbrlFacts, needsOcr, ocrUsed (always false until B-06b), confidence
+  // Extraction: textByPage, sections, xbrlFacts, needsOcr (D22: ≥ 2 low-text pages and ≥ 25 % of pages), lowTextPages, ocrUsed (always false until B-06b), confidence
 }
 
 export interface LLMClient {                      // D4

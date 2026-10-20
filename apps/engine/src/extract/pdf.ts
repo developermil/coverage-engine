@@ -29,6 +29,10 @@ export interface Extractor {
 }
 
 export const LOW_TEXT_CHARS = 200;
+// D22: OCR only when low-text pages are a real part of the document, so one signature page or an AR's photo and
+// divider pages do not flag it (scanned results seen: 10/13, 12/14, 14/15 low-text pages; ARs 1-2 %).
+export const NEEDS_OCR_MIN_PAGES = 2;
+export const NEEDS_OCR_MIN_SHARE = 0.25;
 
 // Loose patterns locate mentions; the auditor report also needs its salutation, so a cross-reference is not a start.
 const AUDITOR = /independent\s+auditors?[’'`]?s?[’'`]?\s+report/i;
@@ -63,7 +67,7 @@ export async function extractPdf(bytes: Uint8Array, docType: DocType): Promise<E
     textByPage: text,
     sections: docType === 'ANNUAL_REPORT' ? splitArSections(text) : null,
     xbrlFacts: null,
-    needsOcr: lowTextPages.length > 0,
+    needsOcr: lowTextPages.length >= NEEDS_OCR_MIN_PAGES && lowTextPages.length >= NEEDS_OCR_MIN_SHARE * text.length,
     ocrUsed: false,
     lowTextPages,
     confidence: text.length ? (text.length - lowTextPages.length) / text.length : 0,

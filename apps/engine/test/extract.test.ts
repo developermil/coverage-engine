@@ -36,11 +36,20 @@ describe('extractPdf (B-06)', () => {
     expect(x).toMatchObject({ needsOcr: false, ocrUsed: false, lowTextPages: [], confidence: 1, sections: null });
   });
 
-  it('per-page rule: any page with < 200 non-whitespace chars sets needsOcr (mixed cover letter + image pages)', async () => {
+  it('D22: needsOcr when ≥ 2 pages are low-text (< 200 non-whitespace chars) and they are ≥ 25 % of pages', async () => {
     const x = await extractPdf(makePdf([LONG, '', 'short signature page']), 'RESULTS');
     expect(x.lowTextPages).toEqual([2, 3]);
     expect(x.needsOcr).toBe(true);
     expect(x.confidence).toBeCloseTo(1 / 3);
+    const quarter = await extractPdf(makePdf([LONG, LONG, LONG, LONG, LONG, LONG, '', '']), 'RESULTS'); // 2/8 = 25 %
+    expect(quarter.needsOcr).toBe(true);
+  });
+
+  it('D22: one low-text page (signature, divider) or a small share of photo pages does not set needsOcr', async () => {
+    const letter = await extractPdf(makePdf([LONG, LONG, 'Yours faithfully']), 'RESULTS');
+    expect([letter.lowTextPages, letter.needsOcr]).toEqual([[3], false]);
+    const report = await extractPdf(makePdf([LONG, '', LONG, LONG, LONG, LONG, LONG, '', LONG]), 'ANNUAL_REPORT'); // 2/9 < 25 %
+    expect([report.lowTextPages, report.needsOcr]).toEqual([[2, 8], false]);
   });
 
   it('runs the section splitter only for annual reports', async () => {
