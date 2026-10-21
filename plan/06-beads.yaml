@@ -128,8 +128,8 @@
   tier: P0
   est_min: 90
   req: [R4, R7]
-  spec: "§4 seed prompts, §5 qual signals"
-  deliverable: results_summary v2, transcript_analysis v1, annual_report_flags v1 with output schemas
+  spec: "§4 seed prompts, §5 qual signals, D23"
+  deliverable: results_summary v2, transcript_analysis v1, annual_report_flags v1 with output schemas; follow transcript link letters (D23)
   done_when: "On 6 fixture docs: schema-valid output 6/6 within 1 repair retry; every qual signal has evidence_page + quote"
   if_fails: F3 cascade
   depends: [B-10]
