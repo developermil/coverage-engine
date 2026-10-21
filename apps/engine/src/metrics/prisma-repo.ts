@@ -1,5 +1,5 @@
 import type { PrismaClient } from '@ce/db';
-import type { MetricRepo, MetricRow } from './repo.ts';
+import type { MetricRepo, MetricRow, StoredMetricName } from './repo.ts';
 
 type Db = Pick<PrismaClient, 'metric' | '$transaction'>;
 
@@ -21,5 +21,18 @@ export class PrismaMetricRepo implements MetricRepo {
         });
       }),
     );
+  }
+
+  async listMetrics(stockId: number, names: StoredMetricName[]): Promise<MetricRow[]> {
+    const rows = await this.db.metric.findMany({ where: { stockId, metricName: { in: names } } });
+    return rows.map((r) => ({
+      stockId: r.stockId,
+      periodEnd: r.periodEnd,
+      metricName: r.metricName as StoredMetricName,
+      value: Number(r.value),
+      unit: r.unit,
+      sourceDocId: r.sourceDocId,
+      method: r.method,
+    }));
   }
 }

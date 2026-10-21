@@ -116,19 +116,35 @@ describe('XBRL parser (B-07)', () => {
   });
 });
 
+describe('XBRL valuation inputs (B-08)', () => {
+  it('Q4 (fiscal year end): FY diluted EPS from the 4-quarter context, paid-up capital, face value', () => {
+    const r = asResults(parseResultsXbrl(xml('maruti-q4fy26-consolidated.xml')));
+    expect(r.metrics.eps_diluted_fy).toEqual({ value: 466.9, unit: 'INR/share', method: 'xbrl' });
+    expect(r.metrics.paid_up_equity_capital).toEqual({ value: 1572000000, unit: 'INR', method: 'xbrl' });
+    expect(r.metrics.face_value).toEqual({ value: 5, unit: 'INR/share', method: 'xbrl' });
+  });
+
+  it('Q2 (half-year to date): no FY EPS', () => {
+    const r = asResults(parseResultsXbrl(xml('dabur-q2fy25-consolidated.xml')));
+    expect(r.metrics.eps_diluted).toBeDefined();
+    expect(r.metrics.eps_diluted_fy).toBeUndefined();
+    expect(r.metrics.face_value?.value).toBe(1);
+  });
+});
+
 describe('XBRL → metric table (B-07)', () => {
-  it('writes 8 rows (method xbrl, ebitda computed, source_doc_id) and upserts on (stock, period_end, metric)', async () => {
+  it('writes 11 rows (8 B-07 + 3 B-08 valuation inputs; method xbrl, ebitda computed, source_doc_id) and upserts on (stock, period_end, metric)', async () => {
     const repo = new MemoryMetricRepo();
     const a = await ingestXbrl({ repo, stockId: 7, sourceDocId: 42, xmls: [xml('cipla-q4fy26-consolidated.xml')] });
-    expect(a).toEqual({ kind: 'written', basis: 'consolidated', periodEnd: '2026-03-31', rows: 8 });
-    expect(repo.rows).toHaveLength(8);
+    expect(a).toEqual({ kind: 'written', basis: 'consolidated', periodEnd: '2026-03-31', rows: 11 });
+    expect(repo.rows).toHaveLength(11);
     const ebitda = repo.rows.find((r) => r.metricName === 'ebitda')!;
     expect(ebitda).toMatchObject({ stockId: 7, sourceDocId: 42, method: 'computed', unit: 'INR' });
     expect(ebitda.periodEnd.toISOString()).toBe('2026-03-31T00:00:00.000Z');
-    expect(repo.rows.filter((r) => r.method === 'xbrl')).toHaveLength(7);
+    expect(repo.rows.filter((r) => r.method === 'xbrl')).toHaveLength(10);
 
     await ingestXbrl({ repo, stockId: 7, sourceDocId: 43, xmls: [xml('cipla-q4fy26-consolidated.xml')] });
-    expect(repo.rows).toHaveLength(8);
+    expect(repo.rows).toHaveLength(11);
     expect(repo.rows.every((r) => r.sourceDocId === 43)).toBe(true);
   });
 

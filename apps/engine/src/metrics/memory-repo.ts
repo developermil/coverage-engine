@@ -1,4 +1,4 @@
-import type { MetricRepo, MetricRow } from './repo.ts';
+import type { MetricRepo, MetricRow, StoredMetricName } from './repo.ts';
 
 const key = (r: MetricRow) => `${r.stockId}|${r.periodEnd.toISOString()}|${r.metricName}`;
 
@@ -12,5 +12,9 @@ export class MemoryMetricRepo implements MetricRepo {
       if (i === -1) this.rows.push({ ...row });
       else this.rows[i] = { ...row };
     }
+  }
+
+  async listMetrics(stockId: number, names: StoredMetricName[]): Promise<MetricRow[]> {
+    return this.rows.filter((r) => r.stockId === stockId && names.includes(r.metricName)).map((r) => ({ ...r }));
   }
 }

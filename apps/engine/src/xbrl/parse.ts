@@ -11,7 +11,11 @@ export type MetricName =
   | 'ebitda'
   | 'pat_owners'
   | 'eps_diluted'
-  | 'total_borrowings';
+  | 'total_borrowings'
+  // B-08 valuation inputs
+  | 'eps_diluted_fy' // fiscal-year figure, only when the quarter ends the fiscal year (a 4-quarter context ends with it)
+  | 'paid_up_equity_capital'
+  | 'face_value';
 
 /** Amounts in INR (not the filing's rounding level); EPS in INR per share. */
 export interface MetricValue {
@@ -47,7 +51,10 @@ const DURATION: [MetricName, string][] = [
   ['finance_costs', 'FinanceCosts'],
   ['pat_owners', 'ProfitOrLossAttributableToOwnersOfParent'],
   ['eps_diluted', 'DilutedEarningsLossPerShareFromContinuingAndDiscontinuedOperations'],
+  ['paid_up_equity_capital', 'PaidUpValueOfEquityShareCapital'],
+  ['face_value', 'FaceValueOfEquityShareCapital'],
 ];
+const PER_SHARE = new Set<MetricName>(['eps_diluted', 'eps_diluted_fy', 'face_value']);
 
 /** Concepts that only appear in bank / insurer formats. */
 const FINANCIAL_CONCEPTS = ['InterestEarned', 'PremiumEarnedNet', 'NetPremiumEarned', 'GrossPremiumIncome'];
@@ -61,6 +68,12 @@ type Context = { id: string; start?: string; end?: string; instant?: string; dim
 const parser = new XMLParser({ ignoreAttributes: false, removeNSPrefix: true, parseTagValue: false, trimValues: true });
 const arr = <T>(v: T | T[] | undefined): T[] => (v === undefined ? [] : Array.isArray(v) ? v : [v]);
 const text = (f: Fact): string => (typeof f === 'string' ? f : String(f['#text'] ?? '')).trim();
+
+/** A 4-quarter (~1 year) period: the year-to-date context of a fiscal-year-end quarter. */
+const days4q = (start: string, end: string) => {
+  const d = (Date.parse(end) - Date.parse(start)) / 86_400_000 + 1;
+  return d >= 360 && d <= 370;
+};
 
 export function parseResultsXbrl(xml: string): XbrlResults | XbrlSkipped {
   const src = xml.charCodeAt(0) === 0xfeff ? xml.slice(1) : xml; // IFIndAs files start with a BOM
@@ -96,6 +109,7 @@ export function parseResultsXbrl(xml: string): XbrlResults | XbrlSkipped {
 
   // The quarter context, not the year-to-date one (FourD), and no dimensions (segments, line-item breakdowns).
   const quarter = new Set(contexts.filter((c) => !c.dims && c.start === periodStart && c.end === periodEnd).map((c) => c.id));
+  const fiscalYear = new Set(contexts.filter((c) => !c.dims && c.end === periodEnd && c.start && days4q(c.start, periodEnd)).map((c) => c.id));
   const atEnd = new Set(contexts.filter((c) => !c.dims && c.instant === periodEnd).map((c) => c.id));
   const num = (concept: string, ctx: Set<string>): number | undefined => {
     const f = facts(concept).find((x) => typeof x !== 'string' && ctx.has(String(x['@_contextRef'])));
@@ -108,8 +122,10 @@ export function parseResultsXbrl(xml: string): XbrlResults | XbrlSkipped {
   const metrics: XbrlResults['metrics'] = {};
   for (const [name, concept] of DURATION) {
     const v = num(concept, quarter);
-    if (v !== undefined) metrics[name] = { value: v, unit: name === 'eps_diluted' ? 'INR/share' : 'INR', method: 'xbrl' };
+    if (v !== undefined) metrics[name] = { value: v, unit: PER_SHARE.has(name) ? 'INR/share' : 'INR', method: 'xbrl' };
   }
+  const epsFy = num('DilutedEarningsLossPerShareFromContinuingAndDiscontinuedOperations', fiscalYear);
+  if (epsFy !== undefined) metrics.eps_diluted_fy = { value: epsFy, unit: 'INR/share', method: 'xbrl' };
   // Balance sheet is only filed for Sep/Mar quarters; absent both lines ⇒ metric absent, not 0.
   const nonCurrent = num('BorrowingsNoncurrent', atEnd);
   const current = num('BorrowingsCurrent', atEnd);

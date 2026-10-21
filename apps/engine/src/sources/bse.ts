@@ -110,6 +110,12 @@ export class BseSource implements FilingSource {
    * BSE answers an unpublished day with 404 or with its HTML home page (200), so both count as missing.
    */
   async fetchMaster(asOf: Date = new Date()): Promise<{ day: string; url: string; bytes: number; sha256: string; skipped: string[]; master: BseMaster }> {
+    const { text, ...rest } = await this.fetchBhavcopy(asOf);
+    return { ...rest, master: parseBhavcopy(text) };
+  }
+
+  /** The raw bhavcopy CSV behind fetchMaster; B-08 reads prices from it (www host only, no API calls). */
+  async fetchBhavcopy(asOf: Date = new Date()): Promise<{ day: string; url: string; bytes: number; sha256: string; skipped: string[]; text: string }> {
     const skipped: string[] = [];
     for (let back = 0; back < 7; back++) {
       const day = istDay(new Date(asOf.getTime() - back * 86_400_000));
@@ -119,7 +125,7 @@ export class BseSource implements FilingSource {
         const text = decode(body);
         if (text.startsWith('TradDt,')) {
           const sha256 = createHash('sha256').update(body).digest('hex');
-          return { day, url, bytes: body.length, sha256, skipped, master: parseBhavcopy(text) };
+          return { day, url, bytes: body.length, sha256, skipped, text };
         }
       } catch (err) {
         if (!(err instanceof HttpError && err.status === 404)) throw err;

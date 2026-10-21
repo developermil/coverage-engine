@@ -3,6 +3,10 @@ import { parseArgs } from 'node:util';
 import { createDb } from '@ce/db';
 import { LocalBlobStore } from './blob/local.ts';
 import { g0LogRow, runG0 } from './gates/g0.ts';
+import { ingestXbrl } from './metrics/ingest.ts';
+import { PrismaMetricRepo } from './metrics/prisma-repo.ts';
+import { ingestPrices } from './prices/ingest.ts';
+import { PrismaPriceRepo } from './prices/prisma-repo.ts';
 import { BseSource } from './sources/bse.ts';
 import { runDiscover } from './stages/discover.ts';
 import { runFetch } from './stages/fetch.ts';
@@ -10,6 +14,8 @@ import { PrismaDiscoverRepo } from './stages/prisma-discover-repo.ts';
 import { PrismaFetchRepo } from './stages/prisma-fetch-repo.ts';
 import { parseWatchlistCsv } from './watchlist/csv.ts';
 import { PrismaStockRepo } from './watchlist/prisma-repo.ts';
+import { runValuation } from './valuation/valuation.ts';
+import { parseResultsXbrl } from './xbrl/parse.ts';
 import { resolveFromBse } from './watchlist/resolve.ts';
 import { Watchlist, WatchlistError } from './watchlist/watchlist.ts';
 
@@ -20,6 +26,9 @@ const USAGE = `usage:
   ce watchlist rm <SYMBOL|CODE|ISIN>
   ce run discover --since <YYYY-MM-DD>                (IST date)
   ce run fetch [--first <N>]                          (non-OTHER docs; --first: only the first N by id)
+  ce run xbrl <file.xml>...                          (results XBRL → metric; stock matched by scrip code)
+  ce run prices [--date <YYYY-MM-DD>]                 (BSE bhavcopy of that IST day or the last trading day before)
+  ce run valuation --date <YYYY-MM-DD>                (pe_ttm + market_cap from price_daily and metric)
   ce g0 --run <N>                                     (appends to handoffs/G0-runs.md)`;
 
 const G0_LOG = 'handoffs/G0-runs.md';
@@ -35,7 +44,7 @@ async function main(argv: string[]): Promise<number> {
     allowPositionals: true,
     options: {
       nse: { type: 'string' }, bse: { type: 'string' }, isin: { type: 'string' }, name: { type: 'string' },
-      since: { type: 'string' }, run: { type: 'string' }, first: { type: 'string' },
+      since: { type: 'string' }, run: { type: 'string' }, first: { type: 'string' }, date: { type: 'string' },
     },
   });
   const [group, cmd, arg] = positionals;
@@ -74,6 +83,37 @@ async function main(argv: string[]): Promise<number> {
           `bytes_downloaded=${r.bytesDownloaded} bytes_written=${r.bytesWritten}${r.error ? ` error=${r.error}` : ''}`,
       );
       return r.ok ? 0 : 1;
+    }
+    if (group === 'run' && cmd === 'xbrl') {
+      const files = positionals.slice(2);
+      if (files.length === 0) throw new WatchlistError('ce run xbrl <file.xml>...');
+      const repo = new PrismaMetricRepo(db);
+      for (const file of files) {
+        const xml = readFileSync(file, 'utf8');
+        const parsed = parseResultsXbrl(xml);
+        const code = parsed.kind === 'results' ? (parsed.scripCode ?? '') : '';
+        const stock = code ? await db.stock.findUnique({ where: { bseCode: code } }) : null;
+        if (!stock) throw new WatchlistError(`${file}: no watchlist stock with BSE code "${code}"`);
+        const r = await ingestXbrl({ repo, stockId: stock.id, sourceDocId: null, xmls: [xml] });
+        console.error(`xbrl: ${stock.nseSymbol} ${file}: ${r.kind === 'written' ? `${r.rows} rows, ${r.basis}, period_end ${r.periodEnd}` : `skipped, ${r.reason}`}`);
+      }
+      return 0;
+    }
+    if (group === 'run' && (cmd === 'prices' || cmd === 'valuation')) {
+      if (values.date !== undefined && !/^\d{4}-\d{2}-\d{2}$/.test(values.date)) throw new WatchlistError('--date must be YYYY-MM-DD');
+      const stocks = await wl.list();
+      if (cmd === 'prices') {
+        const asOf = values.date ? new Date(`${values.date}T12:00:00+05:30`) : new Date();
+        const r = await ingestPrices({ source: new BseSource(), stocks, repo: new PrismaPriceRepo(db), asOf });
+        console.error(`prices: bhavcopy ${r.date} matched=${r.matched} inserted=${r.inserted} missing=${r.missing.join(',') || 'none'}`);
+        return 0;
+      }
+      if (!values.date) throw new WatchlistError('--date YYYY-MM-DD is required');
+      const date = new Date(`${values.date}T00:00:00Z`);
+      const r = await runValuation({ metrics: new PrismaMetricRepo(db), prices: new PrismaPriceRepo(db), stockIds: stocks.map((x) => x.id), date });
+      console.error(`valuation: ${values.date} pe_ttm written=${r.written} skipped=${r.skipped.length}`);
+      for (const x of r.skipped) console.error(`  stock ${x.stockId}: ${x.reason}`);
+      return 0;
     }
     if (group === 'run') {
       console.error(USAGE);
