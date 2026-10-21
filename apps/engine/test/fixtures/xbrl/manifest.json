@@ -1,0 +1,107 @@
+{
+  "note": "B-07 fixtures (2026-10-21). XBRL files are committed (all < 2 MB; .gitattributes keeps their bytes). Results PDFs are not in git: `pnpm fixtures:pdf` puts them in data/fixtures/pdf (from BLOB_DIR or BSE www host, sha256 checked). XBRL URLs come from api.bseindia.com Corp_FinanceResult_ng_new (Consol_XMLName). Q2 FY25 results PDFs: not yet located (API 403).",
+  "xbrl": [
+    {
+      "name": "dabur-q2fy25-consolidated.xml",
+      "url": "https://www.bseindia.com/XBRLFILES/FourOneUploadDocument/Main_Ind_As_500096_30102024181330.xml",
+      "sha256": "9770596629102fc01efe318e5793d14555b6963a61326bf67d8ad18cef04b069",
+      "bytes": 81912
+    },
+    {
+      "name": "hindunilvr-q2fy25-consolidated.xml",
+      "url": "https://www.bseindia.com/XBRLFILES/FourOneUploadDocument/Main_Ind_As_500696_23102024205916.xml",
+      "sha256": "6088747fc7568f0e853b9afffede44bbc606c5bd63abc7640078f5713d1d4825",
+      "bytes": 82345
+    },
+    {
+      "name": "maruti-q2fy25-consolidated.xml",
+      "url": "https://www.bseindia.com/XBRLFILES/FourOneUploadDocument/Main_Ind_As_532500_29102024181412.xml",
+      "sha256": "9f8b3ed4d486b41b2a5f71f9dc94c037451bed14ebd552628a54110379e51573",
+      "bytes": 53615
+    },
+    {
+      "name": "cipla-q2fy25-consolidated.xml",
+      "url": "https://www.bseindia.com/XBRLFILES/FourOneUploadDocument/Main_Ind_As_500087_2910202420417.xml",
+      "sha256": "daedda60091908ec35d7799c2c9eb470600d840fd33db63e55634c62aec588c1",
+      "bytes": 68073
+    },
+    {
+      "name": "bel-q2fy25-consolidated.xml",
+      "url": "https://www.bseindia.com/XBRLFILES/FourOneUploadDocument/Main_Ind_As_500049_2510202414333.xml",
+      "sha256": "6f479d118277c884c81847719c09ef97d5499d9cc0adfbe9ae0cc6d4e6b46c80",
+      "bytes": 55173
+    },
+    {
+      "name": "dabur-q4fy26-consolidated.xml",
+      "url": "https://www.bseindia.com/XBRLFILES/IFIndasDuplicateUploadDocument/Integrated_Finance_Ind_As_500096_752026173756_IFIndAs.xml",
+      "sha256": "c3a5ece18dfd419c9cb6a8313be58343b8fa34d99a257c7103b8799f984e7ca9",
+      "bytes": 97456
+    },
+    {
+      "name": "hindunilvr-q4fy26-consolidated.xml",
+      "url": "https://www.bseindia.com/XBRLFILES/IFIndasDuplicateUploadDocument/Integrated_Finance_Ind_As_500696_30042026090629_IFIndAs.xml",
+      "sha256": "09c375de9a412cd3004bdf34af1f7ab355d648ced495ff7f2f9aed7b22971da5",
+      "bytes": 108127
+    },
+    {
+      "name": "maruti-q4fy26-consolidated.xml",
+      "url": "https://www.bseindia.com/XBRLFILES/IFIndasDuplicateUploadDocument/Integrated_Finance_Ind_As_532500_28042026081149_IFIndAs.xml",
+      "sha256": "cc8f797e409465cb43b40fb0d8d518d60839635c3e9dc1c4c0999a31eb91a115",
+      "bytes": 69342
+    },
+    {
+      "name": "cipla-q4fy26-consolidated.xml",
+      "url": "https://www.bseindia.com/XBRLFILES/IFIndasDuplicateUploadDocument/Integrated_Finance_Ind_As_500087_13052026085514_IFIndAs.xml",
+      "sha256": "498b3528e6134919f377c6fb2929c796781399ca42587627847a8a76719dcc49",
+      "bytes": 75416
+    },
+    {
+      "name": "bel-q4fy26-consolidated.xml",
+      "url": "https://www.bseindia.com/XBRLFILES/IFIndasDuplicateUploadDocument/Integrated_Finance_Ind_As_500049_195202616390_IFIndAs.xml",
+      "sha256": "d97b152af14335544c5c771193ca540ff75f83594089ce5af1d406fa2826cd15",
+      "bytes": 70424
+    }
+  ],
+  "files": [
+    {
+      "name": "xbrl-results-dabur-q4fy26.pdf",
+      "kind": "results",
+      "docType": "RESULTS",
+      "url": "https://www.bseindia.com/xml-data/corpfiling/AttachHis/8225835c-d3d6-442f-93f7-1fb77d9ee815.pdf",
+      "sha256": "e38e3c13cfce797d08c556afc0050afceba5ba992d6041f20da189fa51b518ed",
+      "bytes": 9179984
+    },
+    {
+      "name": "xbrl-results-hindunilvr-q4fy26.pdf",
+      "kind": "results",
+      "docType": "RESULTS",
+      "url": "https://www.bseindia.com/xml-data/corpfiling/AttachHis/9bee85cd-7ba8-48f9-8f65-569158459c50.pdf",
+      "sha256": "6dfddecd098fad0cdc5f992c255141601deb5db2b7a5a6053641fbb150e9decd",
+      "bytes": 21318750
+    },
+    {
+      "name": "xbrl-results-maruti-q4fy26.pdf",
+      "kind": "results",
+      "docType": "RESULTS",
+      "url": "https://www.bseindia.com/xml-data/corpfiling/AttachHis/ecc5cfe0-0a90-4d41-927e-b1b6030446e1.pdf",
+      "sha256": "b7665a94c25d06b405ab7457397ace006295e03ec49f054ad3fb31d6115c8cb6",
+      "bytes": 23638129
+    },
+    {
+      "name": "xbrl-results-cipla-q4fy26.pdf",
+      "kind": "results",
+      "docType": "RESULTS",
+      "url": "https://www.bseindia.com/xml-data/corpfiling/AttachHis/67c1d826-0069-400e-899e-eaf605d606c1.pdf",
+      "sha256": "452752cbcd6ca45b4e2d7e0b2f00e1b239ed1658d50c71d7b019db382687e52e",
+      "bytes": 10884951
+    },
+    {
+      "name": "xbrl-results-bel-q4fy26.pdf",
+      "kind": "results",
+      "docType": "RESULTS",
+      "url": "https://www.bseindia.com/xml-data/corpfiling/AttachHis/93578fb4-f833-4db6-bac1-f212b74dfc1b.pdf",
+      "sha256": "3ce4f00b6b89d825f05a2337f5238e947cd403a3865d493756768b4d0572c771",
+      "bytes": 14914561
+    }
+  ]
+}

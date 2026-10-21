@@ -1,4 +1,4 @@
-// Materialises the B-06 PDF fixtures listed in test/fixtures/pdf/manifest.json into data/fixtures/pdf (gitignored):
+// Materialises the PDF fixtures listed in test/fixtures/{pdf,xbrl}/manifest.json (B-06, B-07) into data/fixtures/pdf (gitignored):
 // from BLOB_DIR when the blob exists, else downloaded from BSE (www host, PoliteClient 0.5 req/s). sha256 is checked.
 import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
@@ -14,7 +14,9 @@ interface FixtureFile {
 loadEnv();
 const OUT = 'data/fixtures/pdf';
 const BLOBS = process.env.BLOB_DIR || 'data/blobs';
-const { files } = JSON.parse(readFileSync(new URL('../test/fixtures/pdf/manifest.json', import.meta.url), 'utf8')) as { files: FixtureFile[] };
+const files = ['pdf', 'xbrl'].flatMap(
+  (dir) => (JSON.parse(readFileSync(new URL(`../test/fixtures/${dir}/manifest.json`, import.meta.url), 'utf8')) as { files: FixtureFile[] }).files,
+);
 const sha = (b: Uint8Array) => createHash('sha256').update(b).digest('hex');
 const http = bseClient();
 mkdirSync(OUT, { recursive: true });

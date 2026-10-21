@@ -1,0 +1,41 @@
+stock,quarter,format,metric,value,unit,basis,pdf_page,note
+DABUR,Q4FY26,integrated_filing,revenue_from_operations,3038.02,INR crore,consolidated,7,
+DABUR,Q4FY26,integrated_filing,total_expenses,2738.37,INR crore,consolidated,7,
+DABUR,Q4FY26,integrated_filing,depreciation_amortisation,122.2,INR crore,consolidated,7,
+DABUR,Q4FY26,integrated_filing,finance_costs,39.97,INR crore,consolidated,7,
+DABUR,Q4FY26,integrated_filing,ebitda,461.82,INR crore,consolidated,7,computed: 3038.02 - 2738.37 + 39.97 + 122.2
+DABUR,Q4FY26,integrated_filing,pat_owners,368.6,INR crore,consolidated,7,
+DABUR,Q4FY26,integrated_filing,eps_diluted,2.07,INR,consolidated,7,
+DABUR,Q4FY26,integrated_filing,total_borrowings,1062.68,INR crore,consolidated,9,"non-current 15.96 + current 1,046.72"
+HINDUNILVR,Q4FY26,integrated_filing,revenue_from_operations,16351,INR crore,consolidated,8,"no total line: sale of products 16,172 + sale of services 35 + other operating revenue 144"
+HINDUNILVR,Q4FY26,integrated_filing,total_expenses,12934,INR crore,consolidated,8,
+HINDUNILVR,Q4FY26,integrated_filing,depreciation_amortisation,348,INR crore,consolidated,8,
+HINDUNILVR,Q4FY26,integrated_filing,finance_costs,76,INR crore,consolidated,8,
+HINDUNILVR,Q4FY26,integrated_filing,ebitda,3841,INR crore,consolidated,8,computed: 16351 - 12934 + 76 + 348
+HINDUNILVR,Q4FY26,integrated_filing,pat_owners,2992,INR crore,consolidated,8,owners of the holding company; includes discontinued operations (-8)
+HINDUNILVR,Q4FY26,integrated_filing,eps_diluted,12.72,INR,consolidated,8,continuing and discontinued operations (continuing only: 12.76)
+HINDUNILVR,Q4FY26,integrated_filing,total_borrowings,0,INR crore,consolidated,10,"current ""-""; no non-current borrowings line"
+MARUTI,Q4FY26,integrated_filing,revenue_from_operations,524625,INR million,consolidated,6,
+MARUTI,Q4FY26,integrated_filing,total_expenses,481253,INR million,consolidated,6,includes vehicles/dies for own use (890)
+MARUTI,Q4FY26,integrated_filing,depreciation_amortisation,17481,INR million,consolidated,6,
+MARUTI,Q4FY26,integrated_filing,finance_costs,730,INR million,consolidated,6,
+MARUTI,Q4FY26,integrated_filing,ebitda,61583,INR million,consolidated,6,computed: 524625 - 481253 + 730 + 17481
+MARUTI,Q4FY26,integrated_filing,pat_owners,36590,INR million,consolidated,6,
+MARUTI,Q4FY26,integrated_filing,eps_diluted,116.38,INR,consolidated,6,
+MARUTI,Q4FY26,integrated_filing,total_borrowings,0,INR million,consolidated,7,no borrowings line in the consolidated balance sheet
+CIPLA,Q4FY26,integrated_filing,revenue_from_operations,6541.2,INR crore,consolidated,3,
+CIPLA,Q4FY26,integrated_filing,total_expenses,5982.3,INR crore,consolidated,3,includes impairment of investment in associates 42.02 (separate line)
+CIPLA,Q4FY26,integrated_filing,depreciation_amortisation,382.92,INR crore,consolidated,3,"line is ""Depreciation, impairment and amortisation expense"""
+CIPLA,Q4FY26,integrated_filing,finance_costs,13.13,INR crore,consolidated,3,
+CIPLA,Q4FY26,integrated_filing,ebitda,954.95,INR crore,consolidated,3,computed: 6541.2 - 5982.3 + 13.13 + 382.92
+CIPLA,Q4FY26,integrated_filing,pat_owners,554.64,INR crore,consolidated,3,
+CIPLA,Q4FY26,integrated_filing,eps_diluted,6.86,INR,consolidated,3,
+CIPLA,Q4FY26,integrated_filing,total_borrowings,257.97,INR crore,consolidated,4,non-current 117.47 + current 140.50
+BEL,Q4FY26,integrated_filing,revenue_from_operations,1022443,INR lakh,consolidated,13,
+BEL,Q4FY26,integrated_filing,total_expenses,741734,INR lakh,consolidated,13,
+BEL,Q4FY26,integrated_filing,depreciation_amortisation,17295,INR lakh,consolidated,13,
+BEL,Q4FY26,integrated_filing,finance_costs,161,INR lakh,consolidated,13,
+BEL,Q4FY26,integrated_filing,ebitda,298165,INR lakh,consolidated,13,computed: 1022443 - 741734 + 161 + 17295
+BEL,Q4FY26,integrated_filing,pat_owners,222522,INR lakh,consolidated,13,
+BEL,Q4FY26,integrated_filing,eps_diluted,3.04,INR,consolidated,13,basic & diluted (one line)
+BEL,Q4FY26,integrated_filing,total_borrowings,0,INR lakh,consolidated,18-19,"non-current ""-"" (p18) and current ""-"" (p19)"
