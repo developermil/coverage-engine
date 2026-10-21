@@ -18,6 +18,8 @@ export class SourceBlockedError extends HttpError {}
 export interface PoliteClientOptions {
   userAgent: string;
   minIntervalMs: number; // 2000 = 0.5 req/s
+  /** Stricter spacing for some hosts (host -> ms); the global minIntervalMs still applies between all requests. */
+  hostIntervalMs?: Record<string, number>;
   retries: number;
   backoffMs: number; // doubles per retry; Retry-After wins when larger
   fetch?: typeof fetch;
@@ -57,12 +59,14 @@ export class PoliteClient {
   private readonly opts: Required<PoliteClientOptions>;
   private queue: Promise<unknown> = Promise.resolve();
   private lastAt = -Infinity;
+  private readonly hostLastAt = new Map<string, number>();
 
   constructor(opts: PoliteClientOptions) {
     this.opts = {
       fetch: (input, init) => fetch(input, init),
       lenientFetch,
       blockedRetry: { hosts: [], afterMs: 0 },
+      hostIntervalMs: {},
       now: () => Date.now(),
       sleep: (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
       ...opts,
@@ -114,9 +118,13 @@ export class PoliteClient {
   }
 
   private async paced(url: string, headers: Record<string, string>, lenient: boolean): Promise<Response> {
-    const wait = this.lastAt + this.opts.minIntervalMs - this.opts.now();
+    const host = new URL(url).host;
+    const hostMs = this.opts.hostIntervalMs[host] ?? 0;
+    const due = Math.max(this.lastAt + this.opts.minIntervalMs, (this.hostLastAt.get(host) ?? -Infinity) + hostMs);
+    const wait = due - this.opts.now();
     if (wait > 0) await this.opts.sleep(wait);
     this.lastAt = this.opts.now();
+    this.hostLastAt.set(host, this.lastAt);
     const init = { headers: { 'User-Agent': this.opts.userAgent, ...headers } };
     return lenient ? this.opts.lenientFetch(url, init) : this.opts.fetch(url, init);
   }

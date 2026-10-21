@@ -100,6 +100,20 @@ describe('XBRL parser (B-07)', () => {
     }
     expect(parseResultsXbrl(base).kind).toBe('results');
   });
+
+  it('InterestIncome / NetInterestIncome on a non-financial header: parsed, with a warning (B-07 Q1)', async () => {
+    const base = xml('dabur-q4fy26-consolidated.xml');
+    for (const c of ['InterestIncome', 'NetInterestIncome']) {
+      const x = base.replace('<in-capmkt:FinanceCosts ', `<in-capmkt:${c} contextRef="OneD" unitRef="INR" decimals="-5">1</in-capmkt:${c}><in-capmkt:FinanceCosts `);
+      const r = asResults(parseResultsXbrl(x));
+      expect(r.warnings, c).toEqual([expect.stringContaining(`concept ${c} on a non-financial format`)]);
+      const logs: string[] = [];
+      const w = await ingestXbrl({ repo: new MemoryMetricRepo(), stockId: 1, sourceDocId: 2, xmls: [x], log: (m) => logs.push(m) });
+      expect(w.kind, c).toBe('written');
+      expect(logs, c).toEqual([expect.stringMatching(new RegExp(`stock 1 doc 2: warning, concept ${c}`))]);
+    }
+    expect(asResults(parseResultsXbrl(base)).warnings).toEqual([]);
+  });
 });
 
 describe('XBRL → metric table (B-07)', () => {

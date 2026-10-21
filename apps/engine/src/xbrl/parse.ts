@@ -30,6 +30,8 @@ export interface XbrlResults {
   /** LevelOfRounding as filed (Crores/Lakhs/Millions…), for display only; values are already in INR. */
   rounding: string | null;
   metrics: Partial<Record<MetricName, MetricValue>>;
+  /** Parsed anyway, but worth a look (e.g. a financial-looking concept on a non-financial format). */
+  warnings: string[];
 }
 
 export interface XbrlSkipped {
@@ -47,8 +49,10 @@ const DURATION: [MetricName, string][] = [
   ['eps_diluted', 'DilutedEarningsLossPerShareFromContinuingAndDiscontinuedOperations'],
 ];
 
-/** Concepts that only appear in bank / NBFC (Division III) / insurer formats. */
-const FINANCIAL_CONCEPTS = ['InterestEarned', 'InterestIncome', 'NetInterestIncome', 'PremiumEarnedNet', 'NetPremiumEarned', 'GrossPremiumIncome'];
+/** Concepts that only appear in bank / insurer formats. */
+const FINANCIAL_CONCEPTS = ['InterestEarned', 'PremiumEarnedNet', 'NetPremiumEarned', 'GrossPremiumIncome'];
+/** Common in NBFC filings but also filed by non-financial companies: warn, don't skip (B-07 Q1). */
+const FINANCIAL_LOOKING = ['InterestIncome', 'NetInterestIncome'];
 const FINANCIAL_FORMAT = /bank|nbfc|insurance|insurer/i;
 
 type Fact = { '#text'?: string | number; '@_contextRef'?: string } | string;
@@ -72,6 +76,7 @@ export function parseResultsXbrl(xml: string): XbrlResults | XbrlSkipped {
   }
   const format = header.startsWith('IFIndAs') || schema.startsWith('in-capmkt') ? 'integrated_filing' : header.startsWith('FRIndAs') ? 'reg33' : null;
   if (!format) return { kind: 'skipped', reason: `unknown XBRL format (header "${header}", schema "${schema}")` };
+  const warnings = FINANCIAL_LOOKING.filter((c) => c in root).map((c) => `concept ${c} on a non-financial format "${header || schema}"`);
 
   const contexts = arr(root.context as Record<string, unknown>[]).map((c): Context => {
     const p = c.period as Record<string, string>;
@@ -125,6 +130,7 @@ export function parseResultsXbrl(xml: string): XbrlResults | XbrlSkipped {
     periodEnd,
     rounding: first('LevelOfRounding') ?? first('LevelOfRoundingUsedInFinancialStatements') ?? null,
     metrics,
+    warnings,
   };
 }
 

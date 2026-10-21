@@ -1,0 +1,8 @@
+# Enabled sources, rate limits and User-Agent (spec §7). Rates are req/s; CLAUDE.md caps every source at 0.5.
+bse:
+  enabled: true
+  rps: 0.5 # default for any BSE host not listed below
+  user_agent: "coverage-engine/0.1 (equity research filings monitor; <=0.5 req/s)"
+  hosts:
+    api.bseindia.com: 0.2 # Akamai blocked us after 14 calls at 0.5 req/s (21 Oct 18:55 IST); 05-plan F1 70–95 % band
+    www.bseindia.com: 0.5

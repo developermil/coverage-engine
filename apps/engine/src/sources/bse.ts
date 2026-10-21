@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto';
 import { type Classifier, RuleClassifier } from '../classify/rules.ts';
 import type { StockIds } from '../watchlist/ids.ts';
+import { intervalMs, loadSourcesConfig, type SourcesConfig } from '../config/sources.ts';
 import { HttpError, PoliteClient } from './http.ts';
 import type { FilingRef, FilingSource, Stock } from './types.ts';
 
@@ -13,10 +14,12 @@ const API_HEADERS = { Accept: 'application/json', Referer: 'https://www.bseindia
 const IST_MS = 330 * 60_000;
 const MAX_PAGES = 50;
 
-export function bseClient(): PoliteClient {
+/** Rates come from config/sources.yaml (api.bseindia.com is stricter than the 0.5 req/s source default). */
+export function bseClient(cfg: SourcesConfig['bse'] = loadSourcesConfig().bse): PoliteClient {
   return new PoliteClient({
-    userAgent: BSE_USER_AGENT,
-    minIntervalMs: 2000,
+    userAgent: cfg.user_agent,
+    minIntervalMs: intervalMs(cfg.rps),
+    hostIntervalMs: Object.fromEntries(Object.entries(cfg.hosts).map(([h, r]) => [h, intervalMs(r)])),
     retries: 3,
     backoffMs: 2000,
     blockedRetry: { hosts: ['api.bseindia.com'], afterMs: 60_000 }, // transient Akamai 403s (seen 2026-10-21)

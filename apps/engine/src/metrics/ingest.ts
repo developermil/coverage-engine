@@ -23,6 +23,7 @@ export async function ingestXbrl(opts: {
     log(`xbrl: stock ${stockId} doc ${sourceDocId}: skipped, ${reason}`);
     return { kind: 'skipped', reason };
   }
+  for (const w of chosen.warnings) log(`xbrl: stock ${stockId} doc ${sourceDocId}: warning, ${w}`);
   const periodEnd = new Date(`${chosen.periodEnd}T00:00:00Z`);
   const rows: MetricRow[] = Object.entries(chosen.metrics).map(([metricName, m]) => ({
     stockId,
