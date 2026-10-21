@@ -22,7 +22,7 @@ export function bseClient(cfg: SourcesConfig['bse'] = loadSourcesConfig().bse): 
     hostIntervalMs: Object.fromEntries(Object.entries(cfg.hosts).map(([h, r]) => [h, intervalMs(r)])),
     retries: 3,
     backoffMs: 2000,
-    blockedRetry: { hosts: ['api.bseindia.com'], afterMs: 60_000 }, // transient Akamai 403s (seen 2026-10-21)
+    cooldown: { hosts: cfg.cooldown.hosts, ms: cfg.cooldown.minutes * 60_000, maxPerRun: cfg.cooldown.max_per_run }, // D25
   });
 }
 

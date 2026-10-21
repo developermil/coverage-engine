@@ -11,6 +11,14 @@ const SourcesConfig = z.object({
     rps,
     user_agent: z.string().min(1),
     hosts: z.record(z.string(), rps).default({}),
+    // After a 403 from one of these hosts: pause it `minutes`, retry once; at most `max_per_run` pauses per job run.
+    cooldown: z
+      .object({
+        hosts: z.array(z.string()).default([]),
+        minutes: z.number().positive().default(15),
+        max_per_run: z.number().int().nonnegative().default(2),
+      })
+      .prefault({}),
   }),
 });
 export type SourcesConfig = z.infer<typeof SourcesConfig>;

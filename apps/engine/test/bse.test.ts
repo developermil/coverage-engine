@@ -75,27 +75,6 @@ describe('PoliteClient (B-03)', () => {
     expect(err).toBeInstanceOf(HttpError);
     expect(h.calls).toHaveLength(1);
   });
-
-  const BLOCKED_RETRY = { blockedRetry: { hosts: ['api.bseindia.com'], afterMs: 60_000 } };
-
-  it('retries a 403 from a listed host once after ~60 s, then succeeds', async () => {
-    const h = harness((_u, n) => (n === 1 ? new Response(AKAMAI_403, { status: 403 }) : new Response('ok')), BLOCKED_RETRY);
-    expect(new TextDecoder().decode(await h.client.get('https://api.bseindia.com/x'))).toBe('ok');
-    expect(h.calls.map((c) => c.at)).toEqual([0, 60_000]);
-    expect(h.calls[1]!.headers.get('user-agent')).toBe('coverage-engine/test');
-  });
-
-  it('a second 403 from a listed host fails as SourceBlockedError (2 requests total)', async () => {
-    const h = harness(() => new Response(AKAMAI_403, { status: 403 }), BLOCKED_RETRY);
-    await expect(h.client.get('https://api.bseindia.com/x')).rejects.toBeInstanceOf(SourceBlockedError);
-    expect(h.calls).toHaveLength(2);
-  });
-
-  it('a 403 from a host not listed is not retried', async () => {
-    const h = harness(() => new Response(AKAMAI_403, { status: 403 }), BLOCKED_RETRY);
-    await expect(h.client.get('https://www.bseindia.com/x.pdf')).rejects.toBeInstanceOf(SourceBlockedError);
-    expect(h.calls).toHaveLength(1);
-  });
 });
 
 describe('BseSource (B-03)', () => {

@@ -6,3 +6,7 @@ bse:
   hosts:
     api.bseindia.com: 0.2 # Akamai blocked us after 14 calls at 0.5 req/s (21 Oct 18:55 IST); 05-plan F1 70–95 % band
     www.bseindia.com: 0.5
+  cooldown: # D25: after an Akamai 403 (G0 run #2: INFY, ITC at 0.2 req/s), pause the host, then retry that request once
+    hosts: [api.bseindia.com]
+    minutes: 15
+    max_per_run: 2 # then the rest of the run fails fast with "source cooling"
