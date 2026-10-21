@@ -214,7 +214,7 @@
 
 - id: B-19
   title: NSE FilingSource + cross-source dedupe
-  tier: P1   # pulled to P0 if G0 = ADJUST
+  tier: P0   # D25: per-stock fallback when BSE fails; built after B-09
   est_min: 90
   req: [R2]
   spec: "D1, F1, F8"
