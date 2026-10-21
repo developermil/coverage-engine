@@ -1,0 +1,130 @@
+import { readFileSync } from 'node:fs';
+import { describe, expect, it } from 'vitest';
+import { MemoryMetricRepo } from '../src/metrics/memory-repo.ts';
+import { ingestXbrl } from '../src/metrics/ingest.ts';
+import { chooseFiling, parseResultsXbrl, type XbrlResults } from '../src/xbrl/parse.ts';
+
+// B-07: Ind-AS results XBRL (Reg 33 Main_Ind_As and Integrated Filing IFIndAs) → metric rows.
+const DIR = new URL('./fixtures/xbrl/', import.meta.url);
+const xml = (name: string) => readFileSync(new URL(name, DIR), 'utf8');
+const STOCKS = ['dabur', 'hindunilvr', 'maruti', 'cipla', 'bel'];
+const UNIT_TO_INR: Record<string, number> = { 'INR crore': 1e7, 'INR million': 1e6, 'INR lakh': 1e5, INR: 1 };
+
+const expected = readFileSync(new URL('expected-80.csv', DIR), 'utf8')
+  .trim()
+  .split('\n')
+  .slice(1)
+  .map((l) => {
+    const [stock, quarter, , metric, value, unit] = l.split(',');
+    return { stock: stock!, quarter: quarter!, metric: metric!, inr: Number(value) * UNIT_TO_INR[unit!]! };
+  });
+
+/** Within 0.5 % (exact for zero). */
+const within = (got: number, want: number) => (want === 0 ? got === 0 : Math.abs(got - want) / Math.abs(want) <= 0.005);
+
+const asResults = (r: ReturnType<typeof parseResultsXbrl>): XbrlResults => {
+  if (r.kind !== 'results') throw new Error(`skipped: ${r.reason}`);
+  return r;
+};
+
+describe('XBRL parser (B-07)', () => {
+  it('reads both formats: quarter context, consolidated basis, rounding level, values in INR', () => {
+    const reg33 = asResults(parseResultsXbrl(xml('dabur-q2fy25-consolidated.xml')));
+    expect(reg33).toMatchObject({ format: 'reg33', basis: 'consolidated', scripCode: '500096', periodStart: '2024-07-01', periodEnd: '2024-09-30', rounding: 'Crores' });
+    expect(reg33.metrics.revenue_from_operations).toEqual({ value: 30285900000, unit: 'INR', method: 'xbrl' });
+    const integ = asResults(parseResultsXbrl(xml('bel-q4fy26-consolidated.xml')));
+    expect(integ).toMatchObject({ format: 'integrated_filing', basis: 'consolidated', periodStart: '2026-01-01', periodEnd: '2026-03-31', rounding: 'Lakhs' });
+    expect(integ.metrics.eps_diluted).toEqual({ value: 3.04, unit: 'INR/share', method: 'xbrl' });
+    expect(integ.metrics.ebitda?.method).toBe('computed');
+  });
+
+  it('Q4 FY26: 40/40 within 0.5 % of the values read from the results PDFs (expected-80.csv)', () => {
+    const misses: string[] = [];
+    let n = 0;
+    for (const s of STOCKS) {
+      const r = asResults(parseResultsXbrl(xml(`${s}-q4fy26-consolidated.xml`)));
+      for (const e of expected.filter((x) => x.stock === s.toUpperCase() && x.quarter === 'Q4FY26')) {
+        n++;
+        const got = r.metrics[e.metric as keyof typeof r.metrics]?.value;
+        if (got === undefined || !within(got, e.inr)) misses.push(`${e.stock} ${e.metric}: got ${got}, want ${e.inr}`);
+      }
+    }
+    expect(n).toBe(40);
+    expect(misses).toEqual([]);
+  });
+
+  it('uses the quarter context, not the year-to-date one (FourD)', () => {
+    const r = asResults(parseResultsXbrl(xml('dabur-q4fy26-consolidated.xml')));
+    expect(r.metrics.revenue_from_operations?.value).toBe(30380200000); // FY26 total would be ~4x
+  });
+
+  it('EPS is diluted from continuing and discontinued operations', () => {
+    // HUL Q4 FY26: 12.72 total vs 12.76 continuing only
+    expect(asResults(parseResultsXbrl(xml('hindunilvr-q4fy26-consolidated.xml'))).metrics.eps_diluted?.value).toBe(12.72);
+  });
+
+  it('balance-sheet facts missing (Jun/Dec quarter) → total_borrowings absent, not 0', () => {
+    const noBs = xml('cipla-q4fy26-consolidated.xml').replace(/<[\w-]+:Borrowings(Noncurrent|Current) [^>]*>[^<]*<\/[\w-]+:Borrowings\1>/g, '');
+    const r = asResults(parseResultsXbrl(noBs));
+    expect(r.metrics.total_borrowings).toBeUndefined();
+    expect(r.metrics.revenue_from_operations).toBeDefined();
+  });
+
+  it('a missing EBITDA input → ebitda absent', () => {
+    const r = asResults(parseResultsXbrl(xml('cipla-q4fy26-consolidated.xml').replace(/<[\w-]+:FinanceCosts [^>]*>[^<]*<\/[\w-]+:FinanceCosts>/g, '')));
+    expect(r.metrics.finance_costs).toBeUndefined();
+    expect(r.metrics.ebitda).toBeUndefined();
+  });
+
+  it('consolidated is chosen when both standalone and consolidated exist', () => {
+    const consolidated = xml('maruti-q4fy26-consolidated.xml');
+    const standalone = consolidated.replace(/(NatureOfReportStandaloneConsolidated [^>]*>)Consolidated</, '$1Standalone<');
+    const s = asResults(parseResultsXbrl(standalone));
+    const c = asResults(parseResultsXbrl(consolidated));
+    expect(s.basis).toBe('standalone');
+    expect(chooseFiling([s, c])).toBe(c);
+    expect(chooseFiling([c, s])).toBe(c);
+    expect(chooseFiling([s])).toBe(s);
+  });
+
+  it('banks / NBFCs / insurers are detected and skipped with a reason', () => {
+    const base = xml('dabur-q4fy26-consolidated.xml');
+    const bankHeader = base.replace('<!--IFIndAs V2.0 (06-02-2026)-->', '<!--IFBanking V2.0-->');
+    const bankFact = base.replace('<in-capmkt:FinanceCosts ', '<in-capmkt:InterestEarned contextRef="OneD" unitRef="INR" decimals="-5">1</in-capmkt:InterestEarned><in-capmkt:FinanceCosts ');
+    const insurer = base.replace('in-capmkt-ent-2026-01-31.xsd', 'in-capmkt-ent-Insurance-2026-01-31.xsd');
+    const nbfc = xml('dabur-q2fy25-consolidated.xml').replace('<!--FRIndAs-->', '<!--FRNBFCIndAs-->');
+    for (const [name, x] of [['header', bankHeader], ['fact', bankFact], ['schema', insurer], ['nbfc', nbfc]] as const) {
+      const r = parseResultsXbrl(x);
+      expect(r.kind, name).toBe('skipped');
+      if (r.kind === 'skipped') expect(r.reason, name).toMatch(/^financial-sector filing \(bank\/NBFC\/insurer\): /);
+    }
+    expect(parseResultsXbrl(base).kind).toBe('results');
+  });
+});
+
+describe('XBRL → metric table (B-07)', () => {
+  it('writes 8 rows (method xbrl, ebitda computed, source_doc_id) and upserts on (stock, period_end, metric)', async () => {
+    const repo = new MemoryMetricRepo();
+    const a = await ingestXbrl({ repo, stockId: 7, sourceDocId: 42, xmls: [xml('cipla-q4fy26-consolidated.xml')] });
+    expect(a).toEqual({ kind: 'written', basis: 'consolidated', periodEnd: '2026-03-31', rows: 8 });
+    expect(repo.rows).toHaveLength(8);
+    const ebitda = repo.rows.find((r) => r.metricName === 'ebitda')!;
+    expect(ebitda).toMatchObject({ stockId: 7, sourceDocId: 42, method: 'computed', unit: 'INR' });
+    expect(ebitda.periodEnd.toISOString()).toBe('2026-03-31T00:00:00.000Z');
+    expect(repo.rows.filter((r) => r.method === 'xbrl')).toHaveLength(7);
+
+    await ingestXbrl({ repo, stockId: 7, sourceDocId: 43, xmls: [xml('cipla-q4fy26-consolidated.xml')] });
+    expect(repo.rows).toHaveLength(8);
+    expect(repo.rows.every((r) => r.sourceDocId === 43)).toBe(true);
+  });
+
+  it('a bank filing writes nothing and logs the reason', async () => {
+    const repo = new MemoryMetricRepo();
+    const logs: string[] = [];
+    const bank = xml('dabur-q4fy26-consolidated.xml').replace('<!--IFIndAs V2.0 (06-02-2026)-->', '<!--IFBanking V2.0-->');
+    const r = await ingestXbrl({ repo, stockId: 1, sourceDocId: 1, xmls: [bank], log: (m) => logs.push(m) });
+    expect(r.kind).toBe('skipped');
+    expect(repo.rows).toHaveLength(0);
+    expect(logs).toEqual([expect.stringMatching(/stock 1 doc 1: skipped, financial-sector filing/)]);
+  });
+});

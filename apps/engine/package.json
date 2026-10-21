@@ -4,6 +4,7 @@
   "type": "module",
   "dependencies": {
     "@ce/db": "workspace:*",
+    "fast-xml-parser": "5.11.2",
     "unpdf": "1.9.1"
   }
 }

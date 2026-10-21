@@ -1,0 +1,134 @@
+import { XMLParser } from 'fast-xml-parser';
+
+// B-07 (D5): Ind-AS results XBRL from BSE → quarter metrics. Two formats share the concept names:
+// Reg 33 (`<!--FRIndAs-->`, in-bse-fin, Main_Ind_As_*.xml) and Integrated Filing (`<!--IFIndAs …-->`, in-capmkt, *_IFIndAs.xml).
+
+export type MetricName =
+  | 'revenue_from_operations'
+  | 'total_expenses'
+  | 'depreciation_amortisation'
+  | 'finance_costs'
+  | 'ebitda'
+  | 'pat_owners'
+  | 'eps_diluted'
+  | 'total_borrowings';
+
+/** Amounts in INR (not the filing's rounding level); EPS in INR per share. */
+export interface MetricValue {
+  value: number;
+  unit: 'INR' | 'INR/share';
+  method: 'xbrl' | 'computed';
+}
+
+export interface XbrlResults {
+  kind: 'results';
+  format: 'reg33' | 'integrated_filing';
+  basis: 'consolidated' | 'standalone';
+  scripCode: string | null;
+  periodStart: string;
+  periodEnd: string;
+  /** LevelOfRounding as filed (Crores/Lakhs/Millions…), for display only; values are already in INR. */
+  rounding: string | null;
+  metrics: Partial<Record<MetricName, MetricValue>>;
+}
+
+export interface XbrlSkipped {
+  kind: 'skipped';
+  reason: string;
+}
+
+/** Period-duration concepts read from the quarter context. */
+const DURATION: [MetricName, string][] = [
+  ['revenue_from_operations', 'RevenueFromOperations'],
+  ['total_expenses', 'Expenses'],
+  ['depreciation_amortisation', 'DepreciationDepletionAndAmortisationExpense'],
+  ['finance_costs', 'FinanceCosts'],
+  ['pat_owners', 'ProfitOrLossAttributableToOwnersOfParent'],
+  ['eps_diluted', 'DilutedEarningsLossPerShareFromContinuingAndDiscontinuedOperations'],
+];
+
+/** Concepts that only appear in bank / NBFC (Division III) / insurer formats. */
+const FINANCIAL_CONCEPTS = ['InterestEarned', 'InterestIncome', 'NetInterestIncome', 'PremiumEarnedNet', 'NetPremiumEarned', 'GrossPremiumIncome'];
+const FINANCIAL_FORMAT = /bank|nbfc|insurance|insurer/i;
+
+type Fact = { '#text'?: string | number; '@_contextRef'?: string } | string;
+type Context = { id: string; start?: string; end?: string; instant?: string; dims: boolean };
+
+const parser = new XMLParser({ ignoreAttributes: false, removeNSPrefix: true, parseTagValue: false, trimValues: true });
+const arr = <T>(v: T | T[] | undefined): T[] => (v === undefined ? [] : Array.isArray(v) ? v : [v]);
+const text = (f: Fact): string => (typeof f === 'string' ? f : String(f['#text'] ?? '')).trim();
+
+export function parseResultsXbrl(xml: string): XbrlResults | XbrlSkipped {
+  const src = xml.charCodeAt(0) === 0xfeff ? xml.slice(1) : xml; // IFIndAs files start with a BOM
+  const header = /<!--([^]*?)-->/.exec(src.slice(0, 2000))?.[1]?.trim() ?? '';
+  const root = parser.parse(src).xbrl as Record<string, unknown> | undefined;
+  if (!root) return { kind: 'skipped', reason: 'not an XBRL instance' };
+  const schema = String((root.schemaRef as Record<string, string> | undefined)?.['@_href'] ?? '');
+
+  const financialConcept = FINANCIAL_CONCEPTS.find((c) => c in root);
+  if (FINANCIAL_FORMAT.test(header) || FINANCIAL_FORMAT.test(schema) || financialConcept) {
+    const why = financialConcept ? `concept ${financialConcept}` : `format "${FINANCIAL_FORMAT.test(header) ? header : schema}"`;
+    return { kind: 'skipped', reason: `financial-sector filing (bank/NBFC/insurer): ${why}` };
+  }
+  const format = header.startsWith('IFIndAs') || schema.startsWith('in-capmkt') ? 'integrated_filing' : header.startsWith('FRIndAs') ? 'reg33' : null;
+  if (!format) return { kind: 'skipped', reason: `unknown XBRL format (header "${header}", schema "${schema}")` };
+
+  const contexts = arr(root.context as Record<string, unknown>[]).map((c): Context => {
+    const p = c.period as Record<string, string>;
+    return { id: String(c['@_id']), start: p.startDate, end: p.endDate, instant: p.instant, dims: c.scenario !== undefined || (c.entity as Record<string, unknown>).segment !== undefined };
+  });
+  const facts = (concept: string) => arr(root[concept] as Fact | Fact[] | undefined);
+  const first = (concept: string) => {
+    const f = facts(concept)[0];
+    return f === undefined ? undefined : text(f);
+  };
+
+  const periodStart = first('DateOfStartOfReportingPeriod');
+  const periodEnd = first('DateOfEndOfReportingPeriod');
+  if (!periodStart || !periodEnd) return { kind: 'skipped', reason: 'no reporting period (DateOfStart/EndOfReportingPeriod)' };
+  const days = (Date.parse(periodEnd) - Date.parse(periodStart)) / 86_400_000 + 1;
+  if (days < 80 || days > 100) return { kind: 'skipped', reason: `not a quarter: ${periodStart}..${periodEnd}` };
+
+  // The quarter context, not the year-to-date one (FourD), and no dimensions (segments, line-item breakdowns).
+  const quarter = new Set(contexts.filter((c) => !c.dims && c.start === periodStart && c.end === periodEnd).map((c) => c.id));
+  const atEnd = new Set(contexts.filter((c) => !c.dims && c.instant === periodEnd).map((c) => c.id));
+  const num = (concept: string, ctx: Set<string>): number | undefined => {
+    const f = facts(concept).find((x) => typeof x !== 'string' && ctx.has(String(x['@_contextRef'])));
+    if (f === undefined || text(f) === '') return undefined;
+    const n = Number(text(f));
+    if (!Number.isFinite(n)) throw new Error(`${concept}: not a number "${text(f)}"`);
+    return n;
+  };
+
+  const metrics: XbrlResults['metrics'] = {};
+  for (const [name, concept] of DURATION) {
+    const v = num(concept, quarter);
+    if (v !== undefined) metrics[name] = { value: v, unit: name === 'eps_diluted' ? 'INR/share' : 'INR', method: 'xbrl' };
+  }
+  // Balance sheet is only filed for Sep/Mar quarters; absent both lines ⇒ metric absent, not 0.
+  const nonCurrent = num('BorrowingsNoncurrent', atEnd);
+  const current = num('BorrowingsCurrent', atEnd);
+  if (nonCurrent !== undefined || current !== undefined) metrics.total_borrowings = { value: (nonCurrent ?? 0) + (current ?? 0), unit: 'INR', method: 'xbrl' };
+
+  const { revenue_from_operations: rev, total_expenses: exp, finance_costs: fin, depreciation_amortisation: da } = metrics;
+  if (rev && exp && fin && da) metrics.ebitda = { value: rev.value - exp.value + fin.value + da.value, unit: 'INR', method: 'computed' };
+
+  const entity = arr(root.context as Record<string, Record<string, Fact>>[])[0]?.entity;
+  const scripCode = entity?.identifier === undefined ? '' : text(entity.identifier);
+  const nature = first('NatureOfReportStandaloneConsolidated') ?? '';
+  return {
+    kind: 'results',
+    format,
+    basis: /^consolidated$/i.test(nature) ? 'consolidated' : 'standalone',
+    scripCode: scripCode || null,
+    periodStart,
+    periodEnd,
+    rounding: first('LevelOfRounding') ?? first('LevelOfRoundingUsedInFinancialStatements') ?? null,
+    metrics,
+  };
+}
+
+/** Consolidated when the company files both; otherwise the one there is. */
+export function chooseFiling(filings: XbrlResults[]): XbrlResults | undefined {
+  return filings.find((f) => f.basis === 'consolidated') ?? filings[0];
+}
