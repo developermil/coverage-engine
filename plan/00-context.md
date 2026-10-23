@@ -17,4 +17,6 @@ Use this file to start any new chat or Project. Plan files 01–08 are the sourc
 
 **Open risks:** unofficial exchange endpoints (gate G0); data licensing before revenue; SEBI Research Analyst question on "price scenarios" (get a lawyer before paid launch); SEBI Feb 2025 amendments make regulated entities solely responsible for the output of AI tools they use, including third-party ones, so expect compliance questions; ex-employer (Groww) confidentiality/IP: build nothing from Groww code or data.
 
+**Pilot feedback and post-MVP order (2026-10-23, D27–D29):** first tester replies say the number rules are hygiene (Screener and Bloomberg cover them) and the language layer is the selling point; analysts have no fixed results checklist, and investor decks carry company-specific KPIs that differ even within a sector. Post-pilot P1 order: (1) OCR, B-06b (D27); (2) language signals as the second source of truth, incl. Hindi/Hinglish commentary (D29); (3) company-specific KPIs from decks and results, quote-cited only, never quant signals under D5 (D28). Pilot scope (D15) unchanged.
+
 **Testers:** founder's existing WhatsApp contacts (analysts and fund managers, incl. at Groww). Ask each for watchlist (20–40 stocks), results-season checklist, preferred format.
