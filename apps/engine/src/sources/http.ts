@@ -68,11 +68,14 @@ export function lenientFetch(url: string, init: { headers: Record<string, string
   });
 }
 
-/** One client per source: requests are serialised and spaced ≥ minIntervalMs apart, retries included. */
+/**
+ * One client per source. Requests are serialised per host (one queue each, so a cooling host does not hold up the others)
+ * and every request of the source, retries included, is spaced ≥ minIntervalMs from the previous one.
+ */
 export class PoliteClient {
   private readonly opts: Required<PoliteClientOptions>;
-  private queue: Promise<unknown> = Promise.resolve();
-  private lastAt = -Infinity;
+  private readonly queues = new Map<string, Promise<unknown>>();
+  private lastAt = -Infinity; // the latest send slot handed out, across hosts
   private readonly hostLastAt = new Map<string, number>();
   private readonly cooling = new Map<string, { until: number; n: number; ref: string | undefined }>();
   private cooldowns = 0;
@@ -92,8 +95,9 @@ export class PoliteClient {
   }
 
   get(url: string, headers: Record<string, string> = {}): Promise<Uint8Array> {
-    const run = this.queue.then(() => this.getWithRetries(url, headers));
-    this.queue = run.catch(() => undefined);
+    const host = new URL(url).host;
+    const run = (this.queues.get(host) ?? Promise.resolve()).then(() => this.getWithRetries(url, headers));
+    this.queues.set(host, run.catch(() => undefined));
     return run;
   }
 
@@ -165,11 +169,12 @@ export class PoliteClient {
       this.opts.log(`cool-down ${cool.n}/${this.opts.cooldown.maxPerRun} end ${host} (ref ${cool.ref ?? 'none'})`);
     }
     const hostMs = this.opts.hostIntervalMs[host] ?? 0;
-    const due = Math.max(this.lastAt + this.opts.minIntervalMs, (this.hostLastAt.get(host) ?? -Infinity) + hostMs);
+    // Reserve the slot before sleeping, so two host queues never pick the same one.
+    const due = Math.max(this.opts.now(), this.lastAt + this.opts.minIntervalMs, (this.hostLastAt.get(host) ?? -Infinity) + hostMs);
+    this.lastAt = due;
+    this.hostLastAt.set(host, due);
     const wait = due - this.opts.now();
     if (wait > 0) await this.opts.sleep(wait);
-    this.lastAt = this.opts.now();
-    this.hostLastAt.set(host, this.lastAt);
     const init = { headers: { 'User-Agent': this.opts.userAgent, ...headers } };
     return lenient ? this.opts.lenientFetch(url, init) : this.opts.fetch(url, init);
   }

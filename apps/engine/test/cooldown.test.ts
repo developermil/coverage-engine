@@ -94,6 +94,28 @@ describe('PoliteClient host cool-down after 403 (B-03)', () => {
     expect(h.logs.filter((l) => / start /.test(l))).toHaveLength(2);
   });
 
+  it('api.bseindia.com cooling does not block a www.bseindia.com request (per-host queue)', async () => {
+    const h = harness(['403', 'ok', 'ok']);
+    const a = h.client.get(API);
+    await vi.advanceTimersByTimeAsync(0); // api request sent, 403, cool-down started
+    const w = h.client.get(WWW);
+    await vi.advanceTimersByTimeAsync(5000);
+    expect(new TextDecoder().decode(await w)).toBe('ok');
+    expect(h.calls.map((c) => [c.url, c.at])).toEqual([
+      [API, 0],
+      [WWW, 2000], // global 0.5 req/s spacing still holds across hosts
+    ]);
+    await settle(a);
+    expect(h.calls.at(-1)).toEqual({ url: API, at: 15 * MIN });
+  });
+
+  it('two hosts never send closer than minIntervalMs apart (source-wide 0.5 req/s)', async () => {
+    const h = harness([]);
+    await settle(Promise.all([h.client.get(API), h.client.get(WWW), h.client.get(`${API}?2`), h.client.get(`${WWW}?2`)]));
+    const ats = h.calls.map((c) => c.at).sort((x, y) => x - y);
+    expect(ats).toEqual([0, 2000, 4000, 6000]);
+  });
+
   it('other hosts are not cooled and their 403 is not retried', async () => {
     const h = harness(['403']);
     expect(await settle(h.client.get(WWW))).toBeInstanceOf(SourceBlockedError);
