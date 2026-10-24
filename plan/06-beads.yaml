@@ -346,3 +346,14 @@
   done_when: "A tenant choosing an unapproved model is rejected at load; switching a tenant's client-layer model leaves core cache hits at 100 % (test)"
   if_fails: single default model for everyone
   depends: [B-25, B-27]
+
+- id: B-31
+  title: Market-wide discover
+  tier: P0   # D31: per-stock discovery cannot scale to the 198-stock pilot watchlist without Akamai blocks
+  est_min: 90
+  req: [R2, R13]
+  spec: "§1 Discover, D20, D23, D25, D31"
+  deliverable: "BSE market-wide announcement list for a date window (strScrip empty), filtered to the watchlist by scrip code; existing classifier and D20/D23 rules unchanged; per-stock listing kept as fallback; every run prints `api.bseindia.com requests: N`; `pnpm ce watchlist import <csv>` for the analyst CSV (ISINs checked on the www bhavcopy, D19)"
+  done_when: "With the 198-stock watchlist loaded, `pnpm ce discover --since <today−3 trading days>` completes with ≤ 40 api.bseindia.com requests (printed count); on a 5-stock sample (HDFCBANK, BAJFINANCE, SBILIFE, ANGELONE, CANFINHOME) it lists every filing that per-stock discover lists for the same window (0 missed; the sample's per-stock calls are counted separately); and 3 runs at least 30 min apart finish with 0 blocks."
+  if_fails: "> 40 requests for 3 trading days: stop and report the page math (limit not raised); both cool-downs fail: STOPPED, report"
+  depends: [B-04, B-09]
