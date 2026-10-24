@@ -24,14 +24,24 @@ export interface AnalyseReport extends StageReport {
   /** `<id>@<version>` → documents analysed with a new call, served from cache, failed. */
   byPrompt: Record<string, { new: number; cached: number; failed: number }>;
   llmCalls: number;
+  /** D38: invalid prompt files left out of this run, `<file>: <problem>`. */
+  skippedPrompts: string[];
 }
 
 /**
  * §1 Analyse: every registry prompt on every document whose type it applies to. The analysis key carries prompt@version
  * (D10), so a new prompt file or a version bump costs calls only for the documents it applies to.
  */
-export async function runAnalyse(opts: { prompts: PromptSpec[]; llm: LLMClient; repo: AnalyseStageRepo; analyses: AnalysisRepo; log?: (msg: string) => void }): Promise<AnalyseReport> {
-  const { prompts, llm, repo, analyses, log = console.error } = opts;
+export async function runAnalyse(opts: {
+  prompts: PromptSpec[];
+  skippedPrompts?: string[];
+  llm: LLMClient;
+  repo: AnalyseStageRepo;
+  analyses: AnalysisRepo;
+  log?: (msg: string) => void;
+}): Promise<AnalyseReport> {
+  const { prompts, skippedPrompts = [], llm, repo, analyses, log = console.error } = opts;
+  for (const s of skippedPrompts) log(`WARNING: prompt file skipped: ${s}`);
   const jobRunId = await repo.startJob('analyse');
   const docs = await repo.listToAnalyse([...new Set(prompts.flatMap((p) => p.appliesTo))]);
   const byPrompt: AnalyseReport['byPrompt'] = Object.fromEntries(prompts.map((p) => [`${p.id}@${p.version}`, { new: 0, cached: 0, failed: 0 }]));
@@ -59,5 +69,5 @@ export async function runAnalyse(opts: { prompts: PromptSpec[]; llm: LLMClient; 
   }
   const result: JobRunResult = { ok: failures.length === 0, nIn: docs.length, nOut, error: failures.length ? `${failures.length} failed: ${failures.join('; ')}` : null };
   await repo.finishJob(jobRunId, result);
-  return { jobRunId, ...result, byPrompt, llmCalls };
+  return { jobRunId, ...result, byPrompt, llmCalls, skippedPrompts };
 }

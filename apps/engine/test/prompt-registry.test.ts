@@ -5,7 +5,7 @@ import { fileURLToPath } from 'node:url';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { MemoryAnalysisRepo } from '../src/analyse/analyse.ts';
 import { FakeLLMClient } from '../src/llm/fake.ts';
-import { loadPrompts, PROMPTS_DIR, PromptRegistryError } from '../src/llm/prompt.ts';
+import { loadPromptRegistry, loadPrompts, PROMPTS_DIR, PromptRegistryError } from '../src/llm/prompt.ts';
 import type { PromptSpec } from '../src/llm/types.ts';
 import { runAnalyse } from '../src/stages/analyse.ts';
 import { MemoryAnalyseStageRepo } from '../src/stages/memory-analyse-repo.ts';
@@ -98,5 +98,20 @@ describe('prompt registry (B-10)', () => {
     mkdirSync(join(dir, 'extra'));
     copyFileSync(join(dir, 'core', 'results_summary.yaml'), join(dir, 'extra', 'results_summary.yaml'));
     expect(() => loadPrompts(dir)).toThrow(/extra\/results_summary\.yaml: id "results_summary" already defined in core\/results_summary\.yaml/);
+  });
+
+  it('one invalid file is skipped with a loud warning; the run uses the rest and lists the skip (B-12b)', async () => {
+    writeFileSync(join(dir, 'core', 'transcript_analysis.yaml'), valid.replace('applies_to: [TRANSCRIPT]', 'applies_to: [TRANSCRIPT'));
+    const reg = loadPromptRegistry(dir);
+    expect(reg.prompts.map((p) => p.id)).toEqual(['results_summary']);
+    expect(reg.skipped).toHaveLength(1);
+    expect(reg.skipped[0]).toMatch(/^core\/transcript_analysis\.yaml: YAML: /);
+
+    const logs: string[] = [];
+    const r = await runAnalyse({ prompts: reg.prompts, skippedPrompts: reg.skipped, llm: new FakeLLMClient(answer), repo: docs(), analyses: new MemoryAnalysisRepo(), log: (m) => logs.push(m) });
+    expect(r.ok).toBe(true);
+    expect(r.byPrompt).toEqual({ 'results_summary@1': { new: 3, cached: 1, failed: 0 } });
+    expect(r.skippedPrompts).toEqual(reg.skipped);
+    expect(logs.filter((l) => /^WARNING: prompt file skipped: core\/transcript_analysis\.yaml: YAML: /.test(l))).toHaveLength(1);
   });
 });

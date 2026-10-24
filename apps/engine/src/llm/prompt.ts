@@ -87,9 +87,10 @@ export const loadPrompt = (id: string, layer = 'core') => checkInputs(parsePromp
 
 /**
  * B-10 registry: every prompts/**\/*.yaml, read from disk on each call, so a file an analyst adds or bumps is used by
- * the next `ce run analyse` with no code change. An invalid file rejects the whole load, naming the file and the problem.
+ * the next `ce run analyse` with no code change. D38: an invalid file is left out and listed as `<file>: <problem>` in
+ * `skipped`, so one bad file does not stop the run.
  */
-export function loadPrompts(dir = PROMPTS_DIR): PromptSpec[] {
+export function loadPromptRegistry(dir = PROMPTS_DIR): { prompts: PromptSpec[]; skipped: string[] } {
   const files = (readdirSync(dir, { recursive: true }) as string[]).filter((f) => /\.ya?ml$/.test(f)).sort();
   const errors: string[] = [];
   const byId = new Map<string, string>();
@@ -108,7 +109,13 @@ export function loadPrompts(dir = PROMPTS_DIR): PromptSpec[] {
       errors.push(`${name}: ${(err instanceof Error ? err.message : String(err)).replace(/^prompt file: /, '')}`);
     }
   }
-  if (errors.length) throw new PromptRegistryError(`${errors.length} invalid prompt file(s) in ${dir}:\n${errors.join('\n')}`);
+  return { prompts, skipped: errors };
+}
+
+/** The registry, strict: any invalid file rejects the whole load, naming the file and the problem. */
+export function loadPrompts(dir = PROMPTS_DIR): PromptSpec[] {
+  const { prompts, skipped } = loadPromptRegistry(dir);
+  if (skipped.length) throw new PromptRegistryError(`${skipped.length} invalid prompt file(s) in ${dir}:\n${skipped.join('\n')}`);
   return prompts;
 }
 

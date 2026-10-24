@@ -101,4 +101,26 @@ describe('evidence matcher (B-12, spec §5 / I3)', () => {
   });
 });
 
+describe('evidence follow-ups (B-12b, D38)', () => {
+  const pages = ['Volumes grew 4%. Margins were stable. We expect demand to recover gradually in rural markets.', 'Nothing else.'];
+
+  it('rejects a quote under 6 words unless it has a digit', () => {
+    const r = verifyQuotes([sig(1, 'Margins were stable.'), sig(1, 'Volumes grew 4%.'), sig(1, 'We expect demand to recover gradually')], pages);
+    expect(r.kept.map((k) => k.evidence_quote)).toEqual(['Volumes grew 4%.', 'We expect demand to recover gradually']);
+    expect(r.dropped.map((d) => d.reason)).toEqual(['quote has 3 words (< 6) and no number']);
+  });
+
+  it('keeps the model quote next to the filing text on a fuzzy or ±1-page match, not on an exact same-page match', () => {
+    const fuzzyQuote = 'This favourably impacted Profit After Tax growth by 12%.';
+    const [fuzzy] = verifyQuotes([sig(7, fuzzyQuote)], PAGES).kept;
+    expect(fuzzy!.evidence_quote).toBe('This favorably impacted Profit After Tax growth by 12%.');
+    expect(fuzzy!.model_quote).toBe(fuzzyQuote);
+    const [moved] = verifyQuotes([sig(6, REAL[10]![2])], PAGES).kept;
+    expect(moved!.evidence_page).toBe(7);
+    expect(moved!.model_quote).toBe(REAL[10]![2]);
+    const [exact] = verifyQuotes([sig(7, REAL[6]![2])], PAGES).kept;
+    expect(exact!.model_quote).toBeUndefined();
+  });
+});
+
 const norm = (s: string) => s.normalize('NFKC').toLowerCase().replace(/[‘’`´]/g, "'").replace(/[“”]/g, '"').replace(/[‐‑‒–—―−]/g, '-').replace(/\s+/g, '');
