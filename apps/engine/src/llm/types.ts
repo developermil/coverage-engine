@@ -8,6 +8,7 @@ export interface PromptSpec {
   appliesTo: DocType[];
   modelTier: 'analysis' | 'triage';
   maxInputPages: number;
+  maxOutputTokens?: number; // D40: per-prompt output cap; the config default when absent
   system: string;
   user: string; // template: {{path}} and {{path | json}}
   outputSchema: Record<string, unknown>; // JSON Schema sent to the model

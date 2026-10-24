@@ -45,6 +45,7 @@ export class AnthropicLLMClient implements LLMClient {
 
   async completeJson<T>(prompt: PromptSpec, inputs: Record<string, unknown>, schema: z.ZodType<T>): Promise<LLMResult<T>> {
     const model = this.modelFor(prompt.modelTier);
+    const maxTokens = prompt.maxOutputTokens ?? this.settings.max_output_tokens;
     const messages: Anthropic.Beta.BetaMessageParam[] = [{ role: 'user', content: render(prompt.user, inputs) }];
     const total = { inputTokens: 0, outputTokens: 0, costInr: 0, latencyMs: 0, calls: 0, model };
     let lastError = '';
@@ -53,7 +54,7 @@ export class AnthropicLLMClient implements LLMClient {
       const spent = await this.spend.spentInr(date);
       const cap = this.settings.budget_inr_daily;
       const inputBytes = Buffer.byteLength(prompt.system + JSON.stringify(messages));
-      const reserve = worstCaseInr(this.settings, model, inputBytes);
+      const reserve = worstCaseInr(this.settings, model, inputBytes, maxTokens);
       if (spent + reserve > cap) {
         throw new LlmBudgetError(`LLM budget reached: ₹${spent.toFixed(2)} spent + ₹${reserve.toFixed(2)} worst case for the next call > ₹${cap} on ${date}; call not sent`);
       }
@@ -62,7 +63,7 @@ export class AnthropicLLMClient implements LLMClient {
       try {
         res = await this.create({
           model,
-          max_tokens: this.settings.max_output_tokens,
+          max_tokens: maxTokens,
           system: prompt.system,
           messages,
           output_config: { effort: this.settings.effort, format: { type: 'json_schema', schema: prompt.outputSchema } },

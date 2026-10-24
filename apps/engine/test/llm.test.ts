@@ -9,7 +9,7 @@ import { LlmBudgetError, LlmFatalError, LlmSchemaError } from '../src/llm/types.
 
 const settings = loadLlmSettings();
 const NOW = () => new Date('2026-10-23T10:00:00Z'); // 15:30 IST
-const PROMPT = parsePrompt(`
+const PROMPT_YAML = `
 id: t
 version: 1
 applies_to: [RESULTS]
@@ -18,7 +18,8 @@ max_input_pages: 40
 system: sys
 user: "Hi {{stock.name}} {{metrics.prev | json}}"
 output_schema: {type: object, additionalProperties: false, required: [n], properties: {n: {type: integer}}}
-`);
+`;
+const PROMPT = parsePrompt(PROMPT_YAML);
 const Schema = z.object({ n: z.number().int().max(10) });
 
 function reply(text: string, usage = { input_tokens: 1000, output_tokens: 100 }) {
@@ -50,6 +51,22 @@ describe('prompt loader (B-09, spec §4)', () => {
     const p = loadPrompt('results_summary');
     expect([p.id, p.version, p.modelTier, p.maxInputPages]).toEqual(['results_summary', 1, 'analysis', 40]);
     expect(p.appliesTo).toContain('RESULTS');
+    expect(p.maxOutputTokens).toBe(4000); // B-14b / D40
+  });
+
+  it('max_output_tokens is optional, a positive int ≤ 16000 (B-14b / D40)', () => {
+    const base = PROMPT_YAML.replace('max_input_pages: 40', 'max_input_pages: 40\nmax_output_tokens: X');
+    expect(parsePrompt(PROMPT_YAML).maxOutputTokens).toBeUndefined();
+    expect(parsePrompt(base.replace('X', '16000')).maxOutputTokens).toBe(16000);
+    for (const bad of ['0', '-5', '16001', '1.5', 'lots']) expect(() => parsePrompt(base.replace('X', bad)), bad).toThrow(/max_output_tokens/);
+  });
+
+  it('sends the per-prompt max_output_tokens, or the config default when the prompt has none', async () => {
+    const own = parsePrompt(PROMPT_YAML.replace('max_input_pages: 40', 'max_input_pages: 40\nmax_output_tokens: 4000'));
+    const { llm, sent } = client([() => reply('{"n": 3}'), () => reply('{"n": 3}')]);
+    await llm.completeJson(own, { stock: { name: 'HUL' }, metrics: { prev: {} } }, Schema);
+    await llm.completeJson(PROMPT, { stock: { name: 'HUL' }, metrics: { prev: {} } }, Schema);
+    expect(sent.map((x) => x.max_tokens)).toEqual([4000, settings.max_output_tokens]);
   });
 
   it('renders {{path}} and {{path | json}}; a missing input throws', () => {

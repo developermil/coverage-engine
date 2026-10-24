@@ -57,7 +57,8 @@ describe('budget guard + priority queue (B-14, I4 / F4)', () => {
     };
     const llm = new AnthropicLLMClient({ settings: { ...settings, budget_inr_daily: 50 }, spend, create, now: NOW, log: () => {} });
     const logs: string[] = [];
-    const r = await runAnalyse({ prompts: [PROMPT], llm, repo, analyses: new MemoryAnalysisRepo(), log: (m) => logs.push(m) });
+    // D40: reserve with the shipped results_summary cap (4000), not the 16000 config default
+    const r = await runAnalyse({ prompts: [{ ...PROMPT, maxOutputTokens: 4000 }], llm, repo, analyses: new MemoryAnalysisRepo(), log: (m) => logs.push(m) });
 
     const spent = await spend.spentInr(DAY);
     const unprocessed = repo.rows.filter((x) => x.status === 'extracted').length;
@@ -90,6 +91,18 @@ describe('budget guard + priority queue (B-14, I4 / F4)', () => {
     expect(sent).toBe(0);
     expect(r.backlog).toBe(1);
     expect(await spend.spentInr(DAY)).toBe(45);
+  });
+
+  it("the reserve uses the prompt's own max_output_tokens (B-14b / D40)", async () => {
+    const spend = new MemorySpendRepo();
+    await spend.addInr(DAY, 45); // ₹5 left: too little for a 16000-token reserve (≈ ₹16.6), enough for 4000 (≈ ₹4.2)
+    let sent = 0;
+    const llm = new AnthropicLLMClient({ settings: { ...settings, budget_inr_daily: 50 }, spend, create: async () => (sent++, reply()), now: NOW, log: () => {} });
+    const repo = new MemoryAnalyseStageRepo();
+    repo.add({ sha256: 'a'.repeat(64), docType: 'RESULTS', stock, pages: ['p'] });
+    const r = await runAnalyse({ prompts: [{ ...PROMPT, maxOutputTokens: 4000 }], llm, repo, analyses: new MemoryAnalysisRepo(), log: () => {} });
+    expect(sent).toBe(1);
+    expect(r.backlog).toBe(0);
   });
 
   it('a billing error stops the run with one STOPPED line and no retry', async () => {

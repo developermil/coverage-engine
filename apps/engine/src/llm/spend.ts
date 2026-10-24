@@ -23,10 +23,11 @@ const BYTES_PER_TOKEN_FLOOR = 2;
 
 /**
  * I4 (B-14): the most the next call can cost: its input at ≤ 1 token per 2 bytes, plus max_output_tokens, which the API
- * never exceeds. A call is sent only if today's spend plus this stays within the cap.
+ * never exceeds. A call is sent only if today's spend plus this stays within the cap. D40: `maxOutputTokens` is the
+ * prompt's own cap when it has one.
  */
-export function worstCaseInr(settings: LlmSettings, model: string, inputBytes: number): number {
-  return costInr(settings, model, Math.ceil(inputBytes / BYTES_PER_TOKEN_FLOOR), settings.max_output_tokens).inr;
+export function worstCaseInr(settings: LlmSettings, model: string, inputBytes: number, maxOutputTokens = settings.max_output_tokens): number {
+  return costInr(settings, model, Math.ceil(inputBytes / BYTES_PER_TOKEN_FLOOR), maxOutputTokens).inr;
 }
 
 export class MemorySpendRepo implements SpendRepo {
