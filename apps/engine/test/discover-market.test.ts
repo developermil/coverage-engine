@@ -101,6 +101,23 @@ describe('BSE market-wide announcement list (B-31, D31/D32)', () => {
     expect(r.pending).toEqual(['20261024', '20261023']);
   });
 
+  it('a listing that fails partway keeps the refs of the pages it read and reports those pages; the day stays pending', async () => {
+    let n = 0;
+    const h = client((url) => {
+      n++;
+      if (n === 3) return new Response('Access Denied', { status: 403 });
+      const q = new URL(url).searchParams;
+      return new Response(fixture(`ann-all-p${q.get('pageno')}.json`).replace('"ROWCNT":5', '"ROWCNT":999'));
+    });
+    const r = await new BseSource(h.http).listMarketFilings([HDFCBANK, BAJFINANCE], full('20261023', '20261022'), OPTS);
+    expect(h.calls).toHaveLength(3);
+    expect(r.error).toMatch(/403 blocked by api.bseindia.com/);
+    expect(r.pages).toBe(2);
+    expect(r.days).toEqual([expect.objectContaining({ day: '20261023', pages: 2, complete: false })]);
+    expect(r.pending).toEqual(['20261023', '20261022']);
+    expect(r.refs.map((x) => x.sourceId)).toEqual(['m-0001', 'm-0003', 'm-0005']);
+  });
+
   it('PoliteClient counts the requests it sent per host, retries included', async () => {
     const h = client((url) => (url.includes('api.') ? pages(url) : new Response('ok')));
     await new BseSource(h.http).listMarketFilings([HDFCBANK], full('20261023'), OPTS);
@@ -180,6 +197,16 @@ describe('market-wide discover stage (B-31, D32)', () => {
     const r = await runMarketDiscover({ source: s, stocks: [HDFCBANK], repo, now: SAT, since: '20261023', maxPages: 40, overlapMs: 0 });
     expect(r).toMatchObject({ ok: true, pending: ['20261023'], error: 'request budget 40 reached; pending days 20261023' });
     expect(await repo.marks('bse', '20261001')).toEqual([{ day: '20261024', newest: old, completedAt: SAT }]);
+  });
+
+  it('a listing that failed partway stores the refs it read, fails the job and moves no mark of the failed day', async () => {
+    const repo = new MemoryDiscoverRepo();
+    const s = src({ refs: [ref(1, 'a')], pages: 2, days: [day('20261024', true, '2026-10-24T15:00:00'), day('20261023', false, '2026-10-23T23:00:00')], pending: ['20261023'], error: '403 blocked by api.bseindia.com' });
+    const r = await run(s, repo);
+    expect(r).toMatchObject({ ok: false, nIn: 1, nOut: 1, pages: 2 });
+    expect(r.error).toBe('market-wide: 403 blocked by api.bseindia.com (after 2 pages; 1 refs kept; pending days 20261023)');
+    expect(repo.documents).toHaveLength(1);
+    expect((await repo.marks('bse', '20261001')).map((m) => m.day)).toEqual(['20261024']);
   });
 
   it('a failed market-wide listing fails the job, writes nothing and moves no mark', async () => {

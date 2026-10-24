@@ -72,7 +72,8 @@ export interface MarketListing {
   pages: number; // = api.bseindia.com requests, when none was retried
   rowsSeen: number; // all scrips
   days: DayListing[]; // in plan order, newest first; only days that were asked
-  pending: string[]; // planned days not completed because the request budget ran out
+  pending: string[]; // planned days not completed (request budget ran out, or the listing failed)
+  error?: string; // the listing failed partway; refs of the pages read before it are kept
 }
 
 interface AnnPage {
@@ -105,12 +106,13 @@ export class BseSource implements FilingSource {
 
   async listFilings(stock: Stock, since: Date, until: Date = new Date()): Promise<FilingRef[]> {
     const refs: FilingRef[] = [];
-    await this.pages(stock.bseCode, since, until, MAX_PAGES, (rows) => {
-      for (const r of rows) {
-        const ref = this.toRef(r, stock.id, since);
+    const r = await this.pages(stock.bseCode, since, until, MAX_PAGES, (rows) => {
+      for (const row of rows) {
+        const ref = this.toRef(row, stock.id, since);
         if (ref) refs.push(ref);
       }
     });
+    if (r.error) throw r.error;
     return refs;
   }
 
@@ -119,6 +121,7 @@ export class BseSource implements FilingSource {
    * multi-day window with all scrips as `{}` (probe 2026-10-24), so it is asked one IST day at a time, in plan order. Pages
    * come newest first, so a day with a mark stops at the first row older than the mark minus `overlapMs`. When `maxPages`
    * runs out, the day being paged and the days after it are returned as pending (never as complete), and nothing throws.
+   * A failed request ends the listing the same way, with `error` set; the refs of the pages read before it are kept.
    */
   async listMarketFilings(stocks: Stock[], plan: DayPlan[], opts: { maxPages: number; overlapMs: number }): Promise<MarketListing> {
     const byCode = new Map(stocks.map((s) => [s.bseCode, s.id]));
@@ -140,6 +143,11 @@ export class BseSource implements FilingSource {
       out.pages += r.pages;
       out.rowsSeen += r.rowsSeen;
       out.days.push({ day, pages: r.pages, rowCount: r.rowCount, empty: r.empty, complete: r.complete, newest: r.newest });
+      if (r.error) {
+        out.error = r.error.message;
+        out.pending.push(...plan.slice(plan.findIndex((p) => p.day === day)).map((p) => p.day));
+        break;
+      }
       if (!r.complete) out.pending.push(day);
     }
     return out;
@@ -147,7 +155,7 @@ export class BseSource implements FilingSource {
 
   /**
    * AnnSubCategoryGetData pages for one scrip (or all, when `scrip` is empty), newest first, until ROWCNT rows, or until a
-   * page shows a row filed before `stopBefore`.
+   * page shows a row filed before `stopBefore`. A failed request ends the paging with `error`; the pages before it were read.
    */
   private async pages(scrip: string, since: Date, until: Date, maxPages: number, onRows: (rows: AnnRow[]) => void, stopBefore?: Date) {
     let newest: RowMark | null = null;
@@ -160,12 +168,17 @@ export class BseSource implements FilingSource {
         pageno: String(page), strCat: '-1', strPrevDate: istDay(since), strScrip: scrip,
         strSearch: 'P', strToDate: istDay(until), strType: 'C', subcategory: '-1',
       });
-      const body = decode(await this.http.get(`${API}?${q}`, API_HEADERS));
       let data: AnnPage;
       try {
-        data = JSON.parse(body) as AnnPage;
-      } catch {
-        throw new Error(`BSE announcements: non-JSON response for ${scrip || 'all scrips'}: ${body.slice(0, 120)}`);
+        const body = decode(await this.http.get(`${API}?${q}`, API_HEADERS));
+        try {
+          data = JSON.parse(body) as AnnPage;
+        } catch {
+          throw new Error(`BSE announcements: non-JSON response for ${scrip || 'all scrips'}: ${body.slice(0, 120)}`);
+        }
+      } catch (err) {
+        const error = err instanceof Error ? err : new Error(String(err));
+        return { pages: page - 1, rowsSeen: seen, rowCount, complete: false, empty, newest, error };
       }
       empty = data.Table === undefined;
       const rows = data.Table ?? [];
@@ -178,9 +191,9 @@ export class BseSource implements FilingSource {
         if (!newest || at > newest.at) newest = { at, id: row.NEWSID };
         if (stopBefore && at < stopBefore) reachedMark = true;
       }
-      if (rows.length === 0 || seen >= rowCount || reachedMark) return { pages: page, rowsSeen: seen, rowCount, complete: true, empty, newest };
+      if (rows.length === 0 || seen >= rowCount || reachedMark) return { pages: page, rowsSeen: seen, rowCount, complete: true, empty, newest, error: null };
     }
-    return { pages: page - 1, rowsSeen: seen, rowCount, complete: false, empty, newest };
+    return { pages: page - 1, rowsSeen: seen, rowCount, complete: false, empty, newest, error: null };
   }
 
   private toRef(r: AnnRow, stockId: number, since: Date): FilingRef | null {

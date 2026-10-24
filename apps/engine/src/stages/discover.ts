@@ -96,7 +96,8 @@ export interface MarketDiscoverReport extends DiscoverReport {
  * D31/D32 Discover: the market-wide listing filtered to the watchlist, instead of one listing per stock, paged only down to each
  * day's high-water mark. Refs are stored first; then the mark of every day whose listing completed is advanced. A day that ran
  * out of request budget keeps its old mark and is listed again by the next run. A failed listing fails the job; it does not
- * fan out into per-stock calls (that load is what got us blocked). Classification is the source's.
+ * fan out into per-stock calls (that load is what got us blocked). The refs of the pages it read before failing are still
+ * stored, and the days it completed still advance their marks. Classification is the source's.
  */
 export async function runMarketDiscover(opts: {
   source: MarketSource;
@@ -127,8 +128,14 @@ export async function runMarketDiscover(opts: {
         return { day: d.day, newest: prev && (!d.newest || prev.at > d.newest.at) ? prev : d.newest, completedAt: now };
       }),
     );
-    const pending = listing.pending.length ? `request budget ${opts.maxPages} reached; pending days ${listing.pending.join(',')}` : null;
-    result = { ok: true, nIn: listing.refs.length, nOut: r.inserted, error: pending };
+    const days = listing.pending.join(',');
+    if (listing.error) {
+      const error = `market-wide: ${listing.error} (after ${listing.pages} pages; ${listing.refs.length} refs kept; pending days ${days})`;
+      result = { ok: false, nIn: listing.refs.length, nOut: r.inserted, error };
+    } else {
+      const pending = listing.pending.length ? `request budget ${opts.maxPages} reached; pending days ${days}` : null;
+      result = { ok: true, nIn: listing.refs.length, nOut: r.inserted, error: pending };
+    }
   } catch (err) {
     result = { ok: false, nIn: 0, nOut: 0, error: `market-wide: ${err instanceof Error ? err.message : String(err)}` };
   }
