@@ -22,6 +22,7 @@ export interface DigestFooter {
   droppedSignals: number; // qual signals whose quote was not on their page
   newLlmCalls: number;
   skippedPrompts?: string[]; // `<file>: <problem>` for each invalid prompt file left out of the run (D38)
+  backlog?: number; // F4: documents deferred to the next run because the budget was reached
 }
 
 const esc = (s: string) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
@@ -48,7 +49,7 @@ ${d.signals.length ? `<ol>\n${rows}\n</ol>` : '<p>No signals.</p>'}
 <p style="font-size: 13px; color: #555">
 Analysed: ${f.analysed} · Failed: ${f.failed.length} · Scanned, needs OCR (not analysed): ${f.needsOcr.length} ·
 Qual signals dropped (quote not on page): ${f.droppedSignals} · New LLM calls: ${f.newLlmCalls} · Prompt files skipped: ${f.skippedPrompts?.length ?? 0}<br>
-LLM spend today: ${inr(f.spendInr)} of ${inr(f.capInr)}
+LLM spend today: ${inr(f.spendInr)} of ${inr(f.capInr)} · Deferred to next run (budget): ${f.backlog ?? 0}
 </p>
 ${failed ? `<p style="font-size: 13px">Failed:</p><ul style="font-size: 13px">${failed}</ul>` : ''}
 ${ocr ? `<p style="font-size: 13px">Needs OCR:</p><ul style="font-size: 13px">${ocr}</ul>` : ''}
