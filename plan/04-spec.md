@@ -77,6 +77,7 @@ Defined in `packages/db/prisma/schema.prisma`; window and time-series queries us
 | `digest` | id, for_date UNIQUE, html_ref, sent_email_at, sent_slack_at, n_cards, footer JSONB |
 | `job_run` | id, stage, started_at, ended_at, ok, n_in, n_out, error |
 | `llm_spend_daily` | date, cost_inr |
+| `job_lock` | name (PK, 'exchange'), job, pid, host, started_at, heartbeat_at — one row while a job that sends exchange requests runs (D36) |
 | `discover_mark` | source, day (YYYYMMDD IST), newest_at, newest_id, completed_at — PK(source, day); market-wide discover high-water mark (D32) |
 
 `scope` is NOT NULL so the D10/D16 key is a real Prisma `@@unique` (upsertable) and Postgres NULL-distinct semantics can't create duplicate core rows. Tenant tables are in §8 (created by B-26).

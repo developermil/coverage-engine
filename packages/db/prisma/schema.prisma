@@ -219,3 +219,15 @@ model LlmSpendDaily {
 
   @@map("llm_spend_daily")
 }
+
+/// Single-instance lock for jobs that send exchange requests (D36): one row while a job runs.
+model JobLock {
+  name        String   @id
+  job         String
+  pid         Int
+  host        String
+  startedAt   DateTime @map("started_at") @db.Timestamptz
+  heartbeatAt DateTime @map("heartbeat_at") @db.Timestamptz
+
+  @@map("job_lock")
+}

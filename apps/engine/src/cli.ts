@@ -15,6 +15,9 @@ import { duplicateAnalyses, runDedupe, toAnalyse } from './stages/dedupe.ts';
 import { runDiscover, runMarketDiscover } from './stages/discover.ts';
 import { PrismaDedupeRepo } from './stages/prisma-dedupe-repo.ts';
 import { runFetch } from './stages/fetch.ts';
+import { PrismaLockRepo } from './stages/prisma-lock-repo.ts';
+import { acquireRunLock, exchangeJob, staleNote } from './stages/run-lock.ts';
+import { stopMessage } from './stop.ts';
 import { PrismaDiscoverRepo } from './stages/prisma-discover-repo.ts';
 import { PrismaFetchRepo } from './stages/prisma-fetch-repo.ts';
 import { parseAnalystCsv, parseWatchlistCsv } from './watchlist/csv.ts';
@@ -280,7 +283,32 @@ async function discoverMarket(db: ReturnType<typeof createDb>, stocks: StockRow[
   return missedTotal === 0 ? 0 : 1;
 }
 
-process.exitCode = await main(process.argv.slice(2));
+/** Commands that send exchange requests run one at a time (run lock, D36); a second instance stops with one line. */
+async function locked(argv: string[]): Promise<number> {
+  const job = exchangeJob(parseArgs({ args: argv, allowPositionals: true, strict: false }).positionals);
+  if (!job) return main(argv);
+  const db = createDb();
+  try {
+    const lock = await acquireRunLock({ repo: new PrismaLockRepo(db), job });
+    if (lock.cleared) console.error(staleNote(lock.cleared));
+    try {
+      return await main(argv);
+    } finally {
+      await lock.release();
+    }
+  } catch (err) {
+    const stop = stopMessage(err);
+    if (stop) {
+      console.error(stop);
+      return 1;
+    }
+    throw err;
+  } finally {
+    await db.$disconnect();
+  }
+}
+
+process.exitCode = await locked(process.argv.slice(2));
 
 /** B-19 probe: what NSE's all-company announcement list returns for one day (≤ 3 API requests + 1 warm-up). */
 async function nseProbe(date: string | undefined): Promise<number> {
