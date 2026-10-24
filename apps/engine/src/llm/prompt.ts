@@ -11,6 +11,7 @@ const PromptFile = z.strictObject({
   applies_to: z.array(z.enum(['RESULTS', 'ANNUAL_REPORT', 'TRANSCRIPT', 'CONCALL_AUDIO', 'INVESTOR_PPT', 'OTHER'])).min(1),
   model_tier: z.enum(['analysis', 'triage']),
   max_input_pages: z.number().int().positive(),
+  max_output_tokens: z.number().int().positive().max(16000).optional(), // D40: else llm.max_output_tokens
   system: z.string().min(1),
   user: z.string().min(1),
   output_schema: z.looseObject({ type: z.literal('object') }),
@@ -37,6 +38,7 @@ export function parsePrompt(text: string): PromptSpec {
     appliesTo: p.applies_to,
     modelTier: p.model_tier,
     maxInputPages: p.max_input_pages,
+    ...(p.max_output_tokens === undefined ? {} : { maxOutputTokens: p.max_output_tokens }),
     system: p.system,
     user: p.user,
     outputSchema: p.output_schema,

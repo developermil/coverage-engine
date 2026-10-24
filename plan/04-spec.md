@@ -89,6 +89,7 @@ version: 3
 applies_to: [RESULTS, INVESTOR_PPT]
 model_tier: analysis          # analysis | triage
 max_input_pages: 40
+max_output_tokens: 4000       # optional, ≤ 16000; default llm.max_output_tokens (D40)
 system: |
   You are an Indian equity research associate...
 user: |

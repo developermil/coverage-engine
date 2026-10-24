@@ -13,6 +13,7 @@
     "test": "vitest run --project unit",
     "test:live": "vitest run --project live --silent=false",
     "test:fixtures": "vitest run --project fixtures --silent=false",
+    "test:db": "node apps/engine/scripts/test-db.ts",
     "fixtures:pdf": "node apps/engine/scripts/fixtures-pdf.ts",
     "db:up": "docker compose up -d --wait",
     "db:down": "docker compose down",
