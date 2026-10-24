@@ -101,8 +101,13 @@ export function parseResultsXbrl(xml: string): XbrlResults | XbrlSkipped {
     return f === undefined ? undefined : text(f);
   };
 
-  const periodStart = first('DateOfStartOfReportingPeriod');
-  const periodEnd = first('DateOfEndOfReportingPeriod');
+  // Some iXBRL filings (HUL Q1 FY26) omit the period facts; the report-level facts then sit on the quarter context.
+  const reportCtx = ['NatureOfReportStandaloneConsolidated', 'TypeOfReportingPeriod']
+    .map((c) => facts(c)[0])
+    .map((f) => contexts.find((c) => f !== undefined && typeof f !== 'string' && c.id === f['@_contextRef'] && !c.dims && c.start && c.end))
+    .find((c) => c !== undefined);
+  const periodStart = first('DateOfStartOfReportingPeriod') ?? reportCtx?.start;
+  const periodEnd = first('DateOfEndOfReportingPeriod') ?? reportCtx?.end;
   if (!periodStart || !periodEnd) return { kind: 'skipped', reason: 'no reporting period (DateOfStart/EndOfReportingPeriod)' };
   const days = (Date.parse(periodEnd) - Date.parse(periodStart)) / 86_400_000 + 1;
   if (days < 80 || days > 100) return { kind: 'skipped', reason: `not a quarter: ${periodStart}..${periodEnd}` };

@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto';
 import { type Classifier, RuleClassifier } from '../classify/rules.ts';
 import type { StockIds } from '../watchlist/ids.ts';
 import { intervalMs, loadSourcesConfig, type SourcesConfig } from '../config/sources.ts';
+import { ixbrlToInstance } from '../xbrl/ixbrl.ts';
 import { HttpError, PoliteClient } from './http.ts';
 import type { FilingRef, FilingSource, Stock } from './types.ts';
 
@@ -9,6 +10,8 @@ export const BSE_USER_AGENT = 'coverage-engine/0.1 (equity research filings moni
 const API = 'https://api.bseindia.com/BseIndiaAPI/api/AnnSubCategoryGetData/w';
 const ATTACH = 'https://www.bseindia.com/xml-data/corpfiling';
 const BHAVCOPY = 'https://www.bseindia.com/download/BhavCopy/Equity';
+const XBRL_LIST = 'https://api.bseindia.com/BseIndiaAPI/api/Corp_FinanceResult_ng_new/w';
+const XBRL_FILES = 'https://www.bseindia.com/XBRLFILES';
 // BSE's API serves its 404 error page without this Referer; the User-Agent stays honest.
 const API_HEADERS = { Accept: 'application/json', Referer: 'https://www.bseindia.com/' };
 const IST_MS = 330 * 60_000;
@@ -105,6 +108,32 @@ export class BseSource implements FilingSource {
     return bytes;
   }
 
+  /** Results XBRL per quarter for one scrip (1 api.bseindia.com request). */
+  async listResultsXbrl(bseCode: string): Promise<XbrlQuarter[]> {
+    const q = new URLSearchParams({ SCRIP_CD: bseCode, FlagDur: '7', HFQ: '', ISUBGROUP_CODE: '', segment: 'C' });
+    const body = decode(await this.http.get(`${XBRL_LIST}?${q}`, API_HEADERS));
+    let data: unknown;
+    try {
+      data = JSON.parse(body);
+    } catch {
+      throw new Error(`BSE XBRL list: non-JSON response for ${bseCode}: ${body.slice(0, 120)}`);
+    }
+    return parseXbrlList(data);
+  }
+
+  /** The quarter's XBRL as an instance document: the .xml, or the inline .html converted when BSE has no .xml (404). */
+  async downloadXbrl(q: Pick<XbrlQuarter, 'url' | 'ixbrlUrl'>): Promise<string> {
+    let text: string;
+    try {
+      text = decode(await this.http.get(q.url, { Accept: 'application/xml' }));
+    } catch (err) {
+      if (!(err instanceof HttpError && err.status === 404 && q.ixbrlUrl)) throw err;
+      return ixbrlToInstance(decode(await this.http.get(q.ixbrlUrl, { Accept: 'text/html' })));
+    }
+    if (!/<(\w+:)?xbrl[\s>]/.test(text.slice(0, 5000))) throw new Error(`BSE XBRL ${q.url}: not an XBRL instance`);
+    return text;
+  }
+
   /**
    * Official BSE equity bhavcopy for the latest trading day on or before `asOf` (looks back 7 days).
    * BSE answers an unpublished day with 404 or with its HTML home page (200), so both count as missing.
@@ -134,6 +163,58 @@ export class BseSource implements FilingSource {
     }
     throw new Error(`BSE bhavcopy: none found in the 7 days to ${istDay(asOf)}`);
   }
+}
+
+/** One quarter's results XBRL (consolidated when filed, else standalone; the parser reports which). */
+export interface XbrlQuarter {
+  quarterCode: string; // e.g. JQ2026-2027
+  periodEnd: string; // YYYY-MM-DD
+  filedAt: Date;
+  url: string;
+  ixbrlUrl: string | null; // inline-XBRL .html, used when the .xml is missing
+}
+
+interface XbrlListRow {
+  quarter_code: string;
+  Fld_CreateDate: string; // IST wall clock
+  XMLName: string | null;
+  Consol_XMLName: string | null;
+}
+
+// Quarter codes: J/S/D/M + Q + fiscal year. Half-year (SH), nine-month (DN) and year (MC) rows are skipped.
+const QUARTER_END: Record<string, (fy1: string, fy2: string) => string> = {
+  J: (y) => `${y}-06-30`,
+  S: (y) => `${y}-09-30`,
+  D: (y) => `${y}-12-31`,
+  M: (_, y) => `${y}-03-31`,
+};
+
+/**
+ * Integrated Filing names point at an .html viewer or a FourOne copy; the instance B-07 parses is the IFIndAs .xml.
+ * Some quarters (HUL Q1 FY27, taxonomy 2026-01-31) have only the inline-XBRL .html, so that is kept as the fallback.
+ */
+function xbrlUrls(name: string): { url: string; ixbrlUrl: string | null } | null {
+  const base = /^IFIndasDuplicateUploadDocument\/(.+)_IFIndAs\.html$/.exec(name)?.[1] ?? /^FourOneUploadDocument\/(Integrated_Finance_.+)\.xml$/.exec(name)?.[1];
+  if (base) {
+    const stem = `${XBRL_FILES}/IFIndasDuplicateUploadDocument/${base}_IFIndAs`;
+    return { url: `${stem}.xml`, ixbrlUrl: `${stem}.html` };
+  }
+  return name.endsWith('.xml') ? { url: `${XBRL_FILES}/${name}`, ixbrlUrl: null } : null;
+}
+
+/** Corp_FinanceResult_ng_new → one XBRL per quarter, newest period first (latest filing wins for a quarter). */
+export function parseXbrlList(json: unknown): XbrlQuarter[] {
+  const rows = ((json as { Table?: XbrlListRow[] }).Table ?? []).slice();
+  const byQuarter = new Map<string, XbrlQuarter>();
+  for (const r of rows) {
+    const m = /^([JSDM])Q(\d{4})-(\d{4})$/.exec(r.quarter_code);
+    const urls = xbrlUrls(r.Consol_XMLName || r.XMLName || '');
+    if (!m || !urls) continue;
+    const q: XbrlQuarter = { quarterCode: r.quarter_code, periodEnd: QUARTER_END[m[1]!]!(m[2]!, m[3]!), filedAt: parseIst(r.Fld_CreateDate), ...urls };
+    const seen = byQuarter.get(q.periodEnd);
+    if (!seen || q.filedAt > seen.filedAt) byQuarter.set(q.periodEnd, q);
+  }
+  return [...byQuarter.values()].sort((a, b) => b.periodEnd.localeCompare(a.periodEnd));
 }
 
 export type BseMaster = Map<string, { isin: string; name: string }>;

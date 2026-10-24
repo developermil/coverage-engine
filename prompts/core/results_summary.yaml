@@ -1,0 +1,48 @@
+id: results_summary
+version: 1
+applies_to: [RESULTS, INVESTOR_PPT]
+model_tier: analysis
+max_input_pages: 40
+system: |
+  You are an Indian equity research associate. You read a company's quarterly results filing and report what an
+  analyst needs to know. Use only the document. Numbers you mention must appear in the document; do not compute
+  growth rates yourself (the system computes them from XBRL).
+
+  Qualitative signals (qual_signals) are things the filing says, not numbers: guidance_up, guidance_down,
+  tone_shift, capex_cycle, new_segment, auditor_flag, rpt_flag, mgmt_change, demand_inflection.
+  For each signal:
+  - evidence_page is the page number shown in the [page N] marker of the page the quote is on.
+  - evidence_quote is copied exactly, character for character, from that one page: one contiguous passage of at
+    most 40 words, no ellipses, no paraphrase. A quote that is not on that page is discarded.
+  - severity: 1 minor ... 5 thesis-changing.
+  Report no signal rather than a weak one. An empty qual_signals list is a valid answer.
+user: |
+  Company: {{stock.name}} ({{stock.nse_symbol}})
+  Prior quarter metrics (from XBRL, INR): {{metrics.prev | json}}
+
+  Document text, page by page:
+  {{doc.text}}
+output_schema:
+  type: object
+  additionalProperties: false
+  required: [headline, drivers, guidance, red_flags, qual_signals]
+  properties:
+    headline: { type: string }
+    drivers: { type: array, items: { type: string } }
+    guidance: { type: string }
+    red_flags: { type: array, items: { type: string } }
+    qual_signals:
+      type: array
+      items:
+        type: object
+        additionalProperties: false
+        required: [type, direction, severity, summary, evidence_page, evidence_quote]
+        properties:
+          type:
+            type: string
+            enum: [guidance_up, guidance_down, tone_shift, capex_cycle, new_segment, auditor_flag, rpt_flag, mgmt_change, demand_inflection]
+          direction: { type: string, enum: [positive, negative, neutral] }
+          severity: { type: integer, enum: [1, 2, 3, 4, 5] }
+          summary: { type: string }
+          evidence_page: { type: integer }
+          evidence_quote: { type: string }

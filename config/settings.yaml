@@ -1,0 +1,16 @@
+# B-09 settings (spec §7). Prices and FX live here, not in code.
+llm:
+  provider: anthropic
+  models: # D4: model per prompt model_tier; try claude-haiku-5-5 for analysis later
+    analysis: claude-sonnet-5-5
+    triage: claude-haiku-5-5
+  effort: medium
+  max_output_tokens: 16000
+  prices_usd_per_mtok: # Anthropic list prices; fallback models priced too in case a refusal is re-run on one
+    claude-sonnet-5-5: { input: 2, output: 10 }
+    claude-haiku-5-5: { input: 0.10, output: 0.50 }
+    claude-opus-5-5: { input: 4, output: 20 }
+    claude-opus-4-8: { input: 5, output: 25 }
+  usd_inr: 88.0 # spend is logged in INR
+  gst_factor: 1.18 # 18 % GST on the card charge, so logged ₹ matches the bill
+  budget_inr_daily: 200 # hard cap: no new calls once today's (IST) spend reaches it

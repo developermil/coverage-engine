@@ -22,8 +22,17 @@ export class SourceBlockedError extends HttpError {
   }
 }
 
-/** The host used up its cool-downs for this run; the request was not sent. */
-export class SourceCoolingError extends Error {}
+/** The host used up its cool-downs for this run; the request was not sent. `ref` is the Akamai ref of the last block. */
+export class SourceCoolingError extends Error {
+  readonly host: string;
+  readonly ref: string | undefined;
+
+  constructor(host: string, ref: string | undefined, message: string) {
+    super(message);
+    this.host = host;
+    this.ref = ref;
+  }
+}
 
 export interface PoliteClientOptions {
   userAgent: string;
@@ -79,7 +88,7 @@ export class PoliteClient {
   private readonly hostLastAt = new Map<string, number>();
   private readonly cooling = new Map<string, { until: number; n: number; ref: string | undefined }>();
   private cooldowns = 0;
-  private readonly exhausted = new Set<string>(); // hosts that hit a 403 with no cool-down left
+  private readonly exhausted = new Map<string, string | undefined>(); // host → ref of the 403 that found no cool-down left
 
   constructor(opts: PoliteClientOptions) {
     this.opts = {
@@ -144,7 +153,7 @@ export class PoliteClient {
   private startCooldown(host: string, ref: string | undefined): boolean {
     const { ms, maxPerRun } = this.opts.cooldown;
     if (this.cooldowns >= maxPerRun) {
-      this.exhausted.add(host);
+      this.exhausted.set(host, ref);
       return false;
     }
     const n = ++this.cooldowns;
@@ -159,7 +168,8 @@ export class PoliteClient {
   private async paced(url: string, headers: Record<string, string>, lenient: boolean): Promise<Response> {
     const host = new URL(url).host;
     if (this.exhausted.has(host)) {
-      throw new SourceCoolingError(`source cooling: ${host} used ${this.opts.cooldown.maxPerRun} cool-downs this run; not sent`);
+      const ref = this.exhausted.get(host);
+      throw new SourceCoolingError(host, ref, `source cooling: ${host} used ${this.opts.cooldown.maxPerRun} cool-downs this run; not sent`);
     }
     const cool = this.cooling.get(host);
     if (cool) {

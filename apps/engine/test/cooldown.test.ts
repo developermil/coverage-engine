@@ -90,6 +90,7 @@ describe('PoliteClient host cool-down after 403 (B-03)', () => {
     expect(e3).toBeInstanceOf(SourceCoolingError);
     expect(e4).toBeInstanceOf(SourceCoolingError);
     expect((e3 as Error).message).toMatch(/source cooling/);
+    expect(e3).toMatchObject({ host: 'api.bseindia.com', ref: '18.ref3' }); // the 403 that found no cool-down left
     expect(h.calls).toHaveLength(3);
     expect(h.logs.filter((l) => / start /.test(l))).toHaveLength(2);
   });

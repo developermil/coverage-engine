@@ -1,0 +1,4 @@
+# Quant signal thresholds (spec §5). Values are fractions (0.25 = +25 %).
+pat_surprise:
+  up: 0.25 # YoY PAT growth >= +25 %
+  down: -0.20 # or <= -20 %
