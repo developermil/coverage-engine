@@ -1,6 +1,6 @@
 // B-09 walking skeleton: `pnpm demo --stock <NSE symbol>`.
 // One stock end to end: 5 quarters of results XBRL → discover + fetch + extract the latest results PDF → results_summary
-// (cached by doc_sha256) → pat_surprise + quote-checked qual signals → plain HTML email to SMTP_USER.
+// (cached by doc_sha256) → signals stage (pat_surprise + quote-checked qual signals) → HTML email to SMTP_USER.
 import { readFileSync } from 'node:fs';
 import { parseArgs } from 'node:util';
 import { createDb } from '@ce/db';
@@ -16,8 +16,7 @@ import { loadPrompt } from './llm/prompt.ts';
 import { istDate, PrismaSpendRepo } from './llm/spend.ts';
 import { ingestXbrl } from './metrics/ingest.ts';
 import { PrismaMetricRepo } from './metrics/prisma-repo.ts';
-import { loadSignalsConfig, PatSurpriseRule } from './signals/pat-surprise.ts';
-import { verifyQuotes } from './signals/qual.ts';
+import { loadSignalsConfig } from './signals/pat-surprise.ts';
 import { BseSource } from './sources/bse.ts';
 import { runDiscover } from './stages/discover.ts';
 import { runExtract } from './stages/extract.ts';
@@ -26,6 +25,8 @@ import { stopMessage, trapBlocks } from './stop.ts';
 import { PrismaDiscoverRepo } from './stages/prisma-discover-repo.ts';
 import { PrismaExtractRepo } from './stages/prisma-extract-repo.ts';
 import { PrismaFetchRepo } from './stages/prisma-fetch-repo.ts';
+import { PrismaSignalsRepo } from './stages/prisma-signals-repo.ts';
+import { runSignals } from './stages/signals.ts';
 import { parseWatchlistCsv } from './watchlist/csv.ts';
 import { PrismaStockRepo } from './watchlist/prisma-repo.ts';
 import { Watchlist } from './watchlist/watchlist.ts';
@@ -124,35 +125,21 @@ async function main(argv: string[]): Promise<number> {
       failed.push({ url: d.url, error: d.error ?? 'failed' });
     }
 
-    // 6. Signals: pat_surprise from XBRL + qual signals whose quote is on their page.
-    type DemoSignal = Omit<SignalRow, 'stock' | 'quote' | 'detectedAt'> & { quote?: string; modelQuote?: string };
-    const signals: DemoSignal[] = [];
-    const link = chosen?.url ?? latest.url;
-    const pat = new PatSurpriseRule(loadSignalsConfig().pat_surprise).evaluate(stock, metrics);
-    if (pat) {
-      const p = pat.payload;
-      signals.push({ ruleId: pat.ruleId, kind: 'quant', severity: pat.severity, link, page: null, text: `PAT (owners) ${(p.growth * 100).toFixed(1)} % YoY: ₹${(p.current / 1e7).toFixed(0)} cr in the quarter to ${p.periodEnd} vs ₹${(p.previous / 1e7).toFixed(0)} cr to ${p.prevPeriodEnd} (XBRL)` });
-    }
-    log(`pat_surprise: ${pat ? `fired, ${(pat.payload.growth * 100).toFixed(1)} % YoY` : 'no signal'}`);
-    let dropped = 0;
-    if (outcome && outcome.kind !== 'failed' && chosen) {
-      const v = verifyQuotes(outcome.output.qual_signals ?? [], bySha.get(chosen.sha256!)!.textByPage);
-      dropped = v.dropped.length;
-      for (const d of v.dropped) log(`qual signal dropped: ${d.signal.type} p.${d.signal.evidence_page}: ${d.reason}`);
-      for (const s of v.kept) signals.push({ ruleId: s.type, kind: 'qual', severity: s.severity, link, page: s.evidence_page, text: `${s.direction}: ${s.summary}`, quote: s.evidence_quote, modelQuote: s.model_quote });
-    }
+    // 6. Signals through the signals stage (B-16c): pat_surprise from XBRL + qual signals whose quote is on their page.
+    const signalsRepo = new PrismaSignalsRepo(db, blobs);
+    const onlySeedSignals = Object.assign(Object.create(signalsRepo) as PrismaSignalsRepo, {
+      listAnalyses: async () => (chosen && outcome && outcome.kind !== 'failed' ? signalsRepo.listAnalyses({ stockIds: [stock.id], docSha256: chosen.sha256! }) : []),
+      listStocks: () => signalsRepo.listStocks({ stockIds: [stock.id] }),
+    });
+    const sig = await runSignals({ repo: onlySeedSignals, config: loadSignalsConfig(), log });
+    const signals = sig.rows.map((s) => ({ ruleId: s.ruleId, kind: s.kind, severity: s.severity, text: String(s.payload.text), link: s.evidence.url || latest.url, page: s.evidence.page, quote: s.evidence.quote }));
+    const dropped = sig.droppedQual;
+    log(`signals: ${sig.inserted} new of ${sig.nIn} (quant ${sig.quant}, qual ${sig.qual}; qual dropped ${dropped})`);
 
-    // 7. Digest row + signals, then the email.
+    // 7. Digest row (signals of this run attached to it), then the email.
     const forDate = istDate(new Date());
     const digest = await db.digest.upsert({ where: { forDate: new Date(`${forDate}T00:00:00Z`) }, create: { forDate: new Date(`${forDate}T00:00:00Z`) }, update: {} });
-    await db.signal.deleteMany({ where: { stockId: stock.id, digestId: digest.id } }); // a re-run replaces today's rows
-    await db.signal.createMany({
-      data: signals.map((s) => ({
-        stockId: stock.id, ruleId: s.ruleId, kind: s.kind, severity: s.severity, score: s.severity, digestId: digest.id,
-        payload: s.kind === 'quant' ? (pat?.payload ?? {}) : { text: s.text },
-        evidence: { doc_id: chosen?.id ?? null, url: s.link, page: s.page, quote: s.quote ?? null, ...(s.modelQuote && { model_quote: s.modelQuote }) }, // D38
-      })),
-    });
+    await db.signal.updateMany({ where: { dedupeKey: { in: sig.rows.map((s) => s.dedupeKey) } }, data: { digestId: digest.id } });
     const newCalls = outcome?.calls ?? 0;
     const spentInr = await spend.spentInr(forDate);
     const footer = {
@@ -162,7 +149,7 @@ async function main(argv: string[]): Promise<number> {
     };
     // D16: one DigestJSON → HTML; the demo always shows its one stock as a card (threshold 0)
     const now = new Date();
-    const rows = signals.map((s): SignalRow => ({ ...s, stock: { symbol: stock.nseSymbol, name: stock.name }, quote: s.quote ?? null, detectedAt: now }));
+    const rows = signals.map((s): SignalRow => ({ ...s, stock: { symbol: stock.nseSymbol, name: stock.name }, detectedAt: now }));
     const html = await renderEmailHtml(buildDigest({ forDate, now, signals: rows, footer, maxCards: 1, cardThreshold: 0 }));
     const sent = await sendEmail(smtp, `Coverage digest ${forDate}: ${stock.nseSymbol}, ${signals.length} signal(s)`, html);
     await db.digest.update({ where: { id: digest.id }, data: { sentEmailAt: new Date(), nCards: signals.length ? 1 : 0, footer } });

@@ -12,8 +12,8 @@ export function backfillSince(now: Date, quarters: number): Date {
 }
 
 /**
- * Runs the stages in order; each returns ok. Stops at the first stage that is not ok. Analyse uses the backfill cap (D39). Not wired into
- * the CLI yet: no Extract or Signals stage runner exists outside demo.ts (B-16 report, question 1).
+ * Runs the stages in order; each returns ok. Stops at the first stage that is not ok. Analyse uses the backfill cap (D39). Wired into
+ * `ce backfill` (cli.ts) since B-16c; the stages are stages/{discover,fetch,extract,analyse,signals}.ts + the digest.
  */
 export async function runBackfill(o: {
   quarters: number;
