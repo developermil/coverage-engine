@@ -9,6 +9,8 @@ export interface Classifier {
 // Order matters: audio before transcript ("audio transcript" is a recording link), transcript and
 // investor material before results (both often quote "financial results" in the title).
 const AGM = /annual general meeting|\bagm\b|webcast/i;
+// D34: NSE subjects that are never the results filing itself, even when the text quotes "financial results".
+const NSE_NOT_RESULTS = /^(press release|change in management)\b/i;
 const RULES: { type: DocType; match: (title: string, category: string) => boolean }[] = [
   { type: 'CONCALL_AUDIO', match: (t) => /\b(audio|video)\b|\brecording\b/i.test(t) && !AGM.test(t) },
   { type: 'TRANSCRIPT', match: (t, c) => /earnings call transcript/i.test(c) || (/transcript/i.test(t) && !AGM.test(t)) },
@@ -26,9 +28,10 @@ const RULES: { type: DocType; match: (title: string, category: string) => boolea
     // D20: every board outcome counts as RESULTS. Generic titles ("Outcome Of Board Meeting") can't be told
     // apart by title; on 40 held-out outcomes labelled from their attachments this is recall 37/37, precision 37/40.
     match: (t, c) =>
-      /outcome of board meeting/i.test(c) ||
-      (!/intimation|to consider|considering|consideration/i.test(t) &&
-        (/^result\b/i.test(c) || (/\bfinancial results\b/i.test(t) && !/subsidiary/i.test(t)))), // a subsidiary's results are not the company's
+      !NSE_NOT_RESULTS.test(c) &&
+      (/outcome of board meeting/i.test(c) ||
+        (!/intimation|to consider|considering|consideration/i.test(t) &&
+          (/^result\b/i.test(c) || (/\bfinancial results\b/i.test(t) && !/subsidiary/i.test(t))))), // a subsidiary's results are not the company's
   },
 ];
 

@@ -85,4 +85,29 @@ describe('cross-source dedupe (B-19, D21, F8)', () => {
     const rows = [bse, nse].map((d) => ({ documentId: d.id, docSha256: d.sha256! }));
     expect(duplicateAnalyses([bse, nse], rows)).toEqual([{ a: bse.id, b: nse.id, reason: 'near' }]);
   });
+
+  // D34 (a): a near link stands only when no better candidate on the same exchange is within 1 h of the kept copy.
+  it('once fetched, a different-bytes copy is not linked when the BSE PDF already has its same-bytes twin on NSE (DABUR 29 Jul)', () => {
+    const bse = doc({ source: 'bse', filedAt: ist('2026-07-29T16:35:00'), sha256: 'res', status: 'fetched' });
+    const twin = doc({ source: 'nse', filedAt: ist('2026-07-29T16:40:00'), sha256: 'res', status: 'fetched' });
+    const other = doc({ source: 'nse', filedAt: ist('2026-07-29T16:51:00'), sha256: 'mgmt', status: 'fetched' }); // change in senior management
+    const docs = [bse, twin, other];
+    expect(linkDuplicates(docs)).toEqual(new Map([[twin.id, { canonical: bse.id, reason: 'sha256' }]]));
+    expect(toAnalyse(docs).map((d) => d.id)).toEqual([bse.id, other.id]); // both filings analysed
+    expect(duplicateAnalyses(docs, toAnalyse(docs).map((d) => ({ documentId: d.id, docSha256: d.sha256! })))).toEqual([]);
+  });
+
+  it('before fetch, only the nearest copy within 1 h is linked; a later filing of the same type is fetched on its own', () => {
+    const bse = doc({ source: 'bse', filedAt: ist('2026-07-23T16:11:00') });
+    const near = doc({ source: 'nse', filedAt: ist('2026-07-23T16:14:00') });
+    const later = doc({ source: 'nse', filedAt: ist('2026-07-23T16:52:00') });
+    expect(linkDuplicates([bse, near, later])).toEqual(new Map([[near.id, { canonical: bse.id, reason: 'near' }]]));
+  });
+
+  it('candidates more than 1 h from the BSE copy do not compete: both stay linked, as in B-19', () => {
+    const bse = doc({ source: 'bse', filedAt: ist('2026-07-23T16:11:00') });
+    const a = doc({ source: 'nse', filedAt: ist('2026-07-23T19:00:00') });
+    const b = doc({ source: 'nse', filedAt: ist('2026-07-23T20:00:00') });
+    expect(linkDuplicates([bse, a, b])).toEqual(new Map([[a.id, { canonical: bse.id, reason: 'near' }], [b.id, { canonical: bse.id, reason: 'near' }]]));
+  });
 });

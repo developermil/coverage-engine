@@ -44,6 +44,20 @@ describe('RuleClassifier on NSE subjects (B-19; category = NSE desc, title = att
   ])('%s [%s] → %s', (title, category, want) => {
     expect(classifier.classify(title, category)).toBe(want);
   });
+
+  // D34: NSE's "Press Release" / "Change in Management" subjects are not results filings, as BSE's generic
+  // "Press Release / Media Release" and "Change in Management" items are OTHER. Rows from the saved 20-stock listing.
+  it.each([
+    ['Hindustan Petroleum Corporation Limited has informed the Exchange regarding a press release dated July 22, 2026, titled "Unaudited Financial Results for the quarter ended June 30, 2026".', 'Press Release', 'OTHER'], // HINDPETRO 22-Jul-2026
+    ['Maruti Suzuki India Limited has informed the Exchange regarding a press release dated July 31, 2026, titled "Maruti Suzuki announces Financial Results for Quarter 1 (April-June), FY 2026-27."', 'Press Release', 'OTHER'], // MARUTI 31-Jul-2026
+    ['Sona Blw Precision Forgings Limited has informed the Exchange regarding a revised press release dated July 23, 2026, titled "Press Release on Q1 financial results".', 'Press Release (Revised)', 'OTHER'], // SONACOMS 23-Jul-2026
+    ['TVS Motor Company Limited has informed the Exchange regarding a press release dated July 21, 2026, titled "Press release on Un-audited Financial Results (Limited Reviewed) and presentation on financial performance for the quarter ended 30th June 2026".', 'Press Release', 'OTHER'], // TVSMOTOR 21-Jul-2026
+    ['Bharat Electronics Limited has informed the Exchange about change in Senior Management.', 'Change in Management', 'OTHER'], // BEL 01-Aug-2026
+    // A press release that carries the investor deck stays INVESTOR_PPT (BSE's own title would say so too).
+    ['Coforge Limited has informed the Exchange regarding a press release dated July 27, 2026, titled "Intimation of Press Release, Factsheet & Web presentation on the Financial Results of the Company for the quarter ended June 30, 2026".', 'Press Release', 'INVESTOR_PPT'], // COFORGE 28-Jul-2026
+  ])('%s [%s] → %s', (title, category, want) => {
+    expect(classifier.classify(title, category)).toBe(want);
+  });
 });
 
 describe('RuleClassifier fixes from the out-of-set spot check (B-04)', () => {

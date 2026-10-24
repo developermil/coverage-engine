@@ -21,6 +21,7 @@ export interface DedupeRepo extends JobLog {
 export type LinkReason = 'sha256' | 'near';
 
 const DAY_MS = 86_400_000;
+const RIVAL_MS = 3_600_000; // D34: candidates within 1 h of the kept copy compete for its near link
 const PREFERENCE = ['bse', 'nse']; // the copy kept for analysis: BSE, else NSE (B-19)
 const rank = (source: string) => (PREFERENCE.includes(source) ? PREFERENCE.indexOf(source) : PREFERENCE.length);
 const ANALYSABLE: DocStatus[] = ['fetched', 'extracted', 'analysed'];
@@ -30,6 +31,8 @@ const ANALYSABLE: DocStatus[] = ['fetched', 'extracted', 'analysed'];
  * linked to an earlier kept copy with the same sha256 (any source, D21), else to the nearest kept copy on another exchange
  * with the same stock and doc type filed within `windowMs` (a near-dup: NSE and BSE serve different bytes of one filing).
  * Two filings on the same exchange are never near-dups. OTHER and failed documents are not grouped.
+ * D34: a near link stands only when no better candidate exists: another document on the same exchange (same stock and
+ * type) with the kept copy's exact bytes, or filed within 1 h of it and nearer in time. Otherwise both are analysed.
  */
 export function linkDuplicates(docs: DedupeDoc[], windowMs = DAY_MS): Map<number, { canonical: number; reason: LinkReason }> {
   const live = docs
@@ -50,7 +53,7 @@ export function linkDuplicates(docs: DedupeDoc[], windowMs = DAY_MS): Map<number
       const dt = Math.abs(k.filedAt.getTime() - d.filedAt.getTime());
       if (k.source !== d.source && dt <= windowMs && (!best || dt < Math.abs(best.filedAt.getTime() - d.filedAt.getTime()))) best = k;
     }
-    if (best) {
+    if (best && !betterRival(d, best, live)) {
       links.set(d.id, { canonical: best.id, reason: 'near' });
       if (d.sha256) bySha.set(d.sha256, best.id);
       continue;
@@ -59,6 +62,17 @@ export function linkDuplicates(docs: DedupeDoc[], windowMs = DAY_MS): Map<number
     if (d.sha256) bySha.set(d.sha256, d.id);
   }
   return links;
+}
+
+/** D34: whether another copy on d's exchange matches `kept` better than d does (same bytes, or nearer within 1 h). */
+function betterRival(d: DedupeDoc, kept: DedupeDoc, docs: DedupeDoc[]): boolean {
+  const dt = Math.abs(d.filedAt.getTime() - kept.filedAt.getTime());
+  return docs.some((x) => {
+    if (x.id === d.id || x.status === 'failed' || x.source !== d.source || x.stockId !== d.stockId || x.docType !== d.docType) return false;
+    if (kept.sha256 && x.sha256 === kept.sha256) return d.sha256 !== kept.sha256;
+    const xt = Math.abs(x.filedAt.getTime() - kept.filedAt.getTime());
+    return xt <= RIVAL_MS && xt < dt;
+  });
 }
 
 /** The documents to analyse: fetched, not linked to another copy, one per sha256 (the analysis cache key, D21). */
@@ -71,8 +85,8 @@ export function toAnalyse(docs: DedupeDoc[]): DedupeDoc[] {
 }
 
 /**
- * Pairs of analyses (of one prompt) that analysed the same filing twice: the same bytes, or near-dups on two exchanges.
- * Checked from the documents themselves, independent of the stored links.
+ * Pairs of analyses (of one prompt) that analysed the same filing twice: the same bytes, or near-dups on two exchanges
+ * that have no better candidate (D34). Checked from the documents themselves, independent of the stored links.
  */
 export function duplicateAnalyses(docs: DedupeDoc[], analyses: { documentId: number; docSha256: string }[], windowMs = DAY_MS): { a: number; b: number; reason: LinkReason }[] {
   const byId = new Map(docs.map((d) => [d.id, d]));
@@ -82,7 +96,10 @@ export function duplicateAnalyses(docs: DedupeDoc[], analyses: { documentId: num
       const a = byId.get(x.documentId);
       const b = byId.get(y.documentId);
       if (x.docSha256 === y.docSha256) out.push({ a: x.documentId, b: y.documentId, reason: 'sha256' });
-      else if (a && b && a.source !== b.source && a.stockId === b.stockId && a.docType === b.docType && Math.abs(a.filedAt.getTime() - b.filedAt.getTime()) <= windowMs) {
+      else if (
+        a && b && a.source !== b.source && a.stockId === b.stockId && a.docType === b.docType &&
+        Math.abs(a.filedAt.getTime() - b.filedAt.getTime()) <= windowMs && !betterRival(a, b, docs) && !betterRival(b, a, docs)
+      ) {
         out.push({ a: a.id, b: b.id, reason: 'near' });
       }
     }
