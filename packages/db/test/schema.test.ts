@@ -39,6 +39,12 @@ function netStatements(sql: string): string[] {
       const i = out.findIndex((c) => c.includes(`INDEX "${drop[1]}" ON`));
       if (i < 0) throw new Error(`migration drops unknown index ${drop[1]}`);
       out.splice(i, 1);
+    } else if (/^ALTER TABLE "\w+" ADD COLUMN /.test(s)) {
+      // A fresh CREATE TABLE lists new columns last, before the constraints (schema.prisma field order).
+      const [, table, column] = /^ALTER TABLE "(\w+)" ADD COLUMN (.+)$/.exec(s)!;
+      const i = out.findIndex((c) => c.startsWith(`CREATE TABLE "${table}" (`));
+      if (i < 0 || column!.includes(', ADD COLUMN')) throw new Error(`schema test can't replay "${s.slice(0, 60)}"`);
+      out[i] = out[i]!.replace(/, CONSTRAINT "/, `, ${column}, CONSTRAINT "`);
     } else if (/^(CREATE|ALTER TABLE "\w+" ADD CONSTRAINT)\b/.test(s)) out.push(s);
     else throw new Error(`schema test can't replay "${s.slice(0, 60)}"; diff against a shadow database instead`);
   }
