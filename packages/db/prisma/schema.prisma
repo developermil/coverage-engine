@@ -184,6 +184,18 @@ model Digest {
   @@map("digest")
 }
 
+// D32: per source and IST day, the newest announcement row seen when that day's market-wide listing last completed.
+model DiscoverMark {
+  source      String
+  day         String // YYYYMMDD, IST
+  newestAt    DateTime? @map("newest_at") @db.Timestamptz(3)
+  newestId    String?   @map("newest_id")
+  completedAt DateTime  @map("completed_at") @db.Timestamptz
+
+  @@id([source, day])
+  @@map("discover_mark")
+}
+
 model JobRun {
   id        Int       @id @default(autoincrement())
   stage     String

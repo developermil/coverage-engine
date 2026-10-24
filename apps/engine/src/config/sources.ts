@@ -11,6 +11,10 @@ const SourcesConfig = z.object({
     rps,
     user_agent: z.string().min(1),
     hosts: z.record(z.string(), rps).default({}),
+    // B-31/D32: market-wide list paging; may only be slower than the host rate (enforced in bseClient).
+    market_list_min_interval_ms: z.number().int().positive().default(10_000),
+    market_list_max_requests: z.number().int().positive().default(40),
+    market_list_overlap_min: z.number().nonnegative().default(10),
     // After a 403 from one of these hosts: pause it `minutes`, retry once; at most `max_per_run` pauses per job run.
     cooldown: z
       .object({

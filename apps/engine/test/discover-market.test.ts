@@ -1,9 +1,9 @@
 import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
-import { BseSource } from '../src/sources/bse.ts';
+import { BseSource, type DayPlan, type MarketListing } from '../src/sources/bse.ts';
 import { PoliteClient } from '../src/sources/http.ts';
 import type { FilingRef, Stock } from '../src/sources/types.ts';
-import { type MarketSource, runMarketDiscover } from '../src/stages/discover.ts';
+import { type DayMark, lastTradingDay, type MarketSource, planDays, runMarketDiscover } from '../src/stages/discover.ts';
 import { MemoryDiscoverRepo } from '../src/stages/memory-discover-repo.ts';
 
 const FIX = new URL('./fixtures/bse/', import.meta.url);
@@ -11,6 +11,9 @@ const fixture = (name: string) => readFileSync(new URL(name, FIX), 'utf8');
 const stock = (id: number, nseSymbol: string, bseCode: string): Stock => ({ id, nseSymbol, bseCode, isin: `INE00000000${id}`, name: nseSymbol, active: true });
 const HDFCBANK = stock(1, 'HDFCBANK', '500180');
 const BAJFINANCE = stock(2, 'BAJFINANCE', '500034');
+const ist = (s: string) => new Date(`${s}+05:30`);
+const full = (...days: string[]): DayPlan[] => days.map((day) => ({ day, stopAt: null }));
+const OPTS = { maxPages: 40, overlapMs: 0 };
 
 function client(responder: (url: string) => Response) {
   let now = 0;
@@ -33,27 +36,28 @@ function client(responder: (url: string) => Response) {
   return { http, calls };
 }
 
-// 23 Oct has two pages of rows; every other day answers `{}`, as BSE did for a multi-day window (probe 2026-10-24).
+// 23 Oct has two pages of rows; every other day answers `{}`.
 const pages = (url: string) => {
   const q = new URL(url).searchParams;
   return new Response(q.get('strPrevDate') === '20261023' ? fixture(`ann-all-p${q.get('pageno')}.json`) : '{}');
 };
+const asked = (calls: string[]) =>
+  calls.map((u) => new URL(u).searchParams).map((q) => [q.get('strPrevDate'), q.get('strToDate'), q.get('pageno')].join(' '));
 
-describe('BSE market-wide announcement list (B-31, D31)', () => {
-  it('asks one IST day at a time, pages through all scrips and keeps only watchlist rows', async () => {
+describe('BSE market-wide announcement list (B-31, D31/D32)', () => {
+  it('asks one IST day at a time in plan order, pages through all scrips and keeps only watchlist rows', async () => {
     const h = client(pages);
-    const r = await new BseSource(h.http).listMarketFilings([HDFCBANK, BAJFINANCE], new Date('2026-10-21T00:00:00+05:30'), new Date('2026-10-24T12:00:00+05:30'));
-    const asked = h.calls.map((u) => new URL(u).searchParams).map((q) => [q.get('strPrevDate'), q.get('strToDate'), q.get('pageno')].join(' '));
-    expect(asked).toEqual(['20261024 20261024 1', '20261023 20261023 1', '20261023 20261023 2', '20261022 20261022 1', '20261021 20261021 1']);
+    const r = await new BseSource(h.http).listMarketFilings([HDFCBANK, BAJFINANCE], full('20261024', '20261023', '20261022'), OPTS);
+    expect(asked(h.calls)).toEqual(['20261024 20261024 1', '20261023 20261023 1', '20261023 20261023 2', '20261022 20261022 1']);
     const q = new URL(h.calls[0]!).searchParams;
     expect([q.get('strScrip'), q.get('strCat')]).toEqual(['', '-1']);
-    expect(r).toMatchObject({ pages: 5, rowsSeen: 5, rowCount: 5 });
-    expect(r.days).toEqual([
-      { day: '20261024', pages: 1, rowCount: 0, empty: true },
-      { day: '20261023', pages: 2, rowCount: 5, empty: false },
-      { day: '20261022', pages: 1, rowCount: 0, empty: true },
-      { day: '20261021', pages: 1, rowCount: 0, empty: true },
+    expect(r).toMatchObject({ pages: 4, rowsSeen: 5, pending: [] });
+    expect(r.days.map((d) => [d.day, d.pages, d.rowCount, d.empty, d.complete, d.newest?.id ?? null])).toEqual([
+      ['20261024', 1, 0, true, true, null],
+      ['20261023', 2, 5, false, true, 'm-0001'],
+      ['20261022', 1, 0, true, true, null],
     ]);
+    expect(r.days[1]!.newest!.at).toEqual(ist('2026-10-23T18:01:00.500'));
     expect(r.refs.map((x) => [x.sourceId, x.stockId, x.docType])).toEqual([
       ['m-0001', 1, 'RESULTS'],
       ['m-0003', 2, 'TRANSCRIPT'],
@@ -64,61 +68,126 @@ describe('BSE market-wide announcement list (B-31, D31)', () => {
 
   it('maps the same row to the same FilingRef as the per-stock listing', async () => {
     const one = fixture('ann-all-p1.json').replace('"ROWCNT":5', '"ROWCNT":3');
-    const day = new Date('2026-10-23T12:00:00+05:30');
-    const market = await new BseSource(client(() => new Response(one)).http).listMarketFilings([HDFCBANK], new Date('2026-10-23T00:00:00+05:30'), day);
-    const perStock = (await new BseSource(client(() => new Response(one)).http).listFilings(HDFCBANK, new Date('2026-10-21T00:00:00+05:30'), day))
+    const market = await new BseSource(client(() => new Response(one)).http).listMarketFilings([HDFCBANK], full('20261023'), OPTS);
+    const perStock = (await new BseSource(client(() => new Response(one)).http).listFilings(HDFCBANK, ist('2026-10-21T00:00:00'), ist('2026-10-23T12:00:00')))
       .filter((x) => x.sourceId === 'm-0001');
     expect(market.refs.filter((x) => x.sourceId === 'm-0001')).toEqual(perStock);
   });
 
-  it('stops at the page cap and says so instead of returning a partial list silently', async () => {
+  it('a day with a mark is paged only until a row older than the mark minus the overlap', async () => {
+    const unbounded = (url: string) => {
+      const q = new URL(url).searchParams;
+      return new Response(fixture(`ann-all-p${q.get('pageno')}.json`).replace('"ROWCNT":5', '"ROWCNT":999'));
+    };
+    const stopAt = { at: ist('2026-10-23T17:00:00'), id: 'm-0002' };
+    const h = client(unbounded);
+    const r = await new BseSource(h.http).listMarketFilings([HDFCBANK], [{ day: '20261023', stopAt }], OPTS);
+    expect(asked(h.calls)).toEqual(['20261023 20261023 1']); // page 1 already reaches 10:00 < 17:00
+    expect(r.days[0]).toMatchObject({ complete: true, newest: { id: 'm-0001' } });
+
+    const h2 = client(unbounded);
+    const r2 = await new BseSource(h2.http).listMarketFilings([HDFCBANK], [{ day: '20261023', stopAt }], { maxPages: 40, overlapMs: 8 * 3600_000 });
+    expect(asked(h2.calls)).toEqual(['20261023 20261023 1', '20261023 20261023 2']); // 17:00 − 8 h = 09:00; 08:00 on page 2
+    expect(r2.days[0]!.complete).toBe(true);
+    expect(r2.refs.map((x) => x.sourceId)).toEqual(['m-0001', 'm-0005']);
+  });
+
+  it('when the request budget runs out, the day being paged and the later days are pending, not complete, and nothing throws', async () => {
     const big = fixture('ann-all-p1.json').replace('"ROWCNT":5', '"ROWCNT":999');
     const h = client(() => new Response(big));
-    await expect(new BseSource(h.http).listMarketFilings([HDFCBANK], new Date('2026-10-21T00:00:00+05:30'), new Date('2026-10-24T12:00:00+05:30'), { maxPages: 3 })).rejects.toThrow(
-      'page cap 3 reached on 20261024: 9 of 999+ rows',
-    );
+    const r = await new BseSource(h.http).listMarketFilings([HDFCBANK], full('20261024', '20261023'), { maxPages: 3, overlapMs: 0 });
     expect(h.calls).toHaveLength(3);
+    expect(r.days).toEqual([expect.objectContaining({ day: '20261024', pages: 3, complete: false })]);
+    expect(r.pending).toEqual(['20261024', '20261023']);
   });
 
   it('PoliteClient counts the requests it sent per host, retries included', async () => {
     const h = client((url) => (url.includes('api.') ? pages(url) : new Response('ok')));
-    await new BseSource(h.http).listMarketFilings([HDFCBANK], new Date('2026-10-23T00:00:00+05:30'), new Date('2026-10-23T12:00:00+05:30'));
+    await new BseSource(h.http).listMarketFilings([HDFCBANK], full('20261023'), OPTS);
     await h.http.get('https://www.bseindia.com/x.pdf');
     expect(h.http.requests('api.bseindia.com')).toBe(2);
     expect(h.http.requests('www.bseindia.com')).toBe(1);
   });
 });
 
-describe('market-wide discover stage (B-31)', () => {
-  const since = new Date('2026-10-21T00:00:00+05:30');
-  const ref = (stockId: number, sourceId: string): FilingRef => ({
-    source: 'bse', sourceId, stockId, docType: 'RESULTS', title: sourceId, url: `https://x/${sourceId}.pdf`, filedAt: new Date('2026-10-22T10:00:00Z'),
+describe('high-water mark plan (D32)', () => {
+  const SAT = ist('2026-10-24T16:00:00');
+  const mark = (day: string, at: string | null, completedAt: Date): DayMark => ({ day, newest: at ? { at: ist(at), id: `n-${day}` } : null, completedAt });
+
+  it('the last trading day skips weekends', () => {
+    expect(lastTradingDay(SAT)).toBe('20261023');
+    expect(lastTradingDay(ist('2026-10-26T08:00:00'))).toBe('20261023'); // Monday
+    expect(lastTradingDay(ist('2026-10-27T23:59:00'))).toBe('20261026'); // Tuesday
   });
-  const src = (refs: FilingRef[] | Error): MarketSource & { calls: number } => ({
-    calls: 0,
-    async listMarketFilings() {
-      this.calls++;
-      if (refs instanceof Error) throw refs;
-      return { refs, pages: 1, rowsSeen: 10, rowCount: 10, days: [] };
+
+  it('a cold run covers today and the last trading day, newest first, in full', () => {
+    expect(planDays({ now: SAT, marks: [], overlapMs: 600_000 })).toEqual(full('20261024', '20261023'));
+  });
+
+  it('a day marked after it ended is skipped; a day marked during itself is paged down to its mark', () => {
+    const marks = [mark('20261023', '2026-10-23T23:59:00', SAT), mark('20261024', '2026-10-24T15:50:00', SAT)];
+    const later = new Date(SAT.getTime() + 30 * 60_000);
+    expect(planDays({ now: later, marks, overlapMs: 600_000 })).toEqual([{ day: '20261024', stopAt: marks[1]!.newest }]);
+    // marked at 00:05 on the next day, within the 10 min overlap: still checked once more
+    const early = [mark('20261023', '2026-10-23T23:59:00', ist('2026-10-24T00:05:00'))];
+    expect(planDays({ now: later, marks: early, overlapMs: 600_000 })).toEqual([{ day: '20261024', stopAt: null }, { day: '20261023', stopAt: early[0]!.newest }]);
+  });
+
+  it('days between the oldest mark and today without a mark are listed in full; --since lowers the floor', () => {
+    const marks = [mark('20261022', '2026-10-22T23:00:00', ist('2026-10-23T09:00:00'))];
+    expect(planDays({ now: SAT, marks, overlapMs: 0 })).toEqual(full('20261024', '20261023'));
+    expect(planDays({ now: SAT, marks, since: '20261020', overlapMs: 0 })).toEqual(full('20261024', '20261023', '20261021', '20261020'));
+  });
+});
+
+describe('market-wide discover stage (B-31, D32)', () => {
+  const SAT = ist('2026-10-24T16:00:00');
+  const ref = (stockId: number, sourceId: string): FilingRef => ({
+    source: 'bse', sourceId, stockId, docType: 'RESULTS', title: sourceId, url: `https://x/${sourceId}.pdf`, filedAt: ist('2026-10-23T10:00:00'),
+  });
+  const day = (d: string, complete: boolean, newest: string | null) => ({ day: d, pages: 1, rowCount: 10, empty: false, complete, newest: newest ? { at: ist(newest), id: `n-${newest}` } : null });
+  const src = (answer: Partial<MarketListing> | Error): MarketSource & { plans: DayPlan[][] } => ({
+    name: 'bse',
+    plans: [],
+    async listMarketFilings(_stocks, plan) {
+      this.plans.push(plan);
+      if (answer instanceof Error) throw answer;
+      return { refs: [], pages: 1, rowsSeen: 10, days: [], pending: [], ...answer };
     },
   });
+  const run = (source: MarketSource, repo: MemoryDiscoverRepo, now = SAT) =>
+    runMarketDiscover({ source, stocks: [HDFCBANK, BAJFINANCE], repo, now, maxPages: 40, overlapMs: 600_000 });
 
-  it('one market-wide listing for all stocks; inserts and is idempotent', async () => {
+  it('stores refs, then advances the mark of each completed day; the next run pages down to it', async () => {
     const repo = new MemoryDiscoverRepo();
-    const s = src([ref(1, 'a'), ref(2, 'b'), ref(1, 'c')]);
-    const first = await runMarketDiscover({ source: s, stocks: [HDFCBANK, BAJFINANCE], repo, since });
-    expect(first).toMatchObject({ ok: true, nIn: 3, nOut: 3, pages: 1, rowsSeen: 10 });
-    const second = await runMarketDiscover({ source: s, stocks: [HDFCBANK, BAJFINANCE], repo, since });
-    expect(second).toMatchObject({ ok: true, nIn: 3, nOut: 0 });
-    expect(s.calls).toBe(2);
-    expect(repo.jobRuns.map((j) => j.stage)).toEqual(['discover', 'discover']);
+    const s = src({ refs: [ref(1, 'a'), ref(2, 'b')], days: [day('20261024', true, '2026-10-24T15:00:00'), day('20261023', true, '2026-10-23T23:50:00')] });
+    expect(await run(s, repo)).toMatchObject({ ok: true, nIn: 2, nOut: 2, error: null });
+    expect(s.plans[0]).toEqual(full('20261024', '20261023'));
+    expect(await repo.marks('bse', '20261001')).toEqual([
+      { day: '20261024', newest: { at: ist('2026-10-24T15:00:00'), id: 'n-2026-10-24T15:00:00' }, completedAt: SAT },
+      { day: '20261023', newest: { at: ist('2026-10-23T23:50:00'), id: 'n-2026-10-23T23:50:00' }, completedAt: SAT },
+    ]);
+    const second = await run(s, repo, new Date(SAT.getTime() + 30 * 60_000));
+    expect(second).toMatchObject({ ok: true, nIn: 2, nOut: 0 }); // idempotent
+    expect(s.plans[1]).toEqual([{ day: '20261024', stopAt: { at: ist('2026-10-24T15:00:00'), id: 'n-2026-10-24T15:00:00' } }]);
   });
 
-  it('a failed market-wide listing fails the job and writes nothing', async () => {
+  it('a day left pending by the budget keeps its old mark; a mark never moves back', async () => {
     const repo = new MemoryDiscoverRepo();
-    const r = await runMarketDiscover({ source: src(new Error('403 blocked by api.bseindia.com')), stocks: [HDFCBANK], repo, since });
+    const old = { at: ist('2026-10-24T15:00:00'), id: 'old' };
+    await repo.saveMarks('bse', [{ day: '20261024', newest: old, completedAt: ist('2026-10-24T15:10:00') }]);
+    const s = src({ days: [day('20261024', true, '2026-10-24T14:00:00'), day('20261023', false, '2026-10-23T23:00:00')], pending: ['20261023'] });
+    const r = await runMarketDiscover({ source: s, stocks: [HDFCBANK], repo, now: SAT, since: '20261023', maxPages: 40, overlapMs: 0 });
+    expect(r).toMatchObject({ ok: true, pending: ['20261023'], error: 'request budget 40 reached; pending days 20261023' });
+    expect(await repo.marks('bse', '20261001')).toEqual([{ day: '20261024', newest: old, completedAt: SAT }]);
+  });
+
+  it('a failed market-wide listing fails the job, writes nothing and moves no mark', async () => {
+    const repo = new MemoryDiscoverRepo();
+    const r = await run(src(new Error('403 blocked by api.bseindia.com')), repo);
     expect(r).toMatchObject({ ok: false, nIn: 0, nOut: 0 });
     expect(repo.jobRuns[0]!.error).toMatch(/market-wide: 403 blocked/);
     expect(repo.documents).toHaveLength(0);
+    expect(await repo.marks('bse', '00000000')).toEqual([]);
   });
 });

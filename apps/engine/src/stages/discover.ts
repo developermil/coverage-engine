@@ -1,4 +1,4 @@
-import type { MarketListing } from '../sources/bse.ts';
+import { type DayPlan, istDay, istDayStart, type MarketListing, type RowMark } from '../sources/bse.ts';
 import type { FilingRef, FilingSource, Stock } from '../sources/types.ts';
 import type { JobLog, JobRunResult, StageReport } from './job-log.ts';
 
@@ -38,36 +38,100 @@ export async function runDiscover(opts: { source: FilingSource; stocks: Stock[];
   return { jobRunId, ...result, reclassified };
 }
 
-/** A source that lists every scrip's filings for a window in one paged listing (D31). */
+/** A source that lists every scrip's filings one IST day at a time, newest first (D31). */
 export interface MarketSource {
-  listMarketFilings(stocks: Stock[], since: Date): Promise<MarketListing>;
+  readonly name: string;
+  listMarketFilings(stocks: Stock[], plan: DayPlan[], opts: { maxPages: number; overlapMs: number }): Promise<MarketListing>;
+}
+
+/** D32: a day whose listing completed down to `newest` (null = the day had no rows then), as of `completedAt`. */
+export interface DayMark {
+  day: string; // YYYYMMDD, IST
+  newest: RowMark | null;
+  completedAt: Date; // when the run that completed it started
+}
+
+export interface MarkRepo {
+  marks(source: string, fromDay: string): Promise<DayMark[]>;
+  saveMarks(source: string, marks: DayMark[]): Promise<void>;
+}
+
+const DAY_MS = 86_400_000;
+const MARK_LOOKBACK_DAYS = 30;
+
+/** The last weekday before `now`'s IST day (BSE holidays are not known here; a holiday lists few rows). */
+export function lastTradingDay(now: Date): string {
+  let d = new Date(istDayStart(istDay(now)).getTime() - DAY_MS / 2);
+  while ([0, 6].includes(new Date(d.getTime() + 330 * 60_000).getUTCDay())) d = new Date(d.getTime() - DAY_MS);
+  return istDay(d);
+}
+
+/**
+ * D32: the days to list, newest first, from today down to the floor (the oldest stored mark, else the last trading day; `since`
+ * can lower it). A day is skipped when its mark was taken after the day ended (plus the overlap), because no row can be added
+ * to it then; a day with an older mark is paged only down to that mark; a day without one is listed in full.
+ */
+export function planDays(opts: { now: Date; marks: DayMark[]; since?: string; overlapMs: number }): DayPlan[] {
+  const byDay = new Map(opts.marks.map((m) => [m.day, m]));
+  let floor = opts.marks.length ? opts.marks.map((m) => m.day).sort()[0]! : lastTradingDay(opts.now);
+  if (opts.since && opts.since < floor) floor = opts.since;
+  const plan: DayPlan[] = [];
+  for (let day = istDay(opts.now); day >= floor; day = istDay(new Date(istDayStart(day).getTime() - DAY_MS / 2))) {
+    const m = byDay.get(day);
+    if (m && m.completedAt.getTime() >= istDayStart(day).getTime() + DAY_MS + opts.overlapMs) continue;
+    plan.push({ day, stopAt: m?.newest ?? null });
+  }
+  return plan;
 }
 
 export interface MarketDiscoverReport extends DiscoverReport {
   pages: number;
   rowsSeen: number;
+  plan: DayPlan[];
+  days: MarketListing['days'];
+  pending: string[];
 }
 
 /**
- * D31 Discover: one market-wide listing filtered to the watchlist, instead of one listing per stock. A failed listing fails
- * the job; it does not fan out into per-stock calls (that load is what got us blocked). Classification is the source's.
+ * D31/D32 Discover: the market-wide listing filtered to the watchlist, instead of one listing per stock, paged only down to each
+ * day's high-water mark. Refs are stored first; then the mark of every day whose listing completed is advanced. A day that ran
+ * out of request budget keeps its old mark and is listed again by the next run. A failed listing fails the job; it does not
+ * fan out into per-stock calls (that load is what got us blocked). Classification is the source's.
  */
-export async function runMarketDiscover(opts: { source: MarketSource; stocks: Stock[]; repo: DiscoverRepo; since: Date }): Promise<MarketDiscoverReport> {
-  const { source, stocks, repo, since } = opts;
+export async function runMarketDiscover(opts: {
+  source: MarketSource;
+  stocks: Stock[];
+  repo: DiscoverRepo & MarkRepo;
+  now: Date;
+  since?: string;
+  maxPages: number;
+  overlapMs: number;
+}): Promise<MarketDiscoverReport> {
+  const { source, stocks, repo, now } = opts;
   const jobRunId = await repo.startJob('discover');
   let result: JobRunResult;
   let reclassified = 0;
-  let pages = 0;
-  let rowsSeen = 0;
+  let plan: DayPlan[] = [];
+  let listing: MarketListing = { refs: [], pages: 0, rowsSeen: 0, days: [], pending: [] };
   try {
-    const listing = await source.listMarketFilings(stocks, since);
-    ({ pages, rowsSeen } = listing);
+    const marks = await repo.marks(source.name, istDay(new Date(now.getTime() - MARK_LOOKBACK_DAYS * DAY_MS)));
+    plan = planDays({ now, marks, since: opts.since, overlapMs: opts.overlapMs });
+    listing = await source.listMarketFilings(stocks, plan, { maxPages: opts.maxPages, overlapMs: opts.overlapMs });
     const r = await repo.upsertDiscovered(listing.refs);
     reclassified = r.reclassified;
-    result = { ok: true, nIn: listing.refs.length, nOut: r.inserted, error: null };
+    const old = new Map(marks.map((m) => [m.day, m.newest]));
+    await repo.saveMarks(
+      source.name,
+      listing.days.filter((d) => d.complete).map((d) => {
+        const prev = old.get(d.day) ?? null;
+        return { day: d.day, newest: prev && (!d.newest || prev.at > d.newest.at) ? prev : d.newest, completedAt: now };
+      }),
+    );
+    const pending = listing.pending.length ? `request budget ${opts.maxPages} reached; pending days ${listing.pending.join(',')}` : null;
+    result = { ok: true, nIn: listing.refs.length, nOut: r.inserted, error: pending };
   } catch (err) {
     result = { ok: false, nIn: 0, nOut: 0, error: `market-wide: ${err instanceof Error ? err.message : String(err)}` };
   }
   await repo.finishJob(jobRunId, result);
-  return { jobRunId, ...result, reclassified, pages, rowsSeen };
+  return { jobRunId, ...result, reclassified, pages: listing.pages, rowsSeen: listing.rowsSeen, plan, days: listing.days, pending: listing.pending };
 }

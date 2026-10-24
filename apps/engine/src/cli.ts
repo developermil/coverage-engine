@@ -1,4 +1,4 @@
-import { appendFileSync, existsSync, readFileSync, writeFileSync } from 'node:fs';
+import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { parseArgs } from 'node:util';
 import { createDb } from '@ce/db';
 import { LocalBlobStore } from './blob/local.ts';
@@ -7,7 +7,8 @@ import { ingestXbrl } from './metrics/ingest.ts';
 import { PrismaMetricRepo } from './metrics/prisma-repo.ts';
 import { ingestPrices } from './prices/ingest.ts';
 import { PrismaPriceRepo } from './prices/prisma-repo.ts';
-import { BseSource, bseClient, type MarketListing, verifyWatchlist } from './sources/bse.ts';
+import { loadSourcesConfig } from './config/sources.ts';
+import { BseSource, bseClient, istDay, istDayStart, verifyWithLookback } from './sources/bse.ts';
 import { runDiscover, runMarketDiscover } from './stages/discover.ts';
 import { runFetch } from './stages/fetch.ts';
 import { PrismaDiscoverRepo } from './stages/prisma-discover-repo.ts';
@@ -18,17 +19,19 @@ import { runValuation } from './valuation/valuation.ts';
 import { parseResultsXbrl } from './xbrl/parse.ts';
 import { resolveFromBse } from './watchlist/resolve.ts';
 import { type StockRow, Watchlist, WatchlistError } from './watchlist/watchlist.ts';
-import type { FilingRef } from './sources/types.ts';
 
 const USAGE = `usage:
   ce watchlist list
   ce watchlist load [config/watchlist.csv]
   ce watchlist import <analyst.csv> [--date <YYYY-MM-DD>]  (bse_code,nse_symbol,isin,name,industry; every ISIN checked on
-                                                       the BSE bhavcopy of that day or the last trading day before)
+                                                       the BSE bhavcopy of that day or the last trading day before; a code
+                                                       not traded then is checked up to 5 trading days back)
   ce watchlist add --nse <SYMBOL> --bse <CODE> [--isin <ISIN>] [--name <NAME>]   (ISIN/name looked up on BSE)
   ce watchlist rm <SYMBOL|CODE|ISIN>
-  ce discover --since <YYYY-MM-DD> [--compare SYM,..] (IST date; market-wide list filtered to the watchlist, D31;
-                                                       --compare: per-stock listing of those stocks, read-only, counted apart)
+  ce discover [--since <YYYY-MM-DD>] [--compare SYM,..] (market-wide list filtered to the watchlist, D31, paged down to
+                                                       each day's high-water mark, D32; cold: from the last trading day;
+                                                       --since lowers the floor for a catch-up; --compare: per-stock
+                                                       listing of those stocks vs stored documents, counted apart)
   ce run discover --since <YYYY-MM-DD>                (per-stock listing; fallback for named failures)
   ce run fetch [--first <N>]                          (non-OTHER docs; --first: only the first N by id)
   ce run xbrl <file.xml>...                          (results XBRL → metric; stock matched by scrip code)
@@ -38,6 +41,7 @@ const USAGE = `usage:
 
 const G0_LOG = 'handoffs/G0-runs.md';
 const API_HOST = 'api.bseindia.com';
+const NAME_WARNINGS = 'data/watchlist-name-warnings.tsv'; // bse_code, CSV name, BSE name (gitignored)
 const G0_HEADER = `# G0 source gate runs (05-plan: >= 95 % of 20 seed stocks list >= 1 RESULTS filing in the last 120 days; 3 runs on 2 different days)
 
 | run | at | stocks with RESULTS | % | misses |
@@ -70,8 +74,8 @@ async function main(argv: string[]): Promise<number> {
       return r.ok ? 0 : 1;
     }
     if (group === 'discover') {
-      if (!/^\d{4}-\d{2}-\d{2}$/.test(values.since ?? '')) throw new WatchlistError('--since YYYY-MM-DD is required');
-      return await discoverMarket(db, await wl.list(), new Date(`${values.since}T00:00:00+05:30`), values.compare);
+      if (values.since !== undefined && !/^\d{4}-\d{2}-\d{2}$/.test(values.since)) throw new WatchlistError('--since must be YYYY-MM-DD');
+      return await discoverMarket(db, await wl.list(), values.since?.replaceAll('-', ''), values.compare);
     }
     if (group === 'g0') {
       const run = Number(values.run);
@@ -143,10 +147,16 @@ async function main(argv: string[]): Promise<number> {
         const rows = parseAnalystCsv(readFileSync(arg, 'utf8'));
         if (values.date !== undefined && !/^\d{4}-\d{2}-\d{2}$/.test(values.date)) throw new WatchlistError('--date must be YYYY-MM-DD');
         const asOf = values.date ? new Date(`${values.date}T12:00:00+05:30`) : new Date();
-        const { day, master } = await new BseSource().fetchMaster(asOf); // www.bseindia.com only (D19), no api calls
-        const v = verifyWatchlist(rows, master);
-        console.error(`BSE bhavcopy ${day}: ${rows.length} rows, ${v.verified.length} ISINs confirmed, ${v.nameWarnings.length} name warnings`);
-        for (const w of v.nameWarnings) console.error(`  name warning ${w.bseCode}: "${w.csvName}" vs BSE "${w.bseName}"`);
+        const bse = new BseSource(); // www.bseindia.com only (D19), no api calls
+        const v = await verifyWithLookback(rows, (at) => bse.fetchMaster(at), asOf);
+        const byDay = new Map<string, number>();
+        for (const d of Object.values(v.verifiedOn)) byDay.set(d, (byDay.get(d) ?? 0) + 1);
+        console.error(`BSE bhavcopy: ${rows.length} rows, ${v.verified.length} ISINs confirmed (${[...byDay].map(([d, n]) => `${d}: ${n}`).join(', ')})`);
+        for (const [code, d] of Object.entries(v.verifiedOn)) if (d !== [...byDay.keys()][0]) console.error(`  ${code} verified on ${d} (not traded on later days)`);
+        mkdirSync('data', { recursive: true });
+        writeFileSync(NAME_WARNINGS, v.nameWarnings.map((w) => `${w.bseCode}	${w.csvName}	${w.bseName}
+`).join(''));
+        console.error(`${v.nameWarnings.length} name warnings (names only, ISINs match) → ${NAME_WARNINGS}`);
         if (v.mismatches.length || v.noIsin.length) {
           for (const m of v.mismatches) console.error(`  ISIN mismatch ${m.bseCode}: CSV ${m.csvIsin}, BSE ${m.bseIsin}`);
           for (const c of v.noIsin) console.error(`  no ISIN on BSE for ${c}`);
@@ -185,37 +195,42 @@ async function main(argv: string[]): Promise<number> {
 }
 
 /** B-31: market-wide discover, `api.bseindia.com requests: N`, and an optional per-stock cross-check (read-only). */
-async function discoverMarket(db: ReturnType<typeof createDb>, stocks: StockRow[], since: Date, compare: string | undefined): Promise<number> {
-  const http = bseClient();
+async function discoverMarket(db: ReturnType<typeof createDb>, stocks: StockRow[], since: string | undefined, compare: string | undefined): Promise<number> {
+  const cfg = loadSourcesConfig().bse;
+  const http = bseClient(cfg, { marketList: true });
   const bse = new BseSource(http);
+  const repo = new PrismaDiscoverRepo(db);
   const startedAt = new Date();
-  let market: FilingRef[] = [];
-  let days: MarketListing['days'] = [];
-  const source = {
-    listMarketFilings: async (s: StockRow[], d: Date) => {
-      const r = await bse.listMarketFilings(s, d, startedAt);
-      market = r.refs;
-      days = r.days;
-      return r;
-    },
-  };
-  const r = await runMarketDiscover({ source, stocks, repo: new PrismaDiscoverRepo(db), since });
+  const r = await runMarketDiscover({
+    source: bse, stocks, repo, now: startedAt, since,
+    maxPages: cfg.market_list_max_requests, overlapMs: cfg.market_list_overlap_min * 60_000,
+  });
   const apiMarket = http.requests(API_HOST);
   console.error(
     `discover: job_run ${r.jobRunId} ok=${r.ok} stocks=${stocks.length} pages=${r.pages} rows_all_scrips=${r.rowsSeen} ` +
-      `listed=${r.nIn} inserted=${r.nOut} reclassified=${r.reclassified}${r.error ? ` error=${r.error}` : ''}`,
+      `listed=${r.nIn} inserted=${r.nOut} reclassified=${r.reclassified}${r.error ? ` note=${r.error}` : ''}`,
   );
-  for (const d of days) console.error(`  ${d.day}: pages=${d.pages} rowcnt=${d.rowCount}${d.empty ? ' (BSE sent {})' : ''}`);
+  for (const p of r.plan) {
+    const d = r.days.find((x) => x.day === p.day);
+    const from = p.stopAt ? `from mark ${p.stopAt.at.toISOString()} ${p.stopAt.id}` : 'full day';
+    console.error(`  ${p.day}: ${from}; ${d ? `pages=${d.pages} rowcnt=${d.rowCount} complete=${d.complete}${d.empty ? ' (BSE sent {})' : ''}` : 'not asked (budget)'}`);
+  }
   console.log(`api.bseindia.com requests: ${apiMarket}`);
   if (!r.ok || !compare) return r.ok ? 0 : 1;
+  if (r.pending.length) throw new WatchlistError(`--compare needs every planned day complete; pending ${r.pending.join(',')}`);
+  // Stored documents (the union of all runs) vs the per-stock listing, from the oldest marked day to this run's start.
+  const days = (await repo.marks('bse', '00000000')).map((m) => m.day).sort();
+  const floor = istDayStart(days[0] ?? istDay(startedAt));
   let missedTotal = 0;
-  console.log('| stock | per-stock | market-wide | missed | extra |\n|---|---|---|---|---|');
+  console.log(`window ${floor.toISOString()} .. ${startedAt.toISOString()}`);
+  console.log('| stock | per-stock | stored (union of runs) | missed | extra |\n|---|---|---|---|---|');
   for (const sym of compare.split(',').map((x) => x.trim().toUpperCase())) {
     const stock = stocks.find((s) => s.nseSymbol === sym);
     if (!stock) throw new WatchlistError(`--compare: ${sym} is not on the watchlist`);
-    // Filings that arrived after the market-wide listing started cannot be in it; they are not counted as missed.
-    const per = (await bse.listFilings(stock, since, startedAt)).filter((x) => x.filedAt <= startedAt);
-    const mine = new Set(market.filter((x) => x.stockId === stock.id).map((x) => x.sourceId));
+    // Filings that arrived after this run started cannot be stored yet; they are not counted as missed.
+    const per = (await bse.listFilings(stock, floor, startedAt)).filter((x) => x.filedAt <= startedAt);
+    const stored = await db.document.findMany({ where: { source: 'bse', stockId: stock.id, filedAt: { gte: floor, lte: startedAt } }, select: { sourceId: true } });
+    const mine = new Set(stored.map((x) => x.sourceId));
     const perIds = new Set(per.map((x) => x.sourceId));
     const missed = per.filter((x) => !mine.has(x.sourceId));
     const extra = [...mine].filter((id) => !perIds.has(id));
