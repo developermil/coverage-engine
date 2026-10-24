@@ -3,11 +3,12 @@ import { outputZod } from '../llm/prompt.ts';
 import { LlmSchemaError, type LLMClient, type PromptSpec } from '../llm/types.ts';
 import { CoreSignalsSchema } from '../signals/qual.ts';
 
-/** results_summary output; the prompt's own schema runs first, then the fixed core checks. */
-const CoreOutput = z.looseObject({ headline: z.string(), qual_signals: CoreSignalsSchema });
-export type ResultsSummary = z.infer<typeof CoreOutput> & { drivers?: string[]; guidance?: string; red_flags?: string[] };
+/** Any prompt's output: the prompt's own schema runs first, then the fixed core check on qual_signals (spec §4). */
+const CoreOutput = z.looseObject({ qual_signals: CoreSignalsSchema.optional() });
+export type AnalysisOutput = z.infer<typeof CoreOutput>;
+export type ResultsSummary = AnalysisOutput & { headline: string; drivers?: string[]; guidance?: string; red_flags?: string[] };
 
-export const analysisSchema = (prompt: PromptSpec) => outputZod(prompt).pipe(CoreOutput) as z.ZodType<ResultsSummary>;
+export const analysisSchema = (prompt: PromptSpec) => outputZod(prompt).pipe(CoreOutput) as z.ZodType<AnalysisOutput>;
 
 /** D10/D16/D21: one analysis per (doc_sha256, prompt, version, model, scope). */
 export interface AnalysisKey {
@@ -44,18 +45,19 @@ export class MemoryAnalysisRepo implements AnalysisRepo {
 }
 
 export type AnalyseOutcome =
-  | { kind: 'cached'; output: ResultsSummary; calls: 0 }
-  | { kind: 'new'; output: ResultsSummary; calls: number; costInr: number; model: string; tokensIn: number; tokensOut: number }
+  | { kind: 'cached'; output: AnalysisOutput; calls: 0 }
+  | { kind: 'new'; output: AnalysisOutput; calls: number; costInr: number; model: string; tokensIn: number; tokensOut: number }
   | { kind: 'failed'; error: string; calls: number };
 
 /** Pages as the model sees them; evidence_page refers to these markers (1-based, as extracted). */
 export const docText = (pages: string[]) => pages.map((t, i) => `[page ${i + 1}]\n${t.trim()}`).join('\n\n');
 
 /**
- * §1 Analyse for one results document. Cached by doc_sha256 (D21), so the duplicate filing and every re-run cost 0 calls.
+ * §1 Analyse: one document with one prompt. Cached by (doc_sha256, prompt@version, model, scope) (D10/D21), so the
+ * duplicate filing and every re-run cost 0 calls, and a version bump re-runs only that prompt.
  * Schema failures come back as `failed`; budget and billing errors propagate and stop the run.
  */
-export async function analyseResults(opts: {
+export async function analyseDocument(opts: {
   llm: LLMClient;
   prompt: PromptSpec;
   repo: AnalysisRepo;

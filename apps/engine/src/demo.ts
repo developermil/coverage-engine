@@ -5,7 +5,7 @@ import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { parseArgs } from 'node:util';
 import { createDb } from '@ce/db';
-import { analyseResults, type AnalyseOutcome } from './analyse/analyse.ts';
+import { analyseDocument, type AnalyseOutcome } from './analyse/analyse.ts';
 import { PrismaAnalysisRepo } from './analyse/prisma-repo.ts';
 import { LocalBlobStore } from './blob/local.ts';
 import { loadLlmSettings } from './config/settings.ts';
@@ -109,7 +109,7 @@ async function main(argv: string[]): Promise<number> {
     const failed: { url: string; error: string }[] = [];
     if (chosen) {
       log(`analyse: doc ${chosen.id} filed ${chosen.filedAt.toISOString()} (${bySha.get(chosen.sha256!)!.textByPage.length} pages) ${chosen.url}`);
-      outcome = await analyseResults({ llm, prompt, repo: new PrismaAnalysisRepo(db), doc: { id: chosen.id, sha256: chosen.sha256! }, stock, textByPage: bySha.get(chosen.sha256!)!.textByPage, prevMetrics: { period_end: prevEnd, ...prevMetrics }, log });
+      outcome = await analyseDocument({ llm, prompt, repo: new PrismaAnalysisRepo(db), doc: { id: chosen.id, sha256: chosen.sha256! }, stock, textByPage: bySha.get(chosen.sha256!)!.textByPage, prevMetrics: { period_end: prevEnd, ...prevMetrics }, log });
       const same = { stockId: stock.id, sha256: chosen.sha256 }; // D21: every row with these bytes shares the analysis
       if (outcome.kind === 'failed') {
         await db.document.updateMany({ where: same, data: { status: 'failed', error: outcome.error } });
@@ -132,7 +132,7 @@ async function main(argv: string[]): Promise<number> {
     log(`pat_surprise: ${pat ? `fired, ${(pat.payload.growth * 100).toFixed(1)} % YoY` : 'no signal'}`);
     let dropped = 0;
     if (outcome && outcome.kind !== 'failed' && chosen) {
-      const v = verifyQuotes(outcome.output.qual_signals, bySha.get(chosen.sha256!)!.textByPage);
+      const v = verifyQuotes(outcome.output.qual_signals ?? [], bySha.get(chosen.sha256!)!.textByPage);
       dropped = v.dropped.length;
       for (const d of v.dropped) log(`qual signal dropped: ${d.signal.type} p.${d.signal.evidence_page}: ${d.reason}`);
       for (const s of v.kept) signals.push({ stock: stock.nseSymbol, ruleId: s.type, kind: 'qual', severity: s.severity, link, page: s.evidence_page, text: `${s.direction}: ${s.summary}`, quote: s.evidence_quote });
