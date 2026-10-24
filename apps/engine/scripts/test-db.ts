@@ -23,4 +23,4 @@ const run = (cmd: string, args: string[]) => {
 };
 run('pnpm', ['--filter', '@ce/db', 'exec', 'prisma', 'generate']); // the client must match this branch's schema
 run('pnpm', ['--filter', '@ce/db', 'migrate:deploy']);
-run('pnpm', ['exec', 'vitest', 'run', '--project', 'db', ...process.argv.slice(2)]);
+run('pnpm', ['exec', 'vitest', 'run', '--project', 'db', '--silent=false', ...process.argv.slice(2)]);

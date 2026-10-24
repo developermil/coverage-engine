@@ -15,3 +15,7 @@ llm:
   gst_factor: 1.18 # 18 % GST on the card charge, so logged ₹ matches the bill
   budget_inr_daily: 200 # hard cap: no call whose worst-case cost would take today's (IST) spend past it (I4)
   budget_inr_backfill: 200 # the cap for `ce run analyse --backfill`; raise it for the B-20/B-26 backfill run
+digest: # spec §5–§6
+  max_cards: 20 # cards by score desc; the rest are one-line rows
+  card_threshold: 4 # stock score (Σ severity × recency weight) for a card; any severity-5 signal also gets one
+  stale_days: 100 # footer lists stocks whose latest XBRL quarter ended longer ago than this

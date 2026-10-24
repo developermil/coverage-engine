@@ -9,7 +9,8 @@ import { analyseDocument, type AnalyseOutcome } from './analyse/analyse.ts';
 import { PrismaAnalysisRepo } from './analyse/prisma-repo.ts';
 import { LocalBlobStore } from './blob/local.ts';
 import { loadLlmSettings } from './config/settings.ts';
-import { renderDigestHtml, sendEmail, smtpFromEnv, type DigestSignal } from './digest/email.ts';
+import { buildDigest, type SignalRow } from './digest/build.ts';
+import { renderEmailHtml, sendEmail, smtpFromEnv } from './digest/email.ts';
 import { extractPdf, type Extraction } from './extract/pdf.ts';
 import { AnthropicLLMClient } from './llm/anthropic.ts';
 import { loadPrompt } from './llm/prompt.ts';
@@ -122,12 +123,13 @@ async function main(argv: string[]): Promise<number> {
     }
 
     // 6. Signals: pat_surprise from XBRL + qual signals whose quote is on their page.
-    const signals: DigestSignal[] = [];
+    type DemoSignal = Omit<SignalRow, 'stock' | 'quote' | 'detectedAt'> & { quote?: string; modelQuote?: string };
+    const signals: DemoSignal[] = [];
     const link = chosen?.url ?? latest.url;
     const pat = new PatSurpriseRule(loadSignalsConfig().pat_surprise).evaluate(stock, metrics);
     if (pat) {
       const p = pat.payload;
-      signals.push({ stock: stock.nseSymbol, ruleId: pat.ruleId, kind: 'quant', severity: pat.severity, link, page: null, text: `PAT (owners) ${(p.growth * 100).toFixed(1)} % YoY: ₹${(p.current / 1e7).toFixed(0)} cr in the quarter to ${p.periodEnd} vs ₹${(p.previous / 1e7).toFixed(0)} cr to ${p.prevPeriodEnd} (XBRL)` });
+      signals.push({ ruleId: pat.ruleId, kind: 'quant', severity: pat.severity, link, page: null, text: `PAT (owners) ${(p.growth * 100).toFixed(1)} % YoY: ₹${(p.current / 1e7).toFixed(0)} cr in the quarter to ${p.periodEnd} vs ₹${(p.previous / 1e7).toFixed(0)} cr to ${p.prevPeriodEnd} (XBRL)` });
     }
     log(`pat_surprise: ${pat ? `fired, ${(pat.payload.growth * 100).toFixed(1)} % YoY` : 'no signal'}`);
     let dropped = 0;
@@ -135,7 +137,7 @@ async function main(argv: string[]): Promise<number> {
       const v = verifyQuotes(outcome.output.qual_signals ?? [], bySha.get(chosen.sha256!)!.textByPage);
       dropped = v.dropped.length;
       for (const d of v.dropped) log(`qual signal dropped: ${d.signal.type} p.${d.signal.evidence_page}: ${d.reason}`);
-      for (const s of v.kept) signals.push({ stock: stock.nseSymbol, ruleId: s.type, kind: 'qual', severity: s.severity, link, page: s.evidence_page, text: `${s.direction}: ${s.summary}`, quote: s.evidence_quote, modelQuote: s.model_quote });
+      for (const s of v.kept) signals.push({ ruleId: s.type, kind: 'qual', severity: s.severity, link, page: s.evidence_page, text: `${s.direction}: ${s.summary}`, quote: s.evidence_quote, modelQuote: s.model_quote });
     }
 
     // 7. Digest row + signals, then the email.
@@ -151,8 +153,15 @@ async function main(argv: string[]): Promise<number> {
     });
     const newCalls = outcome?.calls ?? 0;
     const spentInr = await spend.spentInr(forDate);
-    const footer = { analysed: outcome && outcome.kind !== 'failed' ? 1 : 0, failed, needsOcr, spendInr: spentInr, capInr: settings.budget_inr_daily, droppedSignals: dropped, newLlmCalls: newCalls };
-    const html = renderDigestHtml({ forDate, signals, footer });
+    const footer = {
+      discovered: docs.length, analysed: outcome && outcome.kind !== 'failed' ? 1 : 0, failed: failed.map((x) => ({ label: `${stock.nseSymbol} RESULTS`, ...x })),
+      needsOcr: needsOcr.map((url) => ({ label: `${stock.nseSymbol} RESULTS`, url })), sourcesUnreachable: [], spendInr: spentInr, capInr: settings.budget_inr_daily,
+      staleDays: 100, staleStocks: [], backlog: 0, skippedPrompts: [], droppedSignals: dropped,
+    };
+    // D16: one DigestJSON → HTML; the demo always shows its one stock as a card (threshold 0)
+    const now = new Date();
+    const rows = signals.map((s): SignalRow => ({ ...s, stock: { symbol: stock.nseSymbol, name: stock.name }, quote: s.quote ?? null, detectedAt: now }));
+    const html = await renderEmailHtml(buildDigest({ forDate, now, signals: rows, footer, maxCards: 1, cardThreshold: 0 }));
     const sent = await sendEmail(smtp, `Coverage digest ${forDate}: ${stock.nseSymbol}, ${signals.length} signal(s)`, html);
     await db.digest.update({ where: { id: digest.id }, data: { sentEmailAt: new Date(), nCards: signals.length ? 1 : 0, footer } });
 

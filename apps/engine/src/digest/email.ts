@@ -1,61 +1,91 @@
+import { Body, Container, Head, Heading, Hr, Html, Link, render, Section, Text } from '@react-email/components';
 import { createTransport } from 'nodemailer';
+import { createElement as h } from 'react';
+import { DISCLAIMER, type DigestCard, type DigestFooter, type DigestJSON } from './digest-json.ts';
 
-export interface DigestSignal {
-  stock: string;
-  ruleId: string;
-  kind: 'quant' | 'qual';
-  severity: number;
-  text: string;
-  link: string; // the BSE PDF
-  page: number | null;
-  quote?: string;
-  modelQuote?: string; // stored in signal.evidence.model_quote (D38); never rendered: the digest shows only filing text
-}
-
-/** R12: always present. */
-export interface DigestFooter {
-  analysed: number;
-  failed: { url: string; error: string }[];
-  needsOcr: string[]; // document URLs, scanned, not analysed in MVP
-  spendInr: number;
-  capInr: number;
-  droppedSignals: number; // qual signals whose quote was not on their page
-  newLlmCalls: number;
-  skippedPrompts?: string[]; // `<file>: <problem>` for each invalid prompt file left out of the run (D38)
-  backlog?: number; // F4: documents deferred to the next run because the budget was reached
-}
-
-const esc = (s: string) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+const WIDTH = 600; // px: the email body and every element in it
+const small = { fontSize: '13px', color: '#555', lineHeight: '1.4' };
+const breakable = { overflowWrap: 'anywhere', wordBreak: 'break-word' } as const;
 const inr = (n: number) => `₹${n.toFixed(2)}`;
 
-/** B-09 minimal email; react-email cards come with the digest bead (D14). */
-export function renderDigestHtml(d: { forDate: string; signals: DigestSignal[]; footer: DigestFooter }): string {
-  const rows = d.signals
-    .map((s) => {
-      const href = s.page ? `${s.link}#page=${s.page}` : s.link;
-      const quote = s.quote ? `<br><i>“${esc(s.quote)}”</i>` : '';
-      return `<li><b>${esc(s.stock)}</b> · ${esc(s.ruleId)} (${s.kind}, severity ${s.severity}): ${esc(s.text)}${quote}<br><a href="${esc(href)}">source${s.page ? `, page ${s.page}` : ''}</a></li>`;
-    })
-    .join('\n');
-  const f = d.footer;
-  const failed = f.failed.map((x) => `<li><a href="${esc(x.url)}">${esc(x.url)}</a>: ${esc(x.error)}</li>`).join('');
-  const ocr = f.needsOcr.map((u) => `<li><a href="${esc(u)}">${esc(u)}</a></li>`).join('');
-  const skipped = (f.skippedPrompts ?? []).map((x) => `<li>${esc(x)}</li>`).join('');
-  return `<!doctype html>
-<html><body style="font-family: sans-serif; max-width: 720px">
-<h2>Coverage digest ${esc(d.forDate)}</h2>
-${d.signals.length ? `<ol>\n${rows}\n</ol>` : '<p>No signals.</p>'}
-<hr>
-<p style="font-size: 13px; color: #555">
-Analysed: ${f.analysed} · Failed: ${f.failed.length} · Scanned, needs OCR (not analysed): ${f.needsOcr.length} ·
-Qual signals dropped (quote not on page): ${f.droppedSignals} · New LLM calls: ${f.newLlmCalls} · Prompt files skipped: ${f.skippedPrompts?.length ?? 0}<br>
-LLM spend today: ${inr(f.spendInr)} of ${inr(f.capInr)} · Deferred to next run (budget): ${f.backlog ?? 0}
-</p>
-${failed ? `<p style="font-size: 13px">Failed:</p><ul style="font-size: 13px">${failed}</ul>` : ''}
-${ocr ? `<p style="font-size: 13px">Needs OCR:</p><ul style="font-size: 13px">${ocr}</ul>` : ''}
-${skipped ? `<p style="font-size: 13px">Prompt files skipped (invalid):</p><ul style="font-size: 13px">${skipped}</ul>` : ''}
-<p style="font-size: 12px; color: #777">Automated summary of exchange filings. Not investment advice.</p>
-</body></html>`;
+function signalItem(s: DigestCard['signals'][number], i: number) {
+  const href = s.page ? `${s.link}#page=${s.page}` : s.link;
+  return h('li', { key: i, style: { marginBottom: '6px' } },
+    h('b', null, `[${s.severity}] ${s.ruleId}`), ` (${s.kind}): ${s.text}`,
+    s.quote ? h('div', { style: { fontStyle: 'italic', color: '#333' } }, `“${s.quote}”`) : null,
+    h('div', null, h(Link, { href, style: { fontSize: '13px' } }, s.page ? `filing, page ${s.page}` : 'filing')),
+  );
+}
+
+function card(c: DigestCard, i: number) {
+  const sc = c.scenarios;
+  return h(Section, { key: i, 'data-card': c.stock.symbol, style: { border: '1px solid #ddd', borderRadius: '6px', padding: '12px', margin: '12px 0', ...breakable } } as Record<string, unknown>,
+    h(Heading, { as: 'h3', style: { margin: '0 0 8px' } }, `${c.stock.symbol} · ${c.stock.name} · score ${c.score}`),
+    h('ol', { style: { paddingLeft: '20px', margin: '0 0 8px' } }, c.signals.map(signalItem)),
+    c.why ? h(Text, null, `Why it might be happening: ${c.why.join(' ')}`) : null,
+    sc
+      ? h('table', { width: '100%', cellPadding: 4, style: { borderCollapse: 'collapse', fontSize: '13px' } },
+          h('tbody', null, (['bull', 'base', 'bear'] as const).map((k) => h('tr', { key: k }, h('td', null, h('b', null, k)), h('td', null, sc[k].drivers), h('td', null, sc[k].multipleBand)))))
+      : h(Text, { style: small }, 'Scenarios: not generated yet (why it might be happening, bull/base/bear and what to check next come with the scenario writer, B-15).'),
+    c.whatToCheck.length ? h('ul', null, c.whatToCheck.map((x, j) => h('li', { key: j }, x))) : null,
+    h(Text, { style: { fontSize: '12px', color: '#777', margin: '4px 0 0' } }, DISCLAIMER),
+  );
+}
+
+function footer(f: DigestFooter) {
+  const list = (title: string, items: ReturnType<typeof h>[]) =>
+    items.length ? [h(Text, { key: `${title}-t`, style: { ...small, margin: '8px 0 0' } }, title), h('ul', { key: `${title}-l`, style: { ...small, paddingLeft: '20px', margin: '0' } }, items)] : [];
+  return h(Section, { style: { ...small, ...breakable } },
+    h(Hr, null),
+    h(Text, { style: small },
+      `Discovered (24 h): ${f.discovered} · Analysed (24 h): ${f.analysed} · Failed: ${f.failed.length} · Scanned, needs OCR (not analysed): ${f.needsOcr.length} · ` +
+        `Sources unreachable: ${f.sourcesUnreachable.length} · Stale data > ${f.staleDays} days: ${f.staleStocks.length} · Prompt files skipped: ${f.skippedPrompts.length}` +
+        (f.droppedSignals === undefined ? '' : ` · Qual signals dropped (quote not on page): ${f.droppedSignals}`)),
+    h(Text, { style: small }, `LLM spend today: ${inr(f.spendInr)} of ${inr(f.capInr)} · Deferred to next run (budget): ${f.backlog}`),
+    ...list('Failed:', f.failed.map((x, i) => h('li', { key: i, 'data-failed': i } as Record<string, unknown>, h(Link, { href: x.url }, x.label), `: ${x.error}`))),
+    ...list('Needs OCR:', f.needsOcr.map((x, i) => h('li', { key: i, 'data-ocr': i } as Record<string, unknown>, h(Link, { href: x.url }, x.label)))),
+    ...list('Sources unreachable:', f.sourcesUnreachable.map((x, i) => h('li', { key: i }, x))),
+    ...list(`Stale data (latest XBRL quarter > ${f.staleDays} days old):`, f.staleStocks.map((x, i) => h('li', { key: i }, `${x.symbol}: ${x.lastPeriodEnd ? `last XBRL quarter ${x.lastPeriodEnd}` : 'no XBRL quarter'}`))),
+    ...list('Prompt files skipped (invalid):', f.skippedPrompts.map((x, i) => h('li', { key: i }, x))),
+    h(Text, { style: { fontSize: '12px', color: '#777' } }, DISCLAIMER),
+  );
+}
+
+/** spec §6 / D14 / D16: the email HTML, rendered with react-email from DigestJSON only. React escapes all text. */
+export function renderEmailHtml(d: DigestJSON): Promise<string> {
+  const doc = h(Html, { lang: 'en' },
+    h(Head, null),
+    h(Body, { style: { fontFamily: 'Arial, sans-serif', backgroundColor: '#ffffff', margin: '0', padding: '0' } },
+      h(Container, { style: { maxWidth: `${WIDTH}px`, width: '100%', padding: '0 8px' } },
+        h(Heading, { as: 'h2' }, `Coverage digest ${d.forDate}`),
+        d.cards.length ? d.cards.map(card) : h(Text, null, 'No stock reached the card threshold today.'),
+        d.overflow.length
+          ? [h(Text, { key: 'o-t', style: { margin: '8px 0 0' } }, `More stocks with signals (${d.overflow.length}):`),
+              h('ul', { key: 'o-l', style: { ...small, ...breakable } }, d.overflow.map((o, i) => h('li', { key: i }, `${o.stock.symbol} (score ${o.score}): ${o.top}`)))]
+          : null,
+        footer(d.footer),
+      ),
+    ),
+  );
+  return render(doc);
+}
+
+/**
+ * B-16 600 px check: the body sits in a max-width 600 px container; no element sets a width, min-width or max-width over
+ * 600 px (attribute or CSS, px or em at 16 px); no visible word is longer than 60 characters (it would push the layout
+ * wider on a phone). Returns the problems; [] passes.
+ */
+export function widthProblems(html: string, max = WIDTH): string[] {
+  const out: string[] = [];
+  if (!new RegExp(`max-width:\\s*${max}px`).test(html)) out.push(`no max-width:${max}px container`);
+  for (const m of html.matchAll(/\swidth="(\d+)"/g)) if (Number(m[1]) > max) out.push(`width="${m[1]}"`);
+  for (const m of html.matchAll(/(?:^|[;\s"'{])((?:min-|max-)?width)\s*:\s*(\d+(?:\.\d+)?)(px|em|rem)/g)) {
+    const px = Number(m[2]) * (m[3] === 'px' ? 1 : 16);
+    if (px > max) out.push(`${m[1]}:${m[2]}${m[3]}`);
+  }
+  const text = html.replace(/<head[\s\S]*?<\/head>/i, '').replace(/<[^>]+>/g, ' ').replace(/&[a-z]+;|&#\d+;/g, ' ');
+  for (const w of text.split(/\s+/)) if (w.length > 60) out.push(`long word: ${w.slice(0, 40)}…`);
+  return out;
 }
 
 export interface SmtpEnv {

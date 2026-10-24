@@ -5,13 +5,17 @@
   "dependencies": {
     "@anthropic-ai/sdk": "1.1.0",
     "@ce/db": "workspace:*",
+    "@react-email/components": "1.0.12",
     "fast-xml-parser": "5.11.2",
     "nodemailer": "10.2.1",
+    "react": "19.2.8",
+    "react-dom": "19.2.8",
     "unpdf": "1.9.1",
     "yaml": "2.9.1",
     "zod": "4.5.2"
   },
   "devDependencies": {
-    "@types/nodemailer": "8.0.2"
+    "@types/nodemailer": "8.0.2",
+    "@types/react": "19.2.18"
   }
 }

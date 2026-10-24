@@ -157,6 +157,7 @@ All YAML is parsed with `yaml` and validated with zod at load; a bad file fails 
 | `pnpm typecheck` | `tsc --noEmit` across the workspace |
 | `pnpm test` | vitest, offline (live project excluded) |
 | `pnpm test:live [filter]` | vitest project `live` (`*.live.test.ts`, needs network) |
+| `pnpm test:db` | vitest project `db` (`*.db.test.ts`) on database `ce_test` in the docker Postgres; not in `check` (D40) |
 | `pnpm db:up` / `pnpm db:down` | `docker compose up -d` / `docker compose down` |
 | `pnpm db:migrate` | `prisma migrate deploy` |
 | `pnpm ce <cmd>` | the CLI |

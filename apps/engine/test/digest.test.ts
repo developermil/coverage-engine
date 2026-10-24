@@ -1,0 +1,133 @@
+import { describe, expect, it } from 'vitest';
+import { backfillSince, runBackfill } from '../src/backfill.ts';
+import { loadDigestSettings } from '../src/config/settings.ts';
+import { buildDigest, type SignalRow } from '../src/digest/build.ts';
+import { DigestJSON, DISCLAIMER, type DigestFooter } from '../src/digest/digest-json.ts';
+import { renderEmailHtml, widthProblems } from '../src/digest/email.ts';
+import { recencyWeight, stockScore } from '../src/signals/score.ts';
+
+const NOW = new Date('2026-10-24T01:30:00Z'); // 07:00 IST
+const DAY = 86_400_000;
+const PDF = 'https://www.bseindia.com/xml-data/corpfiling/AttachHis/0123456789abcdef0123456789abcdef01234567.pdf';
+const ago = (days: number) => new Date(NOW.getTime() - days * DAY);
+const sig = (symbol: string, severity: number, over: Partial<SignalRow> = {}): SignalRow => ({
+  stock: { symbol, name: `${symbol} Limited` }, ruleId: 'demand_inflection', kind: 'qual', severity, text: `${symbol} says demand improved`,
+  link: PDF, page: 3, quote: 'Rural demand improved sequentially in the quarter', detectedAt: NOW, ...over,
+});
+const footer = (over: Partial<DigestFooter> = {}): DigestFooter => ({
+  discovered: 40, analysed: 30, failed: [], needsOcr: [], sourcesUnreachable: [], spendInr: 46.52, capInr: 200, staleDays: 100, staleStocks: [], backlog: 0, skippedPrompts: [], ...over,
+});
+const settings = loadDigestSettings();
+
+describe('stock score (spec §5)', () => {
+  it('recency weight is 1.0 today, 0.5 at 7 days, 0 after', () => {
+    expect([0, 3.5, 7, 7.01, -1].map(recencyWeight)).toEqual([1, 0.75, 0.5, 0, 0]);
+  });
+  it('score = Σ severity × recency weight', () => {
+    expect(stockScore([{ severity: 3, detectedAt: NOW }, { severity: 4, detectedAt: ago(7) }, { severity: 5, detectedAt: ago(9) }], NOW)).toBe(5);
+  });
+});
+
+describe('DigestJSON builder (B-16, D16)', () => {
+  // S00..S24: score 2.5 + 2i (a 7-day-old severity 5, so all qualify); LOW: 3 < 4; SEV5: 2.5 < 4 but severity 5
+  const signals = [
+    ...Array.from({ length: 25 }, (_, i) => [sig(`S${String(i).padStart(2, '0')}`, 5, { detectedAt: ago(7) }), ...Array.from({ length: i }, () => sig(`S${String(i).padStart(2, '0')}`, 2, { ruleId: 'tone_shift' }))]).flat(),
+    sig('LOW', 3),
+    sig('SEV5', 5, { detectedAt: ago(7) }), // score 2.5 < 4, but severity 5
+  ];
+  const d = buildDigest({ forDate: '2026-10-24', now: NOW, signals, footer: footer(), ...settings });
+
+  it('config: max_cards 20, card_threshold 4, stale_days 100', () => {
+    expect(settings).toEqual({ maxCards: 20, cardThreshold: 4, staleDays: 100 });
+  });
+  it('≤ 20 cards, by score desc; the rest of the qualifying stocks are one-line overflow rows', () => {
+    expect(d.cards).toHaveLength(20);
+    const scores = d.cards.map((c) => c.score);
+    expect(scores).toEqual([...scores].sort((a, b) => b - a));
+    expect(d.cards[0]!.stock.symbol).toBe('S24');
+    expect(d.overflow.map((o) => o.stock.symbol).sort()).toEqual(['S00', 'S01', 'S02', 'S03', 'S04', 'SEV5'].sort());
+    expect([...d.cards, ...d.overflow].some((c) => c.stock.symbol === 'LOW')).toBe(false);
+  });
+  it('a card has ≤ 5 signals, strongest first, each with link and page', () => {
+    for (const c of d.cards) {
+      expect(c.signals.length).toBeLessThanOrEqual(5);
+      expect(c.signals[0]!.severity).toBe(5);
+      for (const s of c.signals) expect(s.link).toBe(PDF);
+    }
+  });
+  it('is valid DigestJSON and carries no model quote (D38: only filing text)', () => {
+    const withModel = buildDigest({ forDate: '2026-10-24', now: NOW, signals: [{ ...sig('X', 5), modelQuote: 'what the model said' } as SignalRow], footer: footer(), ...settings });
+    expect(DigestJSON.parse(withModel)).toEqual(withModel);
+    expect(JSON.stringify(withModel)).not.toContain('what the model said');
+  });
+});
+
+describe('email HTML from DigestJSON (B-16, react-email)', () => {
+  const failed = Array.from({ length: 7 }, (_, i) => ({ label: `S0${i} RESULTS filed 2026-10-2${i}`, url: `${PDF}?f=${i}`, error: `schema <${i}>` }));
+  const needsOcr = Array.from({ length: 4 }, (_, i) => ({ label: `S1${i} ANNUAL_REPORT filed 2026-10-1${i}`, url: `${PDF}?o=${i}` }));
+  const f = footer({ failed, needsOcr, backlog: 86, skippedPrompts: ['core/bad.yaml: YAML: <oops>'], sourcesUnreachable: ['discover: bse 503'], staleStocks: [{ symbol: 'OLD', lastPeriodEnd: '2026-03-31' }] });
+  const signals = Array.from({ length: 25 }, (_, i) => [sig(`S${i}`, 5), sig(`S${i}`, 4, { ruleId: 'pat_surprise', kind: 'quant', page: null, quote: null, text: `PAT <up> ${i}` })]).flat();
+  const d = buildDigest({ forDate: '2026-10-24', now: NOW, signals, footer: f, ...settings });
+  let html = '';
+  it('renders', async () => {
+    html = await renderEmailHtml(d);
+    expect(html).toMatch(/^<!DOCTYPE html/i);
+  });
+  it('passes the 600 px width check', () => {
+    expect(widthProblems(html)).toEqual([]);
+  });
+  it('the width check catches a wide element and an unbreakable long word', () => {
+    expect(widthProblems(html.replace('max-width:600px', 'max-width:700px'))).not.toEqual([]);
+    expect(widthProblems(html.replace('<body', '<body><table width="640"><tr><td>x</td></tr></table'))).toEqual(expect.arrayContaining([expect.stringMatching(/640/)]));
+    expect(widthProblems(html.replace('Coverage digest', `Coverage digest ${'x'.repeat(80)}`))).toEqual(expect.arrayContaining([expect.stringMatching(/long word/)]));
+  });
+  it('20 cards; every card has the disclaimer; signals link to the PDF page', () => {
+    expect(html.match(/data-card="/g)).toHaveLength(20);
+    expect(html.split(DISCLAIMER).length - 1).toBe(21); // 20 cards + footer (D9)
+    expect(html).toContain(`href="${PDF}#page=3"`);
+    expect(html).toContain('Rural demand improved sequentially in the quarter');
+  });
+  it('scenarios are a placeholder until B-15', () => {
+    expect(html).toContain('Scenarios: not generated yet');
+  });
+  it('escapes text', () => {
+    expect(html).toContain('PAT &lt;up&gt; 3');
+    expect(html).not.toContain('<up>');
+  });
+  it('footer lists every failed doc and every needs_ocr doc, with links and counts', () => {
+    expect(html).toMatch(/Failed: 7\b/);
+    for (const x of failed) expect(html).toContain(`href="${x.url.replace(/&/g, '&amp;')}"`);
+    expect(html.match(/data-failed="/g)).toHaveLength(7);
+    expect(html).toMatch(/needs OCR[^<]*: 4\b/i);
+    expect(html.match(/data-ocr="/g)).toHaveLength(4);
+  });
+  it('footer: backlog, skipped prompts, unreachable sources, stale stocks, spend vs cap, disclaimer', () => {
+    expect(html).toMatch(/Deferred to next run \(budget\): 86/);
+    expect(html).toMatch(/Prompt files skipped: 1/);
+    expect(html).toContain('core/bad.yaml: YAML: &lt;oops&gt;');
+    expect(html).toContain('discover: bse 503');
+    expect(html).toMatch(/OLD[^<]*2026-03-31/);
+    expect(html).toMatch(/₹46\.52 of ₹200\.00/);
+    expect(html).toContain('Not investment advice');
+  });
+});
+
+describe('ce backfill --quarters N (B-16)', () => {
+  it('since = today (IST) − (N × 92 + 30) days, so the oldest quarter\'s results filing window is covered', () => {
+    expect(backfillSince(NOW, 2).toISOString()).toBe('2026-03-23T18:30:00.000Z'); // 2026-03-24 00:00 IST
+  });
+  it('runs discover → fetch → extract → analyse → signals → digest, in order, and stops at the first failed stage', async () => {
+    const calls: string[] = [];
+    const ok = async (name: string) => (calls.push(name), true);
+    const r = await runBackfill({
+      quarters: 2, now: NOW, log: () => {},
+      discover: async (since) => (calls.push(`discover ${since.toISOString().slice(0, 10)}`), true),
+      fetch: () => ok('fetch'), extract: () => ok('extract'), analyse: () => ok('analyse'), signals: () => ok('signals'), digest: () => ok('digest'),
+    });
+    expect(r).toBe(true);
+    expect(calls).toEqual(['discover 2026-03-23', 'fetch', 'extract', 'analyse', 'signals', 'digest']);
+    calls.length = 0;
+    expect(await runBackfill({ quarters: 2, now: NOW, log: () => {}, discover: async () => true, fetch: async () => (calls.push('fetch'), false), extract: () => ok('extract'), analyse: () => ok('analyse'), signals: () => ok('signals'), digest: () => ok('digest') })).toBe(false);
+    expect(calls).toEqual(['fetch']);
+  });
+});
