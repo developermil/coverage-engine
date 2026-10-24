@@ -1,7 +1,6 @@
 // B-09 walking skeleton: `pnpm demo --stock <NSE symbol>`.
 // One stock end to end: 5 quarters of results XBRL → discover + fetch + extract the latest results PDF → results_summary
 // (cached by doc_sha256) → pat_surprise + quote-checked qual signals → plain HTML email to SMTP_USER.
-import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { parseArgs } from 'node:util';
 import { createDb } from '@ce/db';
@@ -11,7 +10,7 @@ import { LocalBlobStore } from './blob/local.ts';
 import { loadLlmSettings } from './config/settings.ts';
 import { buildDigest, type SignalRow } from './digest/build.ts';
 import { renderEmailHtml, sendEmail, smtpFromEnv } from './digest/email.ts';
-import { extractPdf, type Extraction } from './extract/pdf.ts';
+import { PdfExtractor } from './extract/pdf.ts';
 import { AnthropicLLMClient } from './llm/anthropic.ts';
 import { loadPrompt } from './llm/prompt.ts';
 import { istDate, PrismaSpendRepo } from './llm/spend.ts';
@@ -21,9 +20,11 @@ import { loadSignalsConfig, PatSurpriseRule } from './signals/pat-surprise.ts';
 import { verifyQuotes } from './signals/qual.ts';
 import { BseSource } from './sources/bse.ts';
 import { runDiscover } from './stages/discover.ts';
+import { runExtract } from './stages/extract.ts';
 import { runFetch } from './stages/fetch.ts';
 import { stopMessage, trapBlocks } from './stop.ts';
 import { PrismaDiscoverRepo } from './stages/prisma-discover-repo.ts';
+import { PrismaExtractRepo } from './stages/prisma-extract-repo.ts';
 import { PrismaFetchRepo } from './stages/prisma-fetch-repo.ts';
 import { parseWatchlistCsv } from './watchlist/csv.ts';
 import { PrismaStockRepo } from './watchlist/prisma-repo.ts';
@@ -78,20 +79,21 @@ async function main(argv: string[]): Promise<number> {
     trap.rethrow();
     log(`fetch: ${fetched.nOut}/${fetched.nIn} fetched${fetched.error ? `, ${fetched.error}` : ''}`);
 
-    // 4. Extract every fetched results PDF (once per sha256); pick the one that goes with the latest XBRL filing.
-    const docs = await db.document.findMany({ where: { stockId: stock.id, docType: 'RESULTS', filedAt: { gte: since }, sha256: { not: null } }, orderBy: { filedAt: 'desc' } });
-    const bySha = new Map<string, Extraction>();
+    // 4. Extract the seed's fetched results PDFs through the extract stage (B-16b); read each sha256's pages once.
+    const seedDocs = { stockId: stock.id, docType: 'RESULTS', filedAt: { gte: since }, sha256: { not: null } } as const;
+    const seedIds = new Set((await db.document.findMany({ where: seedDocs, select: { id: true } })).map((d) => d.id));
+    const extractRepo = new PrismaExtractRepo(db);
+    const onlySeedExtract = Object.assign(Object.create(extractRepo) as PrismaExtractRepo, {
+      listToExtract: async () => (await extractRepo.listToExtract()).filter((d) => seedIds.has(d.id)),
+    });
+    const extracted = await runExtract({ repo: onlySeedExtract, extractor: new PdfExtractor(blobs), blobs, log });
+    log(`extract: ${extracted.nOut}/${extracted.nIn} extracted, ${extracted.needsOcr} need OCR${extracted.error ? `, ${extracted.error}` : ''}`);
+    const docs = await db.document.findMany({ where: { ...seedDocs, extraction: { isNot: null } }, include: { extraction: true }, orderBy: { filedAt: 'desc' } });
+    const bySha = new Map<string, { textByPage: string[]; needsOcr: boolean }>();
     for (const d of docs) {
-      let ex = bySha.get(d.sha256!);
-      if (!ex) {
-        ex = await extractPdf(await blobs.get(d.blobPath!), 'RESULTS');
-        bySha.set(d.sha256!, ex);
-      }
-      const json = Buffer.from(JSON.stringify(ex.textByPage));
-      const text = await blobs.put(createHash('sha256').update(json).digest('hex'), json);
-      const row = { textRef: text.path, needsOcr: ex.needsOcr, ocrUsed: false, confidence: ex.confidence };
-      await db.extraction.upsert({ where: { documentId: d.id }, create: { documentId: d.id, ...row }, update: row });
-      await db.document.update({ where: { id: d.id }, data: { pages: ex.textByPage.length, ...(d.status === 'fetched' ? { status: 'extracted' } : {}) } });
+      if (bySha.has(d.sha256!)) continue;
+      const textByPage = JSON.parse(Buffer.from(await blobs.get(d.extraction!.textRef)).toString('utf8')) as string[];
+      bySha.set(d.sha256!, { textByPage, needsOcr: d.extraction!.needsOcr });
     }
     const near = (d: (typeof docs)[number]) => Math.abs(d.filedAt.getTime() - latest.filedAt.getTime()) <= 2 * DAY;
     const usable = docs.filter((d) => !bySha.get(d.sha256!)!.needsOcr);

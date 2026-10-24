@@ -8,6 +8,7 @@ import { budgetFor, loadDigestSettings, loadLlmSettings } from './config/setting
 import { buildDigest } from './digest/build.ts';
 import { renderEmailHtml, widthProblems } from './digest/email.ts';
 import { loadDigestData } from './digest/prisma-repo.ts';
+import { PdfExtractor } from './extract/pdf.ts';
 import { g0LogRow, runG0 } from './gates/g0.ts';
 import { AnthropicLLMClient } from './llm/anthropic.ts';
 import { loadPromptRegistry } from './llm/prompt.ts';
@@ -19,9 +20,11 @@ import { PrismaPriceRepo } from './prices/prisma-repo.ts';
 import { BseSource } from './sources/bse.ts';
 import { runAnalyse } from './stages/analyse.ts';
 import { runDiscover } from './stages/discover.ts';
+import { runExtract } from './stages/extract.ts';
 import { runFetch } from './stages/fetch.ts';
 import { PrismaAnalyseStageRepo } from './stages/prisma-analyse-repo.ts';
 import { PrismaDiscoverRepo } from './stages/prisma-discover-repo.ts';
+import { PrismaExtractRepo } from './stages/prisma-extract-repo.ts';
 import { PrismaFetchRepo } from './stages/prisma-fetch-repo.ts';
 import { parseWatchlistCsv } from './watchlist/csv.ts';
 import { stopMessage } from './stop.ts';
@@ -38,6 +41,7 @@ const USAGE = `usage:
   ce watchlist rm <SYMBOL|CODE|ISIN>
   ce run discover --since <YYYY-MM-DD>                (IST date)
   ce run fetch [--first <N>]                          (non-OTHER docs; --first: only the first N by id)
+  ce run extract                                      (fetched docs → text pages + needs_ocr; each sha256 parsed once)
   ce run analyse [--backfill]                         (every prompts/**/*.yaml on the extracted docs it applies to; LLM calls;
                                                        RESULTS > TRANSCRIPT > AR > other until the cap; --backfill: budget_inr_backfill)
   ce run xbrl <file.xml>...                          (results XBRL → metric; stock matched by scrip code)
@@ -114,6 +118,12 @@ async function main(argv: string[]): Promise<number> {
         `fetch: job_run ${r.jobRunId} ok=${r.ok} to_fetch=${r.nIn} fetched=${r.nOut} failed=${r.failed} ` +
           `bytes_downloaded=${r.bytesDownloaded} bytes_written=${r.bytesWritten}${r.error ? ` error=${r.error}` : ''}`,
       );
+      return r.ok ? 0 : 1;
+    }
+    if (group === 'run' && cmd === 'extract') {
+      const blobs = new LocalBlobStore(process.env.BLOB_DIR || 'data/blobs');
+      const r = await runExtract({ repo: new PrismaExtractRepo(db), extractor: new PdfExtractor(blobs), blobs });
+      console.error(`extract: job_run ${r.jobRunId} ok=${r.ok} to_extract=${r.nIn} extracted=${r.nOut} failed=${r.failed} needs_ocr=${r.needsOcr}`);
       return r.ok ? 0 : 1;
     }
     if (group === 'run' && cmd === 'analyse') {
