@@ -47,9 +47,9 @@ describe('config/settings.yaml (B-09)', () => {
 });
 
 describe('prompt loader (B-09, spec §4)', () => {
-  it('loads prompts/core/results_summary.yaml v1', () => {
+  it('loads prompts/core/results_summary.yaml v2', () => {
     const p = loadPrompt('results_summary');
-    expect([p.id, p.version, p.modelTier, p.maxInputPages]).toEqual(['results_summary', 1, 'analysis', 40]);
+    expect([p.id, p.version, p.modelTier, p.maxInputPages]).toEqual(['results_summary', 2, 'analysis', 40]);
     expect(p.appliesTo).toContain('RESULTS');
     expect(p.maxOutputTokens).toBe(4000); // B-14b / D40
   });

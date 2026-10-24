@@ -1,5 +1,5 @@
 id: results_summary
-version: 1
+version: 2
 applies_to: [RESULTS, INVESTOR_PPT]
 model_tier: analysis
 max_input_pages: 40

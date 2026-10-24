@@ -1,13 +1,17 @@
-import { appendFileSync, existsSync, readFileSync, writeFileSync } from 'node:fs';
+import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { dirname } from 'node:path';
 import { parseArgs } from 'node:util';
 import { createDb } from '@ce/db';
 import { PrismaAnalysisRepo } from './analyse/prisma-repo.ts';
 import { LocalBlobStore } from './blob/local.ts';
-import { budgetFor, loadLlmSettings } from './config/settings.ts';
+import { budgetFor, loadDigestSettings, loadLlmSettings } from './config/settings.ts';
+import { buildDigest } from './digest/build.ts';
+import { renderEmailHtml, widthProblems } from './digest/email.ts';
+import { loadDigestData } from './digest/prisma-repo.ts';
 import { g0LogRow, runG0 } from './gates/g0.ts';
 import { AnthropicLLMClient } from './llm/anthropic.ts';
 import { loadPromptRegistry } from './llm/prompt.ts';
-import { PrismaSpendRepo } from './llm/spend.ts';
+import { istDate, PrismaSpendRepo } from './llm/spend.ts';
 import { ingestXbrl } from './metrics/ingest.ts';
 import { PrismaMetricRepo } from './metrics/prisma-repo.ts';
 import { ingestPrices } from './prices/ingest.ts';
@@ -39,6 +43,7 @@ const USAGE = `usage:
   ce run xbrl <file.xml>...                          (results XBRL → metric; stock matched by scrip code)
   ce run prices [--date <YYYY-MM-DD>]                 (BSE bhavcopy of that IST day or the last trading day before)
   ce run valuation --date <YYYY-MM-DD>                (pe_ttm + market_cap from price_daily and metric)
+  ce digest [--date <YYYY-MM-DD>] [--out <file.html>]  (DigestJSON → HTML file, no send; default today IST, data/digests/<date>.html)
   ce g0 --run <N>                                     (appends to handoffs/G0-runs.md)`;
 
 const G0_LOG = 'handoffs/G0-runs.md';
@@ -54,11 +59,11 @@ async function main(argv: string[]): Promise<number> {
     allowPositionals: true,
     options: {
       nse: { type: 'string' }, bse: { type: 'string' }, isin: { type: 'string' }, name: { type: 'string' },
-      since: { type: 'string' }, run: { type: 'string' }, first: { type: 'string' }, date: { type: 'string' }, backfill: { type: 'boolean' },
+      since: { type: 'string' }, run: { type: 'string' }, first: { type: 'string' }, date: { type: 'string' }, backfill: { type: 'boolean' }, out: { type: 'string' },
     },
   });
   const [group, cmd, arg] = positionals;
-  if (!['watchlist', 'run', 'g0'].includes(group ?? '') || (group !== 'g0' && !cmd)) {
+  if (!['watchlist', 'run', 'g0', 'digest'].includes(group ?? '') || (!['g0', 'digest'].includes(group!) && !cmd)) {
     console.error(USAGE);
     return 2;
   }
@@ -72,6 +77,23 @@ async function main(argv: string[]): Promise<number> {
       const r = await runDiscover({ source: new BseSource(), stocks: await wl.list(), repo: new PrismaDiscoverRepo(db), since });
       console.error(`discover: job_run ${r.jobRunId} ok=${r.ok} listed=${r.nIn} inserted=${r.nOut} reclassified=${r.reclassified}${r.error ? ` error=${r.error}` : ''}`);
       return r.ok ? 0 : 1;
+    }
+    if (group === 'digest') {
+      // B-16: one DigestJSON (D16) → react-email HTML; written to a file, never sent here (B-17 sends)
+      if (values.date !== undefined && !/^\d{4}-\d{2}-\d{2}$/.test(values.date)) throw new WatchlistError('--date must be YYYY-MM-DD');
+      const forDate = values.date ?? istDate(new Date());
+      const now = values.date ? new Date(`${forDate}T07:30:00+05:30`) : new Date();
+      const ds = loadDigestSettings();
+      const { signals, footer } = await loadDigestData(db, { forDate, now, capInr: loadLlmSettings().budget_inr_daily, skippedPrompts: loadPromptRegistry().skipped, staleDays: ds.staleDays });
+      const digest = buildDigest({ forDate, now, signals, footer, ...ds });
+      const html = await renderEmailHtml(digest);
+      const out = values.out ?? `data/digests/${forDate}.html`;
+      mkdirSync(dirname(out), { recursive: true });
+      writeFileSync(out, html);
+      const width = widthProblems(html);
+      console.error(`digest ${forDate}: cards=${digest.cards.length} overflow=${digest.overflow.length} failed=${footer.failed.length} needs_ocr=${footer.needsOcr.length} backlog=${footer.backlog} width_problems=${width.length} -> ${out}`);
+      for (const w of width) console.error(`  WARNING width: ${w}`);
+      return width.length ? 1 : 0;
     }
     if (group === 'g0') {
       const run = Number(values.run);
