@@ -1,0 +1,18 @@
+# B-10 fixture: a second prompt an analyst drops into prompts/ (no code change).
+id: transcript_analysis
+version: 1
+applies_to: [TRANSCRIPT]
+model_tier: analysis
+max_input_pages: 60
+system: |
+  You read an earnings call transcript of an Indian listed company.
+user: |
+  Company: {{stock.name}} ({{stock.nse_symbol}})
+  {{doc.text}}
+output_schema:
+  type: object
+  additionalProperties: false
+  required: [tone, qual_signals]
+  properties:
+    tone: { type: string, enum: [better, same, worse] }
+    qual_signals: { type: array, items: { type: object } }

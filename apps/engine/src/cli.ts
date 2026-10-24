@@ -1,18 +1,26 @@
 import { appendFileSync, existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { parseArgs } from 'node:util';
 import { createDb } from '@ce/db';
+import { PrismaAnalysisRepo } from './analyse/prisma-repo.ts';
 import { LocalBlobStore } from './blob/local.ts';
+import { loadLlmSettings } from './config/settings.ts';
 import { g0LogRow, runG0 } from './gates/g0.ts';
+import { AnthropicLLMClient } from './llm/anthropic.ts';
+import { loadPrompts, PromptRegistryError } from './llm/prompt.ts';
+import { PrismaSpendRepo } from './llm/spend.ts';
 import { ingestXbrl } from './metrics/ingest.ts';
 import { PrismaMetricRepo } from './metrics/prisma-repo.ts';
 import { ingestPrices } from './prices/ingest.ts';
 import { PrismaPriceRepo } from './prices/prisma-repo.ts';
 import { BseSource } from './sources/bse.ts';
+import { runAnalyse } from './stages/analyse.ts';
 import { runDiscover } from './stages/discover.ts';
 import { runFetch } from './stages/fetch.ts';
+import { PrismaAnalyseStageRepo } from './stages/prisma-analyse-repo.ts';
 import { PrismaDiscoverRepo } from './stages/prisma-discover-repo.ts';
 import { PrismaFetchRepo } from './stages/prisma-fetch-repo.ts';
 import { parseWatchlistCsv } from './watchlist/csv.ts';
+import { stopMessage } from './stop.ts';
 import { PrismaStockRepo } from './watchlist/prisma-repo.ts';
 import { runValuation } from './valuation/valuation.ts';
 import { parseResultsXbrl } from './xbrl/parse.ts';
@@ -26,6 +34,7 @@ const USAGE = `usage:
   ce watchlist rm <SYMBOL|CODE|ISIN>
   ce run discover --since <YYYY-MM-DD>                (IST date)
   ce run fetch [--first <N>]                          (non-OTHER docs; --first: only the first N by id)
+  ce run analyse                                      (every prompts/**/*.yaml on the extracted docs it applies to; LLM calls)
   ce run xbrl <file.xml>...                          (results XBRL → metric; stock matched by scrip code)
   ce run prices [--date <YYYY-MM-DD>]                 (BSE bhavcopy of that IST day or the last trading day before)
   ce run valuation --date <YYYY-MM-DD>                (pe_ttm + market_cap from price_daily and metric)
@@ -82,6 +91,15 @@ async function main(argv: string[]): Promise<number> {
         `fetch: job_run ${r.jobRunId} ok=${r.ok} to_fetch=${r.nIn} fetched=${r.nOut} failed=${r.failed} ` +
           `bytes_downloaded=${r.bytesDownloaded} bytes_written=${r.bytesWritten}${r.error ? ` error=${r.error}` : ''}`,
       );
+      return r.ok ? 0 : 1;
+    }
+    if (group === 'run' && cmd === 'analyse') {
+      const prompts = loadPrompts(); // read on every run: a new or bumped YAML needs no code change (B-10)
+      const blobs = new LocalBlobStore(process.env.BLOB_DIR || 'data/blobs');
+      const llm = new AnthropicLLMClient({ settings: loadLlmSettings(), spend: new PrismaSpendRepo(db) });
+      const r = await runAnalyse({ prompts, llm, repo: new PrismaAnalyseStageRepo(db, blobs), analyses: new PrismaAnalysisRepo(db) });
+      console.error(`analyse: job_run ${r.jobRunId} ok=${r.ok} docs=${r.nIn} analysed=${r.nOut} llm_calls=${r.llmCalls}${r.error ? ` error=${r.error}` : ''}`);
+      for (const [p, c] of Object.entries(r.byPrompt)) console.error(`  ${p}: new=${c.new} cached=${c.cached} failed=${c.failed}`);
       return r.ok ? 0 : 1;
     }
     if (group === 'run' && cmd === 'xbrl') {
@@ -146,7 +164,12 @@ async function main(argv: string[]): Promise<number> {
     console.error(USAGE);
     return 2;
   } catch (err) {
-    if (err instanceof WatchlistError || (err instanceof Error && err.message.startsWith('watchlist CSV'))) {
+    const stop = stopMessage(err); // billing/auth/budget: one line, no retry
+    if (stop) {
+      console.error(stop);
+      return 1;
+    }
+    if (err instanceof WatchlistError || err instanceof PromptRegistryError || (err instanceof Error && err.message.startsWith('watchlist CSV'))) {
       console.error(`error: ${err.message}`);
       return 1;
     }
