@@ -3,7 +3,7 @@ import { describe, expect, it } from 'vitest';
 import { BseSource, type DayPlan, type MarketListing } from '../src/sources/bse.ts';
 import { PoliteClient } from '../src/sources/http.ts';
 import type { FilingRef, Stock } from '../src/sources/types.ts';
-import { type DayMark, lastTradingDay, type MarketSource, planDays, runMarketDiscover } from '../src/stages/discover.ts';
+import { type DayMark, lastTradingDay, type MarketSource, planDays, runMarketDiscover, unionCoverage } from '../src/stages/discover.ts';
 import { MemoryDiscoverRepo } from '../src/stages/memory-discover-repo.ts';
 
 const FIX = new URL('./fixtures/bse/', import.meta.url);
@@ -216,5 +216,25 @@ describe('market-wide discover stage (B-31, D32)', () => {
     expect(repo.jobRuns[0]!.error).toMatch(/market-wide: 403 blocked/);
     expect(repo.documents).toHaveLength(0);
     expect(await repo.marks('bse', '00000000')).toEqual([]);
+  });
+});
+
+describe('D35: NSE + BSE union vs the per-stock BSE listing (--compare)', () => {
+  const at = (hm: string) => ist(`2026-10-23T${hm}:00`);
+
+  it('a BSE filing counts as listed when stored from BSE, or matched one-to-one by a stored NSE doc of the stock within 15 min', () => {
+    const perStock = [
+      { sourceId: 'b1', filedAt: at('10:00') }, // stored from BSE's cross-check
+      { sourceId: 'b2', filedAt: at('11:00') }, // NSE copy 4 min later
+      { sourceId: 'b3', filedAt: at('11:01') }, // the same NSE copy can't cover a second BSE filing
+      { sourceId: 'b4', filedAt: at('15:00') }, // NSE copy 16 min later: too far
+    ];
+    const r = unionCoverage(perStock, new Set(['b1']), [at('11:04'), at('15:16')]);
+    expect(r).toEqual({ viaBse: 1, viaNse: 1, missed: [perStock[2], perStock[3]] });
+  });
+
+  it('a stored BSE row is matched by id even when an NSE copy is also near (the NSE copy stays free for another filing)', () => {
+    const perStock = [{ sourceId: 'b1', filedAt: at('10:00') }, { sourceId: 'b2', filedAt: at('10:02') }];
+    expect(unionCoverage(perStock, new Set(['b1']), [at('10:01')])).toEqual({ viaBse: 1, viaNse: 1, missed: [] });
   });
 });

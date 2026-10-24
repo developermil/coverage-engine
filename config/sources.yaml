@@ -8,13 +8,13 @@ bse:
     www.bseindia.com: 0.5
   # B-31/D32: market-wide announcement list (all scrips, one IST day at a time, 50 rows/page)
   market_list_min_interval_ms: 10000 # slower than the api host's 0.2 req/s while paging all scrips
-  market_list_max_requests: 40 # per run; days beyond it stay pending for the next run
+  market_list_max_requests: 10 # D35: cross-check behind NSE, per run; days beyond it stay pending for the next run
   market_list_overlap_min: 10 # page this far past a day's mark, in case a row is published late
   cooldown: # D25: after an Akamai 403 (G0 run #2: INFY, ITC at 0.2 req/s), pause the host, then retry that request once
     hosts: [api.bseindia.com]
     minutes: 15
     max_per_run: 2 # then the rest of the run fails fast with "source cooling"
-nse: # B-19 (D25): fallback / second source; one host queue each, same honest User-Agent as BSE (D1), never a browser UA
+nse: # B-19 (D25), D35: primary for discovery; one host queue each, same honest User-Agent as BSE (D1), never a browser UA
   enabled: true
   rps: 0.2
   user_agent: "coverage-engine/0.1 (equity research filings monitor; <=0.5 req/s)"

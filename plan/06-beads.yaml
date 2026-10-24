@@ -354,6 +354,6 @@
   req: [R2, R13]
   spec: "§1 Discover, §3 discover_mark, D20, D23, D25, D31, D32"
   deliverable: "BSE market-wide announcement list for a date window (strScrip empty), filtered to the watchlist by scrip code; existing classifier and D20/D23 rules unchanged; per-stock listing kept as fallback; every run prints `api.bseindia.com requests: N`; `pnpm ce watchlist import <csv>` for the analyst CSV (ISINs checked on the www bhavcopy, D19)"
-  done_when: "With the 198-stock watchlist loaded: a cold `pnpm ce discover` for the last trading day completes with ≤ 40 api.bseindia.com requests; an incremental run ≥ 30 min later uses ≤ 5; on the 5-stock sample (HDFCBANK, BAJFINANCE, SBILIFE, ANGELONE, CANFINHOME) the union of runs lists every filing per-stock discover lists for the same day (0 missed, per-stock calls counted separately); 3 runs ≥ 30 min apart finish with 0 blocks."   # D32 (was: --since today−3 trading days, ≤ 40)
+  done_when: "cold NSE run for the last trading day ≤ 3 requests; BSE cross-check ≤ 10 api requests per run; on the 5-stock sample the NSE+BSE union lists every filing per-stock BSE discover lists for that day (0 missed); 3 runs ≥ 60 min apart, 0 blocks."   # D35 (was, D32: cold ≤ 40 api requests, incremental ≤ 5, union of runs 0 missed, 3 runs ≥ 30 min apart, 0 blocks)
   if_fails: "cold run > 40 requests for the last trading day: stop and report the page math (limit not raised); both cool-downs fail: STOPPED, report"
   depends: [B-04, B-09]

@@ -142,3 +142,33 @@ export async function runMarketDiscover(opts: {
   await repo.finishJob(jobRunId, result);
   return { jobRunId, ...result, reclassified, pages: listing.pages, rowsSeen: listing.rowsSeen, plan, days: listing.days, pending: listing.pending };
 }
+
+const UNION_TOLERANCE_MS = 15 * 60_000;
+
+/**
+ * D35 `--compare`: which per-stock BSE filings the NSE + BSE union holds. A filing counts when BSE's cross-check stored its
+ * NEWSID, else when a stored NSE doc of the stock was filed within 15 min of it (nearest first, each NSE doc used once).
+ */
+export function unionCoverage<T extends { sourceId: string; filedAt: Date }>(perStock: T[], storedBse: Set<string>, storedNse: Date[]): { viaBse: number; viaNse: number; missed: T[] } {
+  const free = [...storedNse];
+  let viaBse = 0;
+  let viaNse = 0;
+  const missed: T[] = [];
+  for (const f of perStock) {
+    if (storedBse.has(f.sourceId)) {
+      viaBse++;
+      continue;
+    }
+    let best = -1;
+    for (const [i, t] of free.entries()) {
+      const dt = Math.abs(t.getTime() - f.filedAt.getTime());
+      if (dt <= UNION_TOLERANCE_MS && (best < 0 || dt < Math.abs(free[best]!.getTime() - f.filedAt.getTime()))) best = i;
+    }
+    if (best < 0) missed.push(f);
+    else {
+      free.splice(best, 1);
+      viaNse++;
+    }
+  }
+  return { viaBse, viaNse, missed };
+}

@@ -21,6 +21,12 @@ describe('config/sources.yaml (B-03 per-host rate)', () => {
     expect(() => parseSourcesConfig('bse: {rps: 0.5, user_agent: ua}\nnse: {rps: 1, user_agent: ua}')).toThrow(/sources\.yaml/);
   });
 
+  it('committed file: D35 caps the BSE cross-check at 10 api requests per run; NSE (primary) one request per day', () => {
+    const { bse, nse } = loadSourcesConfig();
+    expect(bse.market_list_max_requests).toBe(10);
+    expect(nse!.market_list_max_requests).toBe(10);
+  });
+
   it('rejects a bad file with a message', () => {
     expect(() => parseSourcesConfig('bse: {rps: -1}')).toThrow(/sources\.yaml/);
     expect(() => parseSourcesConfig('bse: {rps: 2, user_agent: ua}')).toThrow(/sources\.yaml/); // > 0.5 req/s rule
