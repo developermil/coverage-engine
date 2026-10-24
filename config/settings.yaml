@@ -13,4 +13,5 @@ llm:
     claude-opus-4-8: { input: 5, output: 25 }
   usd_inr: 88.0 # spend is logged in INR
   gst_factor: 1.18 # 18 % GST on the card charge, so logged ₹ matches the bill
-  budget_inr_daily: 200 # hard cap: no new calls once today's (IST) spend reaches it
+  budget_inr_daily: 200 # hard cap: no call whose worst-case cost would take today's (IST) spend past it (I4)
+  budget_inr_backfill: 200 # the cap for `ce run analyse --backfill`; raise it for the B-20/B-26 backfill run

@@ -3,7 +3,7 @@ import { parseArgs } from 'node:util';
 import { createDb } from '@ce/db';
 import { PrismaAnalysisRepo } from './analyse/prisma-repo.ts';
 import { LocalBlobStore } from './blob/local.ts';
-import { loadLlmSettings } from './config/settings.ts';
+import { budgetFor, loadLlmSettings } from './config/settings.ts';
 import { g0LogRow, runG0 } from './gates/g0.ts';
 import { AnthropicLLMClient } from './llm/anthropic.ts';
 import { loadPromptRegistry } from './llm/prompt.ts';
@@ -34,7 +34,8 @@ const USAGE = `usage:
   ce watchlist rm <SYMBOL|CODE|ISIN>
   ce run discover --since <YYYY-MM-DD>                (IST date)
   ce run fetch [--first <N>]                          (non-OTHER docs; --first: only the first N by id)
-  ce run analyse                                      (every prompts/**/*.yaml on the extracted docs it applies to; LLM calls)
+  ce run analyse [--backfill]                         (every prompts/**/*.yaml on the extracted docs it applies to; LLM calls;
+                                                       RESULTS > TRANSCRIPT > AR > other until the cap; --backfill: budget_inr_backfill)
   ce run xbrl <file.xml>...                          (results XBRL → metric; stock matched by scrip code)
   ce run prices [--date <YYYY-MM-DD>]                 (BSE bhavcopy of that IST day or the last trading day before)
   ce run valuation --date <YYYY-MM-DD>                (pe_ttm + market_cap from price_daily and metric)
@@ -53,7 +54,7 @@ async function main(argv: string[]): Promise<number> {
     allowPositionals: true,
     options: {
       nse: { type: 'string' }, bse: { type: 'string' }, isin: { type: 'string' }, name: { type: 'string' },
-      since: { type: 'string' }, run: { type: 'string' }, first: { type: 'string' }, date: { type: 'string' },
+      since: { type: 'string' }, run: { type: 'string' }, first: { type: 'string' }, date: { type: 'string' }, backfill: { type: 'boolean' },
     },
   });
   const [group, cmd, arg] = positionals;
@@ -97,11 +98,14 @@ async function main(argv: string[]): Promise<number> {
       // Read on every run: a new or bumped YAML needs no code change (B-10); an invalid one is skipped and listed (D38).
       const { prompts, skipped } = loadPromptRegistry();
       const blobs = new LocalBlobStore(process.env.BLOB_DIR || 'data/blobs');
-      const llm = new AnthropicLLMClient({ settings: loadLlmSettings(), spend: new PrismaSpendRepo(db) });
+      const settings = loadLlmSettings();
+      const cap = budgetFor(settings, values.backfill === true); // B-14: both caps live in config/settings.yaml
+      const llm = new AnthropicLLMClient({ settings: { ...settings, budget_inr_daily: cap }, spend: new PrismaSpendRepo(db) });
       const r = await runAnalyse({ prompts, skippedPrompts: skipped, llm, repo: new PrismaAnalyseStageRepo(db, blobs), analyses: new PrismaAnalysisRepo(db) });
       console.error(`analyse: job_run ${r.jobRunId} ok=${r.ok} docs=${r.nIn} analysed=${r.nOut} llm_calls=${r.llmCalls}${r.error ? ` error=${r.error}` : ''}`);
       for (const [p, c] of Object.entries(r.byPrompt)) console.error(`  ${p}: new=${c.new} cached=${c.cached} failed=${c.failed}`);
       console.error(`  prompt files skipped: ${r.skippedPrompts.length}`);
+      console.error(`  cap ₹${cap}${values.backfill ? ' (backfill)' : ''}; backlog (deferred, budget): ${r.backlog}`);
       for (const x of r.skippedPrompts) console.error(`    WARNING: ${x}`);
       return r.ok ? 0 : 1;
     }

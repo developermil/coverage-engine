@@ -13,8 +13,12 @@ const LlmSettings = z.object({
   usd_inr: z.number().positive(),
   gst_factor: z.number().min(1),
   budget_inr_daily: z.number().positive(),
+  budget_inr_backfill: z.number().positive(), // the daily cap for a `--backfill` run (B-14)
 });
 export type LlmSettings = z.infer<typeof LlmSettings>;
+
+/** The cap for today's (IST) spend: the backfill override for a backfill run, the daily cap otherwise. */
+export const budgetFor = (s: LlmSettings, backfill: boolean) => (backfill ? s.budget_inr_backfill : s.budget_inr_daily);
 
 const Settings = z.object({ llm: LlmSettings });
 

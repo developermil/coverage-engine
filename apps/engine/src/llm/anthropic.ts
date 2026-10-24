@@ -2,7 +2,7 @@ import Anthropic from '@anthropic-ai/sdk';
 import { z } from 'zod';
 import type { LlmSettings } from '../config/settings.ts';
 import { render } from './prompt.ts';
-import { costInr, istDate, type SpendRepo } from './spend.ts';
+import { costInr, istDate, worstCaseInr, type SpendRepo } from './spend.ts';
 import { LlmBudgetError, LlmFatalError, LlmSchemaError, type LLMClient, type LLMResult, type PromptSpec } from './types.ts';
 
 type Messages = Anthropic['beta']['messages'];
@@ -51,8 +51,11 @@ export class AnthropicLLMClient implements LLMClient {
     for (let attempt = 0; attempt < 2; attempt++) {
       const date = istDate(this.now());
       const spent = await this.spend.spentInr(date);
-      if (spent >= this.settings.budget_inr_daily) {
-        throw new LlmBudgetError(`LLM budget reached: ₹${spent.toFixed(2)} of ₹${this.settings.budget_inr_daily} on ${date}; call not sent`);
+      const cap = this.settings.budget_inr_daily;
+      const inputBytes = Buffer.byteLength(prompt.system + JSON.stringify(messages));
+      const reserve = worstCaseInr(this.settings, model, inputBytes);
+      if (spent + reserve > cap) {
+        throw new LlmBudgetError(`LLM budget reached: ₹${spent.toFixed(2)} spent + ₹${reserve.toFixed(2)} worst case for the next call > ₹${cap} on ${date}; call not sent`);
       }
       const t0 = Date.now();
       let res: Anthropic.Beta.BetaMessage;
@@ -71,6 +74,7 @@ export class AnthropicLLMClient implements LLMClient {
       }
       const { inr, priced } = costInr(this.settings, res.model, res.usage.input_tokens, res.usage.output_tokens);
       if (priced !== res.model) this.log(`llm: no price for ${res.model}; priced as ${priced}`);
+      if (inr > reserve) this.log(`llm: WARNING ${prompt.id} cost ₹${inr.toFixed(2)} > reserved ₹${reserve.toFixed(2)} (input tokenised under 2 bytes/token)`);
       await this.spend.addInr(date, inr);
       Object.assign(total, {
         inputTokens: total.inputTokens + res.usage.input_tokens,

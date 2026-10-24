@@ -35,4 +35,9 @@ describe('plain HTML email (B-09, spec §6)', () => {
     expect(withSkip).toContain('core/bad.yaml: YAML: &lt;oops&gt;');
     expect(renderDigestHtml({ forDate: '2026-10-23', signals: [], footer: f })).toMatch(/Prompt files skipped: 0/);
   });
+
+  it('footer shows the budget backlog (B-14, F4)', () => {
+    const f = { analysed: 0, failed: [], needsOcr: [], spendInr: 49.9, capInr: 50, droppedSignals: 0, newLlmCalls: 0, backlog: 104 };
+    expect(renderDigestHtml({ forDate: '2026-10-23', signals: [], footer: f })).toMatch(/Deferred to next run \(budget\): 104/);
+  });
 });
