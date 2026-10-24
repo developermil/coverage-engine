@@ -64,7 +64,7 @@ export class Watchlist {
 
   /** Returns the row with this ISIN, or throws if the NSE symbol/BSE code belongs to another ISIN. */
   private async checkConflicts(ids: StockIds): Promise<StockRow | null> {
-    const byNse = await this.repo.findByNse(ids.nseSymbol);
+    const byNse = ids.nseSymbol ? await this.repo.findByNse(ids.nseSymbol) : null; // '' = BSE-only, stored as NULL
     if (byNse && byNse.isin !== ids.isin) {
       throw new WatchlistError(`NSE symbol ${ids.nseSymbol} is already mapped to ${byNse.isin}, not ${ids.isin}`);
     }

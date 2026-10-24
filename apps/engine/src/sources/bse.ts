@@ -16,6 +16,7 @@ const XBRL_FILES = 'https://www.bseindia.com/XBRLFILES';
 const API_HEADERS = { Accept: 'application/json', Referer: 'https://www.bseindia.com/' };
 const IST_MS = 330 * 60_000;
 const MAX_PAGES = 50;
+const MAX_MARKET_PAGES = 40; // B-31 done_when: <= 40 api requests for a 3-trading-day window
 
 /** Rates come from config/sources.yaml (api.bseindia.com is stricter than the 0.5 req/s source default). */
 export function bseClient(cfg: SourcesConfig['bse'] = loadSourcesConfig().bse): PoliteClient {
@@ -31,6 +32,7 @@ export function bseClient(cfg: SourcesConfig['bse'] = loadSourcesConfig().bse): 
 
 interface AnnRow {
   NEWSID: string;
+  SCRIP_CD?: number | string;
   DT_TM: string; // IST wall clock, no offset
   ATTACHMENTNAME: string | null;
   HEADLINE: string | null;
@@ -38,6 +40,14 @@ interface AnnRow {
   CATEGORYNAME: string | null;
   SUBCATNAME: string | null;
   PDFFLAG: number;
+}
+
+export interface MarketListing {
+  refs: FilingRef[];
+  pages: number; // = api.bseindia.com requests, when none was retried
+  rowsSeen: number; // all scrips
+  rowCount: number; // BSE's ROWCNT, summed over the days
+  days: { day: string; pages: number; rowCount: number; empty: boolean }[]; // newest first; empty = BSE sent `{}`
 }
 
 interface AnnPage {
@@ -67,39 +77,84 @@ export class BseSource implements FilingSource {
 
   async listFilings(stock: Stock, since: Date, until: Date = new Date()): Promise<FilingRef[]> {
     const refs: FilingRef[] = [];
+    await this.pages(stock.bseCode, since, until, MAX_PAGES, (rows) => {
+      for (const r of rows) {
+        const ref = this.toRef(r, stock.id, since);
+        if (ref) refs.push(ref);
+      }
+    });
+    return refs;
+  }
+
+  /**
+   * D31: the announcement listing for all scrips (`strScrip` empty), kept to the given stocks by SCRIP_CD. BSE answers a
+   * multi-day window with all scrips as `{}` (probe 2026-10-24), so it is asked one IST day at a time, newest day first.
+   * Throws when the page cap is reached before every day's ROWCNT rows were seen, so a partial list is never taken as complete.
+   */
+  async listMarketFilings(stocks: Stock[], since: Date, until: Date = new Date(), opts: { maxPages?: number } = {}): Promise<MarketListing> {
+    const maxPages = opts.maxPages ?? MAX_MARKET_PAGES;
+    const byCode = new Map(stocks.map((s) => [s.bseCode, s.id]));
+    const out: MarketListing = { refs: [], pages: 0, rowsSeen: 0, rowCount: 0, days: [] };
+    for (let day = until; istDay(day) >= istDay(since); day = new Date(day.getTime() - 86_400_000)) {
+      const r = await this.pages('', day, day, maxPages - out.pages, (rows) => {
+        for (const row of rows) {
+          const stockId = byCode.get(String(row.SCRIP_CD ?? '').trim());
+          const ref = stockId === undefined ? null : this.toRef(row, stockId, since);
+          if (ref) out.refs.push(ref);
+        }
+      });
+      out.pages += r.pages;
+      out.rowsSeen += r.rowsSeen;
+      out.rowCount += r.rowCount;
+      out.days.push({ day: istDay(day), pages: r.pages, rowCount: r.rowCount, empty: r.empty });
+      if (!r.complete) {
+        throw new Error(`BSE market-wide announcements: page cap ${maxPages} reached on ${istDay(day)}: ${out.rowsSeen} of ${out.rowCount}+ rows`);
+      }
+    }
+    return out;
+  }
+
+  /** AnnSubCategoryGetData pages for one scrip (or all, when `scrip` is empty), newest first, until ROWCNT rows. */
+  private async pages(scrip: string, since: Date, until: Date, maxPages: number, onRows: (rows: AnnRow[]) => void) {
     let seen = 0;
-    for (let page = 1; page <= MAX_PAGES; page++) {
+    let rowCount = 0;
+    let page = 1;
+    let empty = false; // BSE sent `{}` (no Table at all), not a page of rows
+    for (; page <= maxPages; page++) {
       const q = new URLSearchParams({
-        pageno: String(page), strCat: '-1', strPrevDate: istDay(since), strScrip: stock.bseCode,
+        pageno: String(page), strCat: '-1', strPrevDate: istDay(since), strScrip: scrip,
         strSearch: 'P', strToDate: istDay(until), strType: 'C', subcategory: '-1',
       });
-      const url = `${API}?${q}`;
-      const body = decode(await this.http.get(url, API_HEADERS));
+      const body = decode(await this.http.get(`${API}?${q}`, API_HEADERS));
       let data: AnnPage;
       try {
         data = JSON.parse(body) as AnnPage;
       } catch {
-        throw new Error(`BSE announcements: non-JSON response for ${stock.bseCode}: ${body.slice(0, 120)}`);
+        throw new Error(`BSE announcements: non-JSON response for ${scrip || 'all scrips'}: ${body.slice(0, 120)}`);
       }
+      empty = data.Table === undefined;
       const rows = data.Table ?? [];
       seen += rows.length;
-      for (const r of rows) {
-        const filedAt = parseIst(r.DT_TM);
-        if (!r.ATTACHMENTNAME || filedAt < since) continue;
-        const title = (r.NEWSSUB || r.HEADLINE || '').trim(); // HEADLINE is often just "Enclosed"
-        refs.push({
-          source: 'bse',
-          sourceId: r.NEWSID,
-          stockId: stock.id,
-          docType: this.classifier.classify(title, `${(r.CATEGORYNAME ?? '').trim()} / ${(r.SUBCATNAME ?? '').trim()}`),
-          title,
-          url: `${ATTACH}/${r.PDFFLAG === 1 ? 'AttachHis' : 'AttachLive'}/${r.ATTACHMENTNAME}`,
-          filedAt,
-        });
-      }
-      if (rows.length === 0 || seen >= (data.Table1?.[0]?.ROWCNT ?? 0)) break;
+      rowCount = data.Table1?.[0]?.ROWCNT ?? 0;
+      onRows(rows);
+      if (rows.length === 0 || seen >= rowCount) return { pages: page, rowsSeen: seen, rowCount, complete: true, empty };
     }
-    return refs;
+    return { pages: page - 1, rowsSeen: seen, rowCount, complete: false, empty };
+  }
+
+  private toRef(r: AnnRow, stockId: number, since: Date): FilingRef | null {
+    const filedAt = parseIst(r.DT_TM);
+    if (!r.ATTACHMENTNAME || filedAt < since) return null;
+    const title = (r.NEWSSUB || r.HEADLINE || '').trim(); // HEADLINE is often just "Enclosed"
+    return {
+      source: 'bse',
+      sourceId: r.NEWSID,
+      stockId,
+      docType: this.classifier.classify(title, `${(r.CATEGORYNAME ?? '').trim()} / ${(r.SUBCATNAME ?? '').trim()}`),
+      title,
+      url: `${ATTACH}/${r.PDFFLAG === 1 ? 'AttachHis' : 'AttachLive'}/${r.ATTACHMENTNAME}`,
+      filedAt,
+    };
   }
 
   async download(ref: FilingRef): Promise<Uint8Array> {

@@ -89,6 +89,7 @@ export class PoliteClient {
   private readonly cooling = new Map<string, { until: number; n: number; ref: string | undefined }>();
   private cooldowns = 0;
   private readonly exhausted = new Map<string, string | undefined>(); // host → ref of the 403 that found no cool-down left
+  private readonly sent = new Map<string, number>(); // host → requests actually sent, retries included
 
   constructor(opts: PoliteClientOptions) {
     this.opts = {
@@ -108,6 +109,11 @@ export class PoliteClient {
     const run = (this.queues.get(host) ?? Promise.resolve()).then(() => this.getWithRetries(url, headers));
     this.queues.set(host, run.catch(() => undefined));
     return run;
+  }
+
+  /** Requests sent to `host` by this client so far (retries and cool-down retries included; fail-fast refusals not). */
+  requests(host: string): number {
+    return this.sent.get(host) ?? 0;
   }
 
   private async getWithRetries(url: string, headers: Record<string, string>): Promise<Uint8Array> {
@@ -186,6 +192,7 @@ export class PoliteClient {
     const wait = due - this.opts.now();
     if (wait > 0) await this.opts.sleep(wait);
     const init = { headers: { 'User-Agent': this.opts.userAgent, ...headers } };
+    this.sent.set(host, this.requests(host) + 1);
     return lenient ? this.opts.lenientFetch(url, init) : this.opts.fetch(url, init);
   }
 }
