@@ -24,10 +24,10 @@ const doc = { id: 7, sha256: 'a'.repeat(64) };
 const stock = { name: 'Hindustan Unilever Limited', nseSymbol: 'HINDUNILVR' };
 
 describe('qual signal quotes (B-09, spec §5)', () => {
-  it('keeps a quote found on its page (whitespace/case-insensitive), drops invented and wrong-page quotes', () => {
+  it('keeps a quote found on its page (whitespace/case-insensitive) or the next one (B-12: page ±1), drops invented quotes', () => {
     const r = verifyQuotes(OUTPUT.qual_signals!, PAGES);
-    expect(r.kept.map((s) => s.type)).toEqual(['demand_inflection']);
-    expect(r.dropped.map((d) => d.signal.type)).toEqual(['guidance_up', 'tone_shift']);
+    expect(r.kept.map((s) => [s.type, s.evidence_page])).toEqual([['demand_inflection', 2], ['tone_shift', 2]]);
+    expect(r.dropped.map((d) => d.signal.type)).toEqual(['guidance_up']);
   });
 });
 
