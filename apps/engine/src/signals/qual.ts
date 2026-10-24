@@ -23,6 +23,8 @@ export type QualSignal = z.infer<typeof CoreSignalsSchema>[number];
 export const MIN_MATCH_RATIO = 0.9;
 /** Words this long may differ by one edit (favorably / favourably); shorter words, every number and every negation must be exact. */
 const FUZZY_WORD_LEN = 6;
+/** D38: a quote this short says too little to be evidence unless it carries a number. */
+const MIN_QUOTE_WORDS = 6;
 
 const normaliseChar = (c: string) =>
   /\s/.test(c)
@@ -116,12 +118,14 @@ export interface EvidenceMatch {
   page: number; // where the quote was found; differs from the cited page by at most 1
   ratio: number; // 1 = exact after normalisation
 }
-export type VerifiedSignal = QualSignal & { match: EvidenceMatch };
+/** `model_quote`: the model's own words, kept on a fuzzy or ±1-page match for audit (D38); the digest shows only evidence_quote. */
+export type VerifiedSignal = QualSignal & { match: EvidenceMatch; model_quote?: string };
 
 /**
  * spec §5 / I3 (B-12): a qual signal stays only if its quote is in the extracted text of its cited page or the page
  * before or after it, exactly after normalisation or at ≥ MIN_MATCH_RATIO with every number, negation and short word
- * exact. A kept signal carries the page it was found on and, for a fuzzy match, the page's own text as its quote.
+ * exact. A kept signal carries the page it was found on and, for a fuzzy match, the page's own text as its quote
+ * (the model's quote moves to model_quote, as on a ±1-page match). Quotes under 6 words without a number are dropped (D38).
  * The rest are dropped with a reason, for the count in the digest footer.
  */
 export function verifyQuotes(signals: QualSignal[], textByPage: string[]): { kept: VerifiedSignal[]; dropped: { signal: QualSignal; reason: string }[] } {
@@ -140,9 +144,14 @@ export function verifyQuotes(signals: QualSignal[], textByPage: string[]): { kep
       dropped.push({ signal, reason: 'empty quote' });
       continue;
     }
+    const nWords = raw.split(/\s+/).length;
+    if (nWords < MIN_QUOTE_WORDS && !/\d/.test(raw)) {
+      dropped.push({ signal, reason: `quote has ${nWords} words (< ${MIN_QUOTE_WORDS}) and no number` });
+      continue;
+    }
     const exact = pages.find((p) => normaliseForMatch(textByPage[p - 1]!).includes(quote));
     if (exact !== undefined) {
-      kept.push({ ...signal, evidence_page: exact, match: { page: exact, ratio: 1 } });
+      kept.push({ ...signal, evidence_page: exact, match: { page: exact, ratio: 1 }, ...(exact !== cited && { model_quote: signal.evidence_quote }) });
       continue;
     }
     let best: { page: number; ratio: number; passage: string; problem: string | null } | null = null;
@@ -156,7 +165,7 @@ export function verifyQuotes(signals: QualSignal[], textByPage: string[]): { kep
       best = { page: p, ratio, passage, problem: wordProblem(raw, passage) };
     }
     if (best && best.ratio >= MIN_MATCH_RATIO && !best.problem) {
-      kept.push({ ...signal, evidence_page: best.page, evidence_quote: best.passage, match: { page: best.page, ratio: best.ratio } });
+      kept.push({ ...signal, evidence_page: best.page, evidence_quote: best.passage, match: { page: best.page, ratio: best.ratio }, model_quote: signal.evidence_quote });
     } else {
       const why = !best || best.ratio < MIN_MATCH_RATIO ? `best ratio ${(best?.ratio ?? 0).toFixed(2)} < ${MIN_MATCH_RATIO}` : best.problem;
       dropped.push({ signal, reason: `quote not found on page ${pages.join('/')}: ${why}` });

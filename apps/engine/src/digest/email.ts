@@ -9,6 +9,7 @@ export interface DigestSignal {
   link: string; // the BSE PDF
   page: number | null;
   quote?: string;
+  modelQuote?: string; // stored in signal.evidence.model_quote (D38); never rendered: the digest shows only filing text
 }
 
 /** R12: always present. */
@@ -20,6 +21,7 @@ export interface DigestFooter {
   capInr: number;
   droppedSignals: number; // qual signals whose quote was not on their page
   newLlmCalls: number;
+  skippedPrompts?: string[]; // `<file>: <problem>` for each invalid prompt file left out of the run (D38)
 }
 
 const esc = (s: string) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
@@ -37,6 +39,7 @@ export function renderDigestHtml(d: { forDate: string; signals: DigestSignal[]; 
   const f = d.footer;
   const failed = f.failed.map((x) => `<li><a href="${esc(x.url)}">${esc(x.url)}</a>: ${esc(x.error)}</li>`).join('');
   const ocr = f.needsOcr.map((u) => `<li><a href="${esc(u)}">${esc(u)}</a></li>`).join('');
+  const skipped = (f.skippedPrompts ?? []).map((x) => `<li>${esc(x)}</li>`).join('');
   return `<!doctype html>
 <html><body style="font-family: sans-serif; max-width: 720px">
 <h2>Coverage digest ${esc(d.forDate)}</h2>
@@ -44,11 +47,12 @@ ${d.signals.length ? `<ol>\n${rows}\n</ol>` : '<p>No signals.</p>'}
 <hr>
 <p style="font-size: 13px; color: #555">
 Analysed: ${f.analysed} · Failed: ${f.failed.length} · Scanned, needs OCR (not analysed): ${f.needsOcr.length} ·
-Qual signals dropped (quote not on page): ${f.droppedSignals} · New LLM calls: ${f.newLlmCalls}<br>
+Qual signals dropped (quote not on page): ${f.droppedSignals} · New LLM calls: ${f.newLlmCalls} · Prompt files skipped: ${f.skippedPrompts?.length ?? 0}<br>
 LLM spend today: ${inr(f.spendInr)} of ${inr(f.capInr)}
 </p>
 ${failed ? `<p style="font-size: 13px">Failed:</p><ul style="font-size: 13px">${failed}</ul>` : ''}
 ${ocr ? `<p style="font-size: 13px">Needs OCR:</p><ul style="font-size: 13px">${ocr}</ul>` : ''}
+${skipped ? `<p style="font-size: 13px">Prompt files skipped (invalid):</p><ul style="font-size: 13px">${skipped}</ul>` : ''}
 <p style="font-size: 12px; color: #777">Automated summary of exchange filings. Not investment advice.</p>
 </body></html>`;
 }

@@ -6,7 +6,7 @@ import { LocalBlobStore } from './blob/local.ts';
 import { loadLlmSettings } from './config/settings.ts';
 import { g0LogRow, runG0 } from './gates/g0.ts';
 import { AnthropicLLMClient } from './llm/anthropic.ts';
-import { loadPrompts, PromptRegistryError } from './llm/prompt.ts';
+import { loadPromptRegistry } from './llm/prompt.ts';
 import { PrismaSpendRepo } from './llm/spend.ts';
 import { ingestXbrl } from './metrics/ingest.ts';
 import { PrismaMetricRepo } from './metrics/prisma-repo.ts';
@@ -94,12 +94,15 @@ async function main(argv: string[]): Promise<number> {
       return r.ok ? 0 : 1;
     }
     if (group === 'run' && cmd === 'analyse') {
-      const prompts = loadPrompts(); // read on every run: a new or bumped YAML needs no code change (B-10)
+      // Read on every run: a new or bumped YAML needs no code change (B-10); an invalid one is skipped and listed (D38).
+      const { prompts, skipped } = loadPromptRegistry();
       const blobs = new LocalBlobStore(process.env.BLOB_DIR || 'data/blobs');
       const llm = new AnthropicLLMClient({ settings: loadLlmSettings(), spend: new PrismaSpendRepo(db) });
-      const r = await runAnalyse({ prompts, llm, repo: new PrismaAnalyseStageRepo(db, blobs), analyses: new PrismaAnalysisRepo(db) });
+      const r = await runAnalyse({ prompts, skippedPrompts: skipped, llm, repo: new PrismaAnalyseStageRepo(db, blobs), analyses: new PrismaAnalysisRepo(db) });
       console.error(`analyse: job_run ${r.jobRunId} ok=${r.ok} docs=${r.nIn} analysed=${r.nOut} llm_calls=${r.llmCalls}${r.error ? ` error=${r.error}` : ''}`);
       for (const [p, c] of Object.entries(r.byPrompt)) console.error(`  ${p}: new=${c.new} cached=${c.cached} failed=${c.failed}`);
+      console.error(`  prompt files skipped: ${r.skippedPrompts.length}`);
+      for (const x of r.skippedPrompts) console.error(`    WARNING: ${x}`);
       return r.ok ? 0 : 1;
     }
     if (group === 'run' && cmd === 'xbrl') {
@@ -169,7 +172,7 @@ async function main(argv: string[]): Promise<number> {
       console.error(stop);
       return 1;
     }
-    if (err instanceof WatchlistError || err instanceof PromptRegistryError || (err instanceof Error && err.message.startsWith('watchlist CSV'))) {
+    if (err instanceof WatchlistError || (err instanceof Error && err.message.startsWith('watchlist CSV'))) {
       console.error(`error: ${err.message}`);
       return 1;
     }

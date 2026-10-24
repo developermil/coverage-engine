@@ -27,4 +27,12 @@ describe('plain HTML email (B-09, spec §6)', () => {
     expect(html).toMatch(/needs OCR[^<]*: 1/i);
     expect(html).toMatch(/₹12\.50 of ₹200\.00/);
   });
+
+  it('footer lists skipped prompt files (B-12b)', () => {
+    const f = { analysed: 0, failed: [], needsOcr: [], spendInr: 0, capInr: 200, droppedSignals: 0, newLlmCalls: 0 };
+    const withSkip = renderDigestHtml({ forDate: '2026-10-23', signals: [], footer: { ...f, skippedPrompts: ['core/bad.yaml: YAML: <oops>'] } });
+    expect(withSkip).toMatch(/Prompt files skipped: 1/);
+    expect(withSkip).toContain('core/bad.yaml: YAML: &lt;oops&gt;');
+    expect(renderDigestHtml({ forDate: '2026-10-23', signals: [], footer: f })).toMatch(/Prompt files skipped: 0/);
+  });
 });

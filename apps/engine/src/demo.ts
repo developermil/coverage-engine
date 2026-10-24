@@ -135,7 +135,7 @@ async function main(argv: string[]): Promise<number> {
       const v = verifyQuotes(outcome.output.qual_signals ?? [], bySha.get(chosen.sha256!)!.textByPage);
       dropped = v.dropped.length;
       for (const d of v.dropped) log(`qual signal dropped: ${d.signal.type} p.${d.signal.evidence_page}: ${d.reason}`);
-      for (const s of v.kept) signals.push({ stock: stock.nseSymbol, ruleId: s.type, kind: 'qual', severity: s.severity, link, page: s.evidence_page, text: `${s.direction}: ${s.summary}`, quote: s.evidence_quote });
+      for (const s of v.kept) signals.push({ stock: stock.nseSymbol, ruleId: s.type, kind: 'qual', severity: s.severity, link, page: s.evidence_page, text: `${s.direction}: ${s.summary}`, quote: s.evidence_quote, modelQuote: s.model_quote });
     }
 
     // 7. Digest row + signals, then the email.
@@ -146,7 +146,7 @@ async function main(argv: string[]): Promise<number> {
       data: signals.map((s) => ({
         stockId: stock.id, ruleId: s.ruleId, kind: s.kind, severity: s.severity, score: s.severity, digestId: digest.id,
         payload: s.kind === 'quant' ? (pat?.payload ?? {}) : { text: s.text },
-        evidence: { doc_id: chosen?.id ?? null, url: s.link, page: s.page, quote: s.quote ?? null },
+        evidence: { doc_id: chosen?.id ?? null, url: s.link, page: s.page, quote: s.quote ?? null, ...(s.modelQuote && { model_quote: s.modelQuote }) }, // D38
       })),
     });
     const newCalls = outcome?.calls ?? 0;
