@@ -16,9 +16,10 @@ export interface FetchDoc {
 export interface FetchRepo extends JobLog {
   /**
    * `discovered` documents with doc_type ≠ OTHER, by id. With `first`, only those among the first N non-OTHER
-   * documents (any status), so repeated runs target the same set; without it, every one still to fetch.
+   * documents (any status), so repeated runs target the same set; without it, every one still to fetch. Documents linked
+   * to another copy of the filing (B-19 dedupe) are left out unless `includeLinked`.
    */
-  listToFetch(opts: { first?: number }): Promise<FetchDoc[]>;
+  listToFetch(opts: { first?: number; includeLinked?: boolean }): Promise<FetchDoc[]>;
   markFetched(id: number, blob: { sha256: string; blobPath: string }): Promise<void>;
   markFailed(id: number, error: string): Promise<void>;
 }
@@ -35,10 +36,11 @@ export async function runFetch(opts: {
   sources: Record<string, FilingSource>;
   blobs: BlobStore;
   first?: number;
+  includeLinked?: boolean;
 }): Promise<FetchReport> {
   const { repo, sources, blobs } = opts;
   const jobRunId = await repo.startJob('fetch');
-  const docs = await repo.listToFetch({ first: opts.first });
+  const docs = await repo.listToFetch({ first: opts.first, includeLinked: opts.includeLinked });
   let nOut = 0;
   let bytesDownloaded = 0;
   let bytesWritten = 0;

@@ -11,6 +11,16 @@ describe('config/sources.yaml (B-03 per-host rate)', () => {
     expect(cfg.bse.hosts['www.bseindia.com']).toBe(0.5);
   });
 
+  it('committed file: NSE hosts at 0.2 req/s with a cool-down, and the same honest User-Agent as BSE (B-19, D25)', () => {
+    const { nse, bse } = loadSourcesConfig();
+    expect(nse).toBeDefined();
+    expect(nse!.hosts).toEqual({ 'www.nseindia.com': 0.2, 'nsearchives.nseindia.com': 0.2 });
+    expect(nse!.user_agent).toBe(bse.user_agent);
+    expect(nse!.user_agent).not.toMatch(/mozilla|chrome|safari|@/i);
+    expect(nse!.cooldown).toEqual({ hosts: ['www.nseindia.com', 'nsearchives.nseindia.com'], minutes: 15, max_per_run: 2 });
+    expect(() => parseSourcesConfig('bse: {rps: 0.5, user_agent: ua}\nnse: {rps: 1, user_agent: ua}')).toThrow(/sources\.yaml/);
+  });
+
   it('rejects a bad file with a message', () => {
     expect(() => parseSourcesConfig('bse: {rps: -1}')).toThrow(/sources\.yaml/);
     expect(() => parseSourcesConfig('bse: {rps: 2, user_agent: ua}')).toThrow(/sources\.yaml/); // > 0.5 req/s rule

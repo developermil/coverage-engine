@@ -26,6 +26,26 @@ describe('RuleClassifier regressions (D20)', () => {
   });
 });
 
+describe('RuleClassifier on NSE subjects (B-19; category = NSE desc, title = attchmntText)', () => {
+  const classifier = new RuleClassifier();
+  const MEET = 'Analysts/Institutional Investor Meet/Con. Call Updates';
+
+  it.each([
+    // Text exactly as NSE sent it: BPCL 2026-10-23 (probe), the rest from the 2026-10-24 listing of the 20 seed stocks.
+    ['Bharat Petroleum Corporation Limited has informed the Exchange about Presentation', MEET, 'INVESTOR_PPT'], // BPCL 23-Oct-2026
+    ['Navin Fluorine International Limited has informed the Exchange about Schedule of meet and Presentation', MEET, 'OTHER'], // NAVINFLUOR 30-Sep-2026: a meeting schedule
+    ['Adani Ports and Special Economic Zone Limited has informed the Exchange about Schedule of meet', MEET, 'OTHER'], // ADANIPORTS 05-Oct-2026
+    ['Adani Ports and Special Economic Zone Limited has informed the Exchange about Transcript', MEET, 'TRANSCRIPT'], // ADANIPORTS 03-Aug-2026
+    ['Adani Ports and Special Economic Zone Limited has informed the Exchange about Link of Recording', MEET, 'CONCALL_AUDIO'], // ADANIPORTS 29-Jul-2026
+    ['Apollo Hospitals Enterprise Limited has informed the Exchange about Investor Presentation', 'Investor Presentation', 'INVESTOR_PPT'], // APOLLOHOSP 12-Aug-2026
+    ['Adani Ports and Special Economic Zone Limited has submitted to the Exchange, the financial results for the period ended Jun 30, 2026.', 'Outcome of Board Meeting', 'RESULTS'], // ADANIPORTS 29-Jul-2026
+    ['TVS Motor Company Limited has informed the Exchange regarding Outcome of Board Meeting held on July 21, 2026.', 'Outcome of Board Meeting', 'RESULTS'], // TVSMOTOR 21-Jul-2026, D20
+    ["Cipla Limited has informed the Exchange regarding 'Transcript of the 90th Annual General Meeting '.", 'Updates', 'OTHER'], // CIPLA 03-Jul-2026: AGM, not an earnings call
+  ])('%s [%s] → %s', (title, category, want) => {
+    expect(classifier.classify(title, category)).toBe(want);
+  });
+});
+
 describe('RuleClassifier fixes from the out-of-set spot check (B-04)', () => {
   const classifier = new RuleClassifier();
   const GENERAL = 'Company Update / General';

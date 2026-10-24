@@ -78,7 +78,7 @@ async function main(argv: string[]): Promise<number> {
     log(`fetch: ${fetched.nOut}/${fetched.nIn} fetched${fetched.error ? `, ${fetched.error}` : ''}`);
 
     // 4. Extract every fetched results PDF (once per sha256); pick the one that goes with the latest XBRL filing.
-    const docs = await db.document.findMany({ where: { stockId: stock.id, docType: 'RESULTS', filedAt: { gte: since }, sha256: { not: null } }, orderBy: { filedAt: 'desc' } });
+    const docs = await db.document.findMany({ where: { stockId: stock.id, docType: 'RESULTS', filedAt: { gte: since }, sha256: { not: null }, dupOfId: null }, orderBy: { filedAt: 'desc' } });
     const bySha = new Map<string, Extraction>();
     for (const d of docs) {
       let ex = bySha.get(d.sha256!);

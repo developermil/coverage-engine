@@ -14,3 +14,15 @@ bse:
     hosts: [api.bseindia.com]
     minutes: 15
     max_per_run: 2 # then the rest of the run fails fast with "source cooling"
+nse: # B-19 (D25): fallback / second source; one host queue each, same honest User-Agent as BSE (D1), never a browser UA
+  enabled: true
+  rps: 0.2
+  user_agent: "coverage-engine/0.1 (equity research filings monitor; <=0.5 req/s)"
+  hosts:
+    www.nseindia.com: 0.2 # homepage warm-up (cookies) + api/corporate-announcements
+    nsearchives.nseindia.com: 0.2 # attachments
+  market_list_max_requests: 10 # per run; one request per IST day (all companies)
+  cooldown:
+    hosts: [www.nseindia.com, nsearchives.nseindia.com]
+    minutes: 15
+    max_per_run: 2

@@ -9,7 +9,11 @@ import { ingestPrices } from './prices/ingest.ts';
 import { PrismaPriceRepo } from './prices/prisma-repo.ts';
 import { loadSourcesConfig } from './config/sources.ts';
 import { BseSource, bseClient, istDay, istDayStart, verifyWithLookback } from './sources/bse.ts';
+import { NseRefusedError, type NseRow, NseSource, nseClient } from './sources/nse.ts';
+import type { FilingSource } from './sources/types.ts';
+import { duplicateAnalyses, runDedupe, toAnalyse } from './stages/dedupe.ts';
 import { runDiscover, runMarketDiscover } from './stages/discover.ts';
+import { PrismaDedupeRepo } from './stages/prisma-dedupe-repo.ts';
 import { runFetch } from './stages/fetch.ts';
 import { PrismaDiscoverRepo } from './stages/prisma-discover-repo.ts';
 import { PrismaFetchRepo } from './stages/prisma-fetch-repo.ts';
@@ -32,15 +36,27 @@ const USAGE = `usage:
                                                        each day's high-water mark, D32; cold: from the last trading day;
                                                        --since lowers the floor for a catch-up; --compare: per-stock
                                                        listing of those stocks vs stored documents, counted apart)
+  ce discover --source nse [--since <YYYY-MM-DD>]     (B-19: NSE all-company list, one request per IST day, own marks;
+                                                       also run by \`ce discover\` for a failed BSE listing)
   ce run discover --since <YYYY-MM-DD>                (per-stock listing; fallback for named failures)
-  ce run fetch [--first <N>]                          (non-OTHER docs; --first: only the first N by id)
+  ce nse list --since <YYYY-MM-DD> [--until <YYYY-MM-DD>] [--save <rows.json>] [--from <rows.json>]
+                                                      (B-19: NSE per-stock listing of the watchlist; --from re-reads saved
+                                                       rows instead of asking NSE, e.g. after a classifier change)
+  ce dedupe                                           (B-19: link copies of one filing across BSE/NSE; prints the analysis
+                                                       set and its duplicate count)
+  ce run fetch [--first <N>] [--include-linked]       (non-OTHER docs not linked to another copy; --first: only the first
+                                                       N by id; --include-linked: linked copies too, to verify links)
   ce run xbrl <file.xml>...                          (results XBRL → metric; stock matched by scrip code)
   ce run prices [--date <YYYY-MM-DD>]                 (BSE bhavcopy of that IST day or the last trading day before)
   ce run valuation --date <YYYY-MM-DD>                (pe_ttm + market_cap from price_daily and metric)
-  ce g0 --run <N>                                     (appends to handoffs/G0-runs.md)`;
+  ce g0 --run <N>                                     (appends to handoffs/G0-runs.md)
+  ce nse probe --date <YYYY-MM-DD>                    (B-19: homepage warm-up, then ≤ 3 all-company announcement calls:
+                                                       that day, the day + the one before, and one symbol; prints the shape)`;
 
 const G0_LOG = 'handoffs/G0-runs.md';
 const API_HOST = 'api.bseindia.com';
+const NSE_HOSTS = ['www.nseindia.com', 'nsearchives.nseindia.com'];
+type Db = ReturnType<typeof createDb>;
 const NAME_WARNINGS = 'data/watchlist-name-warnings.tsv'; // bse_code, CSV name, BSE name (gitignored)
 const G0_HEADER = `# G0 source gate runs (05-plan: >= 95 % of 20 seed stocks list >= 1 RESULTS filing in the last 120 days; 3 runs on 2 different days)
 
@@ -55,10 +71,12 @@ async function main(argv: string[]): Promise<number> {
     options: {
       nse: { type: 'string' }, bse: { type: 'string' }, isin: { type: 'string' }, name: { type: 'string' },
       since: { type: 'string' }, compare: { type: 'string' }, run: { type: 'string' }, first: { type: 'string' }, date: { type: 'string' },
+      until: { type: 'string' }, save: { type: 'string' }, from: { type: 'string' }, source: { type: 'string' }, 'include-linked': { type: 'boolean' },
     },
   });
   const [group, cmd, arg] = positionals;
-  if (!['watchlist', 'run', 'g0', 'discover'].includes(group ?? '') || (!['g0', 'discover'].includes(group!) && !cmd)) {
+  if (group === 'nse' && cmd === 'probe') return nseProbe(values.date);
+  if (!['watchlist', 'run', 'g0', 'discover', 'nse', 'dedupe'].includes(group ?? '') || (!['g0', 'discover', 'dedupe'].includes(group!) && !cmd)) {
     console.error(USAGE);
     return 2;
   }
@@ -75,8 +93,23 @@ async function main(argv: string[]): Promise<number> {
     }
     if (group === 'discover') {
       if (values.since !== undefined && !/^\d{4}-\d{2}-\d{2}$/.test(values.since)) throw new WatchlistError('--since must be YYYY-MM-DD');
-      return await discoverMarket(db, await wl.list(), values.since?.replaceAll('-', ''), values.compare);
+      const since = values.since?.replaceAll('-', '');
+      if (values.source === 'nse') {
+        const ok = await discoverNse(db, await wl.list(), since);
+        return (await dedupe(db)) && ok ? 0 : 1;
+      }
+      if (values.source !== undefined && values.source !== 'bse') throw new WatchlistError('--source must be bse or nse');
+      const code = await discoverMarket(db, await wl.list(), since, values.compare);
+      // D32: NSE is the fallback for a failed BSE listing (its own marks, one request per day).
+      if (code !== 0 && !values.compare && loadSourcesConfig().nse?.enabled) {
+        console.error('BSE listing failed; NSE fallback:');
+        await discoverNse(db, await wl.list(), since);
+      }
+      await dedupe(db);
+      return code;
     }
+    if (group === 'nse' && cmd === 'list') return await nseList(db, await wl.list(), values);
+    if (group === 'dedupe') return (await dedupe(db)) ? 0 : 1;
     if (group === 'g0') {
       const run = Number(values.run);
       if (!Number.isInteger(run) || run < 1) throw new WatchlistError('--run <N> is required');
@@ -91,11 +124,17 @@ async function main(argv: string[]): Promise<number> {
       const first = values.first === undefined ? undefined : Number(values.first);
       if (first !== undefined && !(Number.isInteger(first) && first > 0)) throw new WatchlistError('--first must be a positive integer');
       const blobs = new LocalBlobStore(process.env.BLOB_DIR || 'data/blobs');
-      const r = await runFetch({ repo: new PrismaFetchRepo(db), sources: { bse: new BseSource() }, blobs, first });
+      const bseHttp = bseClient();
+      const nseHttp = loadSourcesConfig().nse?.enabled ? nseClient() : null;
+      const sources: Record<string, FilingSource> = { bse: new BseSource(bseHttp), ...(nseHttp ? { nse: new NseSource(nseHttp) } : {}) };
+      const r = await runFetch({ repo: new PrismaFetchRepo(db), sources, blobs, first, includeLinked: values['include-linked'] });
       console.error(
         `fetch: job_run ${r.jobRunId} ok=${r.ok} to_fetch=${r.nIn} fetched=${r.nOut} failed=${r.failed} ` +
           `bytes_downloaded=${r.bytesDownloaded} bytes_written=${r.bytesWritten}${r.error ? ` error=${r.error}` : ''}`,
       );
+      const hosts = [['www.bseindia.com', bseHttp], ['api.bseindia.com', bseHttp], ...NSE_HOSTS.map((h) => [h, nseHttp] as const)] as const;
+      console.log(hosts.map(([h, c]) => `${h} requests: ${c?.requests(h) ?? 0}`).join('; '));
+      await dedupe(db); // sha256 links need the bytes
       return r.ok ? 0 : 1;
     }
     if (group === 'run' && cmd === 'xbrl') {
@@ -242,3 +281,114 @@ async function discoverMarket(db: ReturnType<typeof createDb>, stocks: StockRow[
 }
 
 process.exitCode = await main(process.argv.slice(2));
+
+/** B-19 probe: what NSE's all-company announcement list returns for one day (≤ 3 API requests + 1 warm-up). */
+async function nseProbe(date: string | undefined): Promise<number> {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(date ?? '')) {
+    console.error('--date YYYY-MM-DD is required');
+    return 2;
+  }
+  const day = date!.replaceAll('-', '');
+  const prev = istDay(new Date(istDayStart(day).getTime() - 12 * 3600_000));
+  const http = nseClient();
+  const nse = new NseSource(http);
+  const counts = () => `requests www.nseindia.com=${http.requests('www.nseindia.com')} nsearchives.nseindia.com=${http.requests('nsearchives.nseindia.com')}`;
+  try {
+    await nse.warmUp();
+    console.error(`warm-up ok; cookies set: ${http.cookieNames().join(', ') || 'none'}`);
+    const one = await nse.announcements('', day, day);
+    const days = (rows: { sort_date?: string | null; an_dt?: string | null }[]) =>
+      [...new Set(rows.map((r) => (r.sort_date ?? r.an_dt ?? '').slice(0, 10)))].sort().join(',');
+    console.error(`1) all companies ${day}: ${one.length} rows; days ${days(one)}; symbols ${new Set(one.map((r) => r.symbol)).size}`);
+    console.error(`   fields: ${Object.keys(one[0] ?? {}).join(', ')}`);
+    for (const r of one.slice(0, 2)) console.error(`   sample: ${JSON.stringify(r).slice(0, 600)}`);
+    const two = await nse.announcements('', prev, day);
+    console.error(`2) all companies ${prev}..${day}: ${two.length} rows; days ${days(two)}`);
+    const sym = await nse.announcements('HDFCBANK', prev, day);
+    console.error(`3) HDFCBANK ${prev}..${day}: ${sym.length} rows; in call 1: ${one.filter((r) => r.symbol === 'HDFCBANK').length}`);
+    console.error(counts());
+    return 0;
+  } catch (err) {
+    console.error(`${err instanceof NseRefusedError ? 'STOP: ' : ''}${err instanceof Error ? err.message : String(err)}`);
+    console.error(counts());
+    return 1;
+  }
+}
+
+/** B-19: NSE's all-company list, one request per IST day, with its own D32 marks (source='nse'). */
+async function discoverNse(db: Db, stocks: StockRow[], since: string | undefined): Promise<boolean> {
+  const cfg = loadSourcesConfig().nse;
+  if (!cfg?.enabled) throw new WatchlistError('NSE is off in config/sources.yaml');
+  const http = nseClient(cfg);
+  const r = await runMarketDiscover({ source: new NseSource(http), stocks, repo: new PrismaDiscoverRepo(db), now: new Date(), since, maxPages: cfg.market_list_max_requests, overlapMs: 0 });
+  console.error(
+    `discover nse: job_run ${r.jobRunId} ok=${r.ok} stocks=${stocks.length} requests=${r.pages} rows_all_companies=${r.rowsSeen} ` +
+      `listed=${r.nIn} inserted=${r.nOut} reclassified=${r.reclassified}${r.error ? ` note=${r.error}` : ''}`,
+  );
+  for (const d of r.days) console.error(`  ${d.day}: rows=${d.rowCount} complete=${d.complete}`);
+  console.log(NSE_HOSTS.map((h) => `${h} requests: ${http.requests(h)}`).join('; '));
+  return r.ok;
+}
+
+/** B-19: NSE per-stock listing of the watchlist (one request per stock), or the rows saved by an earlier run (`--from`). */
+async function nseList(db: Db, stocks: StockRow[], v: { since?: string; until?: string; save?: string; from?: string }): Promise<number> {
+  const day = /^\d{4}-\d{2}-\d{2}$/;
+  if (!day.test(v.since ?? '') || (v.until !== undefined && !day.test(v.until))) throw new WatchlistError('--since YYYY-MM-DD is required (--until optional)');
+  const since = new Date(`${v.since}T00:00:00+05:30`);
+  const until = v.until ? new Date(`${v.until}T23:59:59+05:30`) : new Date();
+  const saved: Record<string, NseRow[]> = v.from ? (JSON.parse(readFileSync(v.from, 'utf8')) as Record<string, NseRow[]>) : {};
+  const http = nseClient();
+  const nse = new NseSource(http);
+  let refused: Error | undefined;
+  const source: FilingSource = {
+    name: 'nse',
+    listFilings: async (stock) => {
+      if (refused) throw new Error('not asked: NSE refused the honest User-Agent');
+      let rows: NseRow[];
+      try {
+        rows = v.from ? (saved[stock.nseSymbol] ?? []) : await nse.announcements(stock.nseSymbol, istDay(since), istDay(until));
+      } catch (err) {
+        if (err instanceof NseRefusedError) refused = err;
+        throw err;
+      }
+      saved[stock.nseSymbol] = rows;
+      const refs = rows.flatMap((r) => nse.toRef(r, stock.id, since) ?? []).filter((r) => r.filedAt <= until);
+      const types = refs.filter((r) => r.docType !== 'OTHER').map((r) => r.docType[0]).join('');
+      console.error(`  ${stock.nseSymbol}: ${rows.length} rows, ${refs.length} with attachment, non-OTHER ${types.length} (${types})`);
+      return refs;
+    },
+    download: (ref) => nse.download(ref),
+  };
+  const r = await runDiscover({ source, stocks, repo: new PrismaDiscoverRepo(db), since });
+  if (v.save && !v.from) writeFileSync(v.save, JSON.stringify(saved));
+  console.error(`nse list: job_run ${r.jobRunId} ok=${r.ok} stocks=${stocks.length} listed=${r.nIn} inserted=${r.nOut} reclassified=${r.reclassified}${r.error ? ` error=${r.error}` : ''}`);
+  console.log(NSE_HOSTS.map((h) => `${h} requests: ${http.requests(h)}`).join('; '));
+  if (refused) {
+    console.error(`STOP: ${refused.message}`);
+    return 1;
+  }
+  return (await dedupe(db)) && r.ok ? 0 : 1;
+}
+
+/** B-19: link copies of one filing, then count duplicates in the analysis set (planned) and in stored analyses. */
+async function dedupe(db: Db): Promise<boolean> {
+  const repo = new PrismaDedupeRepo(db);
+  const r = await runDedupe({ repo });
+  const docs = await repo.listForDedupe();
+  const real = docs.filter((d) => d.docType !== 'OTHER');
+  const by = (src: string) => real.filter((d) => d.source === src);
+  const plan = toAnalyse(docs);
+  const planned = duplicateAnalyses(docs, plan.map((d) => ({ documentId: d.id, docSha256: d.sha256! })));
+  const unfetched = real.filter((d) => d.dupOfId === null && d.status === 'discovered').length;
+  const stored = await db.analysis.findMany({ select: { documentId: true, docSha256: true, promptId: true, promptVersion: true, scope: true } });
+  const byPrompt = Map.groupBy(stored, (a) => `${a.promptId}|${a.promptVersion}|${a.scope}`);
+  const storedDups = [...byPrompt.values()].reduce((n, rows) => n + duplicateAnalyses(docs, rows).length, 0);
+  console.error(`dedupe: job_run ${r.jobRunId} ok=${r.ok} changed=${r.nOut} linked=${r.linked} (sha256 ${r.bySha}, near ${r.near}) cleared=${r.cleared}${r.error ? ` error=${r.error}` : ''}`);
+  console.log(
+    `documents non-OTHER: bse=${by('bse').length} nse=${by('nse').length}; not linked and not fetched yet: ${unfetched}\n` +
+      `analysis set: ${plan.length} (bse ${plan.filter((d) => d.source === 'bse').length}, nse ${plan.filter((d) => d.source === 'nse').length}); ` +
+      `duplicate analyses in it: ${planned.length}; stored analyses: ${stored.length}, duplicates: ${storedDups}`,
+  );
+  for (const p of planned.slice(0, 10)) console.log(`  duplicate: #${p.a} #${p.b} (${p.reason})`);
+  return r.ok && planned.length === 0 && storedDups === 0;
+}

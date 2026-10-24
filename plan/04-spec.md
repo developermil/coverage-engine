@@ -68,7 +68,7 @@ Defined in `packages/db/prisma/schema.prisma`; window and time-series queries us
 | table | key columns |
 |---|---|
 | `stock` | id, nse_symbol, bse_code, isin, name, sector, active |
-| `document` | id, stock_id, source, source_id, doc_type, url, filed_at, sha256 (indexed; one blob per sha256, D21), blob_path, pages, status (`discovered/fetched/extracted/analysed/failed`), error |
+| `document` | id, stock_id, source, source_id, doc_type, url, filed_at, sha256 (indexed; one blob per sha256, D21), blob_path, pages, status (`discovered/fetched/extracted/analysed/failed`), error, dup_of_id (→ document; the copy that is analysed, D33) |
 | `extraction` | document_id, text_ref, sections JSONB, xbrl_facts JSONB, needs_ocr, ocr_used, confidence |
 | `metric` | stock_id, period_end, metric_name, value, unit, source_doc_id, method (`xbrl/llm/computed`) — UNIQUE(stock_id, period_end, metric_name) |
 | `price_daily` | stock_id, date, close, volume |

@@ -5,7 +5,7 @@ export interface Classifier {
   classify(title: string, category: string): DocType;
 }
 
-// Rules run in order; the first match wins. `category` is BSE "CATEGORYNAME / SUBCATNAME".
+// Rules run in order; the first match wins. `category` is BSE "CATEGORYNAME / SUBCATNAME", or NSE's subject (`desc`, B-19).
 // Order matters: audio before transcript ("audio transcript" is a recording link), transcript and
 // investor material before results (both often quote "financial results" in the title).
 const AGM = /annual general meeting|\bagm\b|webcast/i;
@@ -13,7 +13,14 @@ const RULES: { type: DocType; match: (title: string, category: string) => boolea
   { type: 'CONCALL_AUDIO', match: (t) => /\b(audio|video)\b|\brecording\b/i.test(t) && !AGM.test(t) },
   { type: 'TRANSCRIPT', match: (t, c) => /earnings call transcript/i.test(c) || (/transcript/i.test(t) && !AGM.test(t)) },
   { type: 'ANNUAL_REPORT', match: (t, c) => /reg\. ?34 ?\(1\) annual report/i.test(c) || (/annual report/i.test(t) && !/web\s*-?\s*link|letter|corrigendum|not registered/i.test(t)) },
-  { type: 'INVESTOR_PPT', match: (t, c) => /investor presentation/i.test(c) || /(investors?|analyst|earnings|web) presentation|investor handout/i.test(t) },
+  {
+    type: 'INVESTOR_PPT',
+    match: (t, c) =>
+      /investor presentation/i.test(c) ||
+      /(investors?|analyst|earnings|web) presentation|investor handout/i.test(t) ||
+      // NSE files decks under its analyst-meet subject as "... informed the Exchange about Presentation"; a schedule is not a deck.
+      (/^analysts\/institutional investor meet/i.test(c) && /\bpresentation\b/i.test(t) && !/schedule/i.test(t)),
+  },
   {
     type: 'RESULTS',
     // D20: every board outcome counts as RESULTS. Generic titles ("Outcome Of Board Meeting") can't be told

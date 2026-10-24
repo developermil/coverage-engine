@@ -27,7 +27,8 @@ const statements = (sql: string) =>
     .filter(Boolean);
 
 /**
- * Net effect of the migrations as a set of statements: `DROP INDEX "x"` removes the statement that created x.
+ * Net effect of the migrations as a set of statements: `DROP INDEX "x"` removes the statement that created x, and
+ * `ALTER TABLE "t" ADD COLUMN ...` appends the column to t's CREATE TABLE (after its columns, as a from-empty diff does).
  * Diffing a migrations directory needs a shadow database (Prisma 7), and unit tests run without one, so any
  * other change statement fails loudly here rather than being compared wrongly.
  */
@@ -39,6 +40,11 @@ function netStatements(sql: string): string[] {
       const i = out.findIndex((c) => c.includes(`INDEX "${drop[1]}" ON`));
       if (i < 0) throw new Error(`migration drops unknown index ${drop[1]}`);
       out.splice(i, 1);
+    } else if (/^ALTER TABLE "\w+" ADD COLUMN /.test(s)) {
+      const [, table, column] = /^ALTER TABLE "(\w+)" ADD COLUMN (.+)$/.exec(s)!;
+      const i = out.findIndex((c) => c.startsWith(`CREATE TABLE "${table}" (`));
+      if (i < 0 || !out[i]!.includes(', CONSTRAINT ')) throw new Error(`migration adds a column to unknown table ${table}`);
+      out[i] = out[i]!.replace(', CONSTRAINT ', `, ${column}, CONSTRAINT `);
     } else if (/^(CREATE|ALTER TABLE "\w+" ADD CONSTRAINT)\b/.test(s)) out.push(s);
     else throw new Error(`schema test can't replay "${s.slice(0, 60)}"; diff against a shadow database instead`);
   }

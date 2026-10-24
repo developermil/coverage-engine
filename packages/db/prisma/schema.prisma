@@ -76,8 +76,11 @@ model Document {
   pages        Int?
   status       DocStatus @default(discovered)
   error        String?
+  dupOfId      Int?      @map("dup_of_id") // B-19: the copy of this filing that is analysed (same sha256, or a near-dup on the other exchange)
 
   stock      Stock       @relation(fields: [stockId], references: [id])
+  dupOf      Document?   @relation("DupOf", fields: [dupOfId], references: [id])
+  dups       Document[]  @relation("DupOf")
   extraction Extraction?
   analyses   Analysis[]
   metrics    Metric[]
@@ -85,6 +88,7 @@ model Document {
   @@unique([source, sourceId])
   @@index([status])
   @@index([sha256])
+  @@index([dupOfId])
   @@map("document")
 }
 

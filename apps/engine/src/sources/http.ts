@@ -49,6 +49,8 @@ export interface PoliteClientOptions {
    * and starts another cool-down. After `maxPerRun` cool-downs (one client = one job run) the host fails fast.
    */
   cooldown?: { hosts: string[]; ms: number; maxPerRun: number };
+  /** Keep the cookies responses set (name=value only) and send them back on this client's later requests (NSE warm-up, D25). */
+  cookies?: boolean;
   log?: (msg: string) => void;
   now?: () => number;
   sleep?: (ms: number) => Promise<void>;
@@ -81,6 +83,11 @@ export function lenientFetch(url: string, init: { headers: Record<string, string
  * One client per source. Requests are serialised per host (one queue each, so a cooling host does not hold up the others)
  * and every request of the source, retries included, is spaced ≥ minIntervalMs from the previous one.
  */
+/** Per-request options. `cooldown: false` = a 403 fails at once, without pausing the host (NSE's first contact, D25). */
+export interface GetOptions {
+  cooldown?: boolean;
+}
+
 export class PoliteClient {
   private readonly opts: Required<PoliteClientOptions>;
   private readonly queues = new Map<string, Promise<unknown>>();
@@ -90,12 +97,14 @@ export class PoliteClient {
   private cooldowns = 0;
   private readonly exhausted = new Map<string, string | undefined>(); // host → ref of the 403 that found no cool-down left
   private readonly sent = new Map<string, number>(); // host → requests actually sent, retries included
+  private readonly jar = new Map<string, string>(); // cookie name → value (only when opts.cookies)
 
   constructor(opts: PoliteClientOptions) {
     this.opts = {
       fetch: (input, init) => fetch(input, init),
       lenientFetch,
       cooldown: { hosts: [], ms: 0, maxPerRun: 0 },
+      cookies: false,
       log: (msg) => console.error(msg),
       hostIntervalMs: {},
       now: () => Date.now(),
@@ -104,9 +113,9 @@ export class PoliteClient {
     };
   }
 
-  get(url: string, headers: Record<string, string> = {}): Promise<Uint8Array> {
+  get(url: string, headers: Record<string, string> = {}, opts: GetOptions = {}): Promise<Uint8Array> {
     const host = new URL(url).host;
-    const run = (this.queues.get(host) ?? Promise.resolve()).then(() => this.getWithRetries(url, headers));
+    const run = (this.queues.get(host) ?? Promise.resolve()).then(() => this.getWithRetries(url, headers, opts.cooldown ?? true));
     this.queues.set(host, run.catch(() => undefined));
     return run;
   }
@@ -116,7 +125,12 @@ export class PoliteClient {
     return this.sent.get(host) ?? 0;
   }
 
-  private async getWithRetries(url: string, headers: Record<string, string>): Promise<Uint8Array> {
+  /** Names of the cookies held (values are never exposed or logged). */
+  cookieNames(): string[] {
+    return [...this.jar.keys()];
+  }
+
+  private async getWithRetries(url: string, headers: Record<string, string>, cooldown: boolean): Promise<Uint8Array> {
     let lenient = false;
     let cooledRetried = false;
     for (let attempt = 0; ; attempt++) {
@@ -124,6 +138,7 @@ export class PoliteClient {
       let failure: Error;
       try {
         const res = await this.paced(url, headers, lenient);
+        if (this.opts.cookies) this.keepCookies(res);
         const body = new Uint8Array(await res.arrayBuffer());
         if (res.ok) return body;
         const text = new TextDecoder().decode(body.subarray(0, 500));
@@ -140,7 +155,7 @@ export class PoliteClient {
           attempt--;
           continue;
         }
-        if (err instanceof SourceBlockedError && this.opts.cooldown.hosts.includes(new URL(url).host)) {
+        if (err instanceof SourceBlockedError && cooldown && this.opts.cooldown.hosts.includes(new URL(url).host)) {
           const cooled = this.startCooldown(new URL(url).host, err.ref);
           if (!cooled || cooledRetried) throw err;
           cooledRetried = true; // same request once more, after the cool-down; does not spend a retry
@@ -152,6 +167,14 @@ export class PoliteClient {
       }
       if (attempt >= this.opts.retries) throw failure;
       await this.opts.sleep(Math.max(this.opts.backoffMs * 2 ** attempt, retryAfterMs));
+    }
+  }
+
+  private keepCookies(res: Response) {
+    for (const c of res.headers.getSetCookie()) {
+      const [pair = ''] = c.split(';');
+      const i = pair.indexOf('=');
+      if (i > 0) this.jar.set(pair.slice(0, i).trim(), pair.slice(i + 1).trim());
     }
   }
 
@@ -191,7 +214,8 @@ export class PoliteClient {
     this.hostLastAt.set(host, due);
     const wait = due - this.opts.now();
     if (wait > 0) await this.opts.sleep(wait);
-    const init = { headers: { 'User-Agent': this.opts.userAgent, ...headers } };
+    const cookie = [...this.jar].map(([k, v]) => `${k}=${v}`).join('; ');
+    const init = { headers: { 'User-Agent': this.opts.userAgent, ...headers, ...(cookie ? { Cookie: cookie } : {}) } };
     this.sent.set(host, this.requests(host) + 1);
     return lenient ? this.opts.lenientFetch(url, init) : this.opts.fetch(url, init);
   }
