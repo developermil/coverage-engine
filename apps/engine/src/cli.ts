@@ -53,14 +53,15 @@ const USAGE = `usage:
                                                        not traded then is checked up to 5 trading days back)
   ce watchlist add --nse <SYMBOL> --bse <CODE> [--isin <ISIN>] [--name <NAME>]   (ISIN/name looked up on BSE)
   ce watchlist rm <SYMBOL|CODE|ISIN>
-  ce discover [--since <YYYY-MM-DD>] [--compare SYM,..] (D35: NSE's all-company list first, one request per IST day; then
+  ce discover [--since <YYYY-MM-DD>] [--compare SYM,..] [--save <rows.json>]
+                                                      (D35: NSE's all-company list first, one request per IST day; then
                                                        BSE's market-wide list as a cross-check, <= bse.market_list_max_requests
                                                        api requests (D31/D32 marks); both filtered to the watchlist; cold: from
                                                        the last trading day; --since lowers the floor for a catch-up;
                                                        --compare: per-stock BSE listing of those stocks vs the NSE + BSE
-                                                       union, counted apart)
+                                                       union, counted apart; --save: BSE's raw rows, all scrips)
   ce discover --source nse [--since <YYYY-MM-DD>]     (NSE only, own marks)
-  ce discover --source bse [--since <YYYY-MM-DD>] [--compare SYM,..]   (BSE only, own marks; --compare vs stored BSE docs)
+  ce discover --source bse [--since <YYYY-MM-DD>] [--compare SYM,..] [--save <rows.json>]   (BSE only, own marks; --compare vs stored BSE docs)
   ce run discover --since <YYYY-MM-DD>                (per-stock listing; fallback for named failures)
   ce nse list --since <YYYY-MM-DD> [--until <YYYY-MM-DD>] [--save <rows.json>] [--from <rows.json>]
                                                       (B-19: NSE per-stock listing of the watchlist; --from re-reads saved
@@ -212,7 +213,7 @@ async function main(argv: string[]): Promise<number> {
         return (await dedupe(db)) && ok ? 0 : 1;
       }
       if (values.source === 'bse') {
-        const r = await discoverMarket(db, await wl.list(), since);
+        const r = await discoverMarket(db, await wl.list(), since, values.save);
         const code = r.ok && values.compare ? await compareUnion(db, r, await wl.list(), values.compare, 'bse') : r.ok ? 0 : 1;
         await dedupe(db);
         return code;
@@ -221,7 +222,7 @@ async function main(argv: string[]): Promise<number> {
       // D35: NSE's all-company list is primary; BSE's market-wide list runs after it as a capped cross-check.
       const stocks = await wl.list();
       const nseOk = loadSourcesConfig().nse?.enabled ? await discoverNse(db, stocks, since) : (console.error('NSE is off in config/sources.yaml; BSE only'), false);
-      const bse = await discoverMarket(db, stocks, since);
+      const bse = await discoverMarket(db, stocks, since, values.save);
       let code = nseOk && bse.ok ? 0 : 1;
       if (values.compare && (await compareUnion(db, bse, stocks, values.compare, 'nse')) !== 0) code = 1;
       await dedupe(db);
@@ -349,7 +350,7 @@ async function main(argv: string[]): Promise<number> {
 }
 
 /** B-31: BSE's market-wide discover (D35: the cross-check behind NSE), printing `api.bseindia.com requests: N`. */
-async function discoverMarket(db: Db, stocks: StockRow[], since: string | undefined) {
+async function discoverMarket(db: Db, stocks: StockRow[], since: string | undefined, save?: string) {
   const cfg = loadSourcesConfig().bse;
   const http = bseClient(cfg, { marketList: true });
   const bse = new BseSource(http);
@@ -369,6 +370,10 @@ async function discoverMarket(db: Db, stocks: StockRow[], since: string | undefi
   }
   const apiMarket = http.requests(API_HOST);
   console.log(`api.bseindia.com requests: ${apiMarket}`);
+  if (save) {
+    writeFileSync(save, JSON.stringify(r.raw)); // the rows already fetched, all scrips, HEADLINE included; 0 extra requests
+    console.error(`  saved ${r.raw.length} raw BSE rows -> ${save}`);
+  }
   return { ok: r.ok, bse, http, startedAt, apiMarket };
 }
 

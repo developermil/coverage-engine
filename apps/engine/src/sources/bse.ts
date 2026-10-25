@@ -34,7 +34,7 @@ export function bseClient(cfg: SourcesConfig['bse'] = loadSourcesConfig().bse, o
   });
 }
 
-interface AnnRow {
+export interface AnnRow {
   NEWSID: string;
   SCRIP_CD?: number | string;
   DT_TM: string; // IST wall clock, no offset
@@ -74,6 +74,7 @@ export interface MarketListing {
   days: DayListing[]; // in plan order, newest first; only days that were asked
   pending: string[]; // planned days not completed (request budget ran out, or the listing failed)
   error?: string; // the listing failed partway; refs of the pages read before it are kept
+  raw?: AnnRow[]; // every row fetched, all scrips, as BSE sent it (`ce discover --save`; 0 extra requests)
 }
 
 interface AnnPage {
@@ -125,7 +126,7 @@ export class BseSource implements FilingSource {
    */
   async listMarketFilings(stocks: Stock[], plan: DayPlan[], opts: { maxPages: number; overlapMs: number }): Promise<MarketListing> {
     const byCode = new Map(stocks.map((s) => [s.bseCode, s.id]));
-    const out: MarketListing = { refs: [], pages: 0, rowsSeen: 0, days: [], pending: [] };
+    const out: MarketListing = { refs: [], pages: 0, rowsSeen: 0, days: [], pending: [], raw: [] };
     for (const { day, stopAt } of plan) {
       if (out.pages >= opts.maxPages) {
         out.pending.push(day);
@@ -134,6 +135,7 @@ export class BseSource implements FilingSource {
       const since = istDayStart(day);
       const stopBefore = stopAt ? new Date(stopAt.at.getTime() - opts.overlapMs) : undefined;
       const r = await this.pages('', since, since, opts.maxPages - out.pages, (rows) => {
+        out.raw!.push(...rows);
         for (const row of rows) {
           const stockId = byCode.get(String(row.SCRIP_CD ?? '').trim());
           const ref = stockId === undefined ? null : this.toRef(row, stockId, since);

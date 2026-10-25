@@ -66,6 +66,16 @@ describe('BSE market-wide announcement list (B-31, D31/D32)', () => {
     expect(r.refs[1]!.url).toContain('/AttachHis/m0003.pdf');
   });
 
+  // Q1 (25 Oct): `--save <rows.json>` writes the raw rows the listing already fetched (all scrips, HEADLINE included); 0 extra requests.
+  it('keeps every raw row it fetched, all scrips with HEADLINE, for --save, without an extra request', async () => {
+    const h = client(pages);
+    const r = await new BseSource(h.http).listMarketFilings([HDFCBANK], full('20261024', '20261023'), OPTS);
+    expect(h.calls).toHaveLength(3);
+    expect(r.raw).toHaveLength(5); // 5 rows on 23 Oct, of every scrip, not only the watchlist's
+    expect(r.raw!.map((x) => x.NEWSID)).toEqual(['m-0001', 'm-0002', 'm-0003', 'm-0004', 'm-0005']);
+    expect(r.raw!.every((x) => 'HEADLINE' in x)).toBe(true);
+  });
+
   it('maps the same row to the same FilingRef as the per-stock listing', async () => {
     const one = fixture('ann-all-p1.json').replace('"ROWCNT":5', '"ROWCNT":3');
     const market = await new BseSource(client(() => new Response(one)).http).listMarketFilings([HDFCBANK], full('20261023'), OPTS);

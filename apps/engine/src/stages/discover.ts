@@ -90,6 +90,7 @@ export interface MarketDiscoverReport extends DiscoverReport {
   plan: DayPlan[];
   days: MarketListing['days'];
   pending: string[];
+  raw: NonNullable<MarketListing['raw']>; // every row the source fetched, all scrips (BSE only; `--save`)
 }
 
 /**
@@ -140,7 +141,7 @@ export async function runMarketDiscover(opts: {
     result = { ok: false, nIn: 0, nOut: 0, error: `market-wide: ${err instanceof Error ? err.message : String(err)}` };
   }
   await repo.finishJob(jobRunId, result);
-  return { jobRunId, ...result, reclassified, pages: listing.pages, rowsSeen: listing.rowsSeen, plan, days: listing.days, pending: listing.pending };
+  return { jobRunId, ...result, reclassified, pages: listing.pages, rowsSeen: listing.rowsSeen, plan, days: listing.days, pending: listing.pending, raw: listing.raw ?? [] };
 }
 
 const UNION_TOLERANCE_MS = 15 * 60_000;
