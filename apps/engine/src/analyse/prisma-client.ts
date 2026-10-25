@@ -45,7 +45,7 @@ export class PrismaClientDocRepo implements ClientDocRepo {
   }
 
   async metrics(stockId: number) {
-    const rows = await this.db.metric.findMany({ where: { stockId, method: 'xbrl' } });
+    const rows = await this.db.metric.findMany({ where: { stockId, method: { in: ['xbrl', 'computed'] } } });
     return rows.map((r) => ({ periodEnd: r.periodEnd, metricName: r.metricName, value: Number(r.value) }));
   }
 

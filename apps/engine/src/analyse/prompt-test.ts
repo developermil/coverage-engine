@@ -24,7 +24,7 @@ export interface ClientDoc {
 
 export interface ClientDocRepo {
   textByPage(doc: ClientDoc): Promise<string[]>;
-  /** XBRL metric rows of the stock (method xbrl), any period. */
+  /** XBRL and computed metric rows of the stock (never LLM, D5), any period. */
   metrics(stockId: number): Promise<{ periodEnd: Date; metricName: string; value: number }[]>;
 }
 

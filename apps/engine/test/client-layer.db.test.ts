@@ -44,7 +44,7 @@ describe('client layer on Postgres (B-27)', () => {
     const sha = createHash('sha256').update('doc').digest('hex');
     const { path: textRef } = await blobs.put(createHash('sha256').update(json).digest('hex'), json);
     await db.document.create({ data: { stockId: stock.id, source: 'bse', sourceId: 'r1', docType: 'RESULTS', url: 'https://example.test/r1.pdf', filedAt: new Date('2026-10-24T10:00:00Z'), sha256: sha, status: 'analysed', extraction: { create: { textRef } } } });
-    await db.metric.create({ data: { stockId: stock.id, periodEnd: new Date('2026-09-30'), metricName: 'nii', value: 5e10, unit: 'INR', method: 'xbrl' } });
+    await db.metric.create({ data: { stockId: stock.id, periodEnd: new Date('2026-09-30'), metricName: 'nii', value: 5e10, unit: 'INR', method: 'computed' } }); // NII is computed (interest earned − expended), still D5-safe
 
     const llm = new FakeLLMClient(() => ({ checklist_answers: [{ question_id: 'growth', addressed: true, answer: 'Loans to grow 18-20%.', page: 1, quote: PAGES[0] }] }));
     const r = await runClientAnalyse({ tenants: [{ id: 'acme', stockIds: [stock.id], clients: [CLIENT] }, { id: 'other', stockIds: [stock.id], clients: [] }], cores: CORES, llm, repo: new PrismaAnalyseStageRepo(db, blobs), analyses: new PrismaAnalysisRepo(db), log: () => {} });

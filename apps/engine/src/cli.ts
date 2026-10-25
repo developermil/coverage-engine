@@ -34,7 +34,7 @@ import { runDiscover, runMarketDiscover, unionCoverage } from './stages/discover
 import { runExtract } from './stages/extract.ts';
 import { PrismaDedupeRepo } from './stages/prisma-dedupe-repo.ts';
 import { runFetch } from './stages/fetch.ts';
-import { runXbrlFetch } from './stages/xbrl-fetch.ts';
+import { fetchQuarterXbrl, runXbrlFetch } from './stages/xbrl-fetch.ts';
 import { PoliteLinkFetcher, runLinkFetch } from './stages/link-fetch.ts';
 import { PrismaLinkFetchRepo } from './stages/prisma-link-fetch-repo.ts';
 import { PrismaAnalyseStageRepo } from './stages/prisma-analyse-repo.ts';
@@ -86,7 +86,8 @@ const USAGE = `usage:
   ce dedupe                                           (B-19: link copies of one filing across BSE/NSE; prints the analysis
                                                        set and its duplicate count)
   ce run fetch [--first <N>] [--include-linked]       (non-OTHER docs not linked to another copy; --first: only the first
-                                                       N by id; --include-linked: linked copies too, to verify links)
+         [--ids <id,..>]                              N by id; --include-linked: linked copies too, to verify links;
+                                                       --ids: only those discovered docs, linked or not)
   ce run extract                                      (fetched docs → text pages + needs_ocr; each sha256 parsed once)
   ce run links                                        (B-11b, D23: each extracted BSE TRANSCRIPT that is a link letter → the one PDF URL
                                                        it prints, fetched once (0.5 req/s per company host, no other link followed),
@@ -97,6 +98,9 @@ const USAGE = `usage:
   ce run xbrl <file.xml>...                          (results XBRL → metric; stock matched by scrip code)
   ce run xbrl-fetch                                   (B-07b: each new RESULTS filing's XBRL, NSE list first, else BSE (≤ 10 api
                                                        requests); fetched once, failed ones retried and listed in the footer)
+  ce run xbrl-fetch --stocks <SYM,..> --quarter <YYYY-MM-DD> --max-requests <N>
+                                                      (B-27: that quarter's XBRL for those stocks, RESULTS row or not; ≤ N BSE
+                                                       requests in all; a stored quarter costs 0)
   ce run prices [--date <YYYY-MM-DD>]                 (BSE bhavcopy of that IST day or the last trading day before)
   ce run valuation --date <YYYY-MM-DD>                (pe_ttm + market_cap from price_daily and metric)
   ce digest [--date <YYYY-MM-DD>] [--out <file.html>]  (DigestJSON → HTML file, no send; default today IST, data/digests/<date>.html;
@@ -138,7 +142,7 @@ const OPTIONS = {
   since: { type: 'string' }, compare: { type: 'string' }, run: { type: 'string' }, first: { type: 'string' }, date: { type: 'string' },
   until: { type: 'string' }, save: { type: 'string' }, from: { type: 'string' }, source: { type: 'string' }, 'include-linked': { type: 'boolean' },
   backfill: { type: 'boolean' }, out: { type: 'string' }, quarters: { type: 'string' },
-  tenant: { type: 'string' }, prompt: { type: 'string' }, 'last-quarter': { type: 'boolean' }, docs: { type: 'string' }, 'budget-inr': { type: 'string' },
+  tenant: { type: 'string' }, prompt: { type: 'string' }, 'last-quarter': { type: 'boolean' }, docs: { type: 'string' }, ids: { type: 'string' }, stocks: { type: 'string' }, quarter: { type: 'string' }, 'max-requests': { type: 'string' }, 'budget-inr': { type: 'string' },
 } as const;
 
 async function main(argv: string[]): Promise<number> {
@@ -165,12 +169,12 @@ async function main(argv: string[]): Promise<number> {
         trap.rethrow(); // D44: a block is stage-level (STOPPED), other per-stock errors are not
         return r.ok;
       },
-      fetch: async (first?: number, includeLinked?: boolean) => {
+      fetch: async (first?: number, includeLinked?: boolean, ids?: number[]) => {
         const bseHttp = bseClient();
         const nseHttp = loadSourcesConfig().nse?.enabled ? nseClient() : null;
         const traps = [trapBlocks(new BseSource(bseHttp)), ...(nseHttp ? [trapBlocks(new NseSource(nseHttp, undefined, { session: nseSession() }))] : [])];
         const sources: Record<string, FilingSource> = { bse: traps[0]!.source, ...(traps[1] ? { nse: traps[1].source } : {}) };
-        const r = await runFetch({ repo: new PrismaFetchRepo(db), sources, blobs, first, includeLinked });
+        const r = await runFetch({ repo: new PrismaFetchRepo(db), sources, blobs, first, includeLinked, ids });
         console.error(
           `fetch: job_run ${r.jobRunId} ok=${r.ok} to_fetch=${r.nIn} fetched=${r.nOut} failed=${r.failed} ` +
             `bytes_downloaded=${r.bytesDownloaded} bytes_written=${r.bytesWritten}${r.error ? ` error=${r.error}` : ''}`,
@@ -380,8 +384,11 @@ async function main(argv: string[]): Promise<number> {
     if (group === 'run' && cmd === 'fetch') {
       const first = values.first === undefined ? undefined : Number(values.first);
       if (first !== undefined && !(Number.isInteger(first) && first > 0)) throw new WatchlistError('--first must be a positive integer');
-      return exit(await stage.fetch(first, values['include-linked']));
+      const ids = values.ids?.split(',').map(Number);
+      if (ids?.some((n) => !(Number.isInteger(n) && n > 0))) throw new WatchlistError('--ids: comma-separated document ids');
+      return exit(await stage.fetch(first, values['include-linked'], ids));
     }
+    if (group === 'run' && cmd === 'xbrl-fetch' && values.stocks) return await xbrlQuarter(db, values);
     if (group === 'run' && cmd === 'xbrl-fetch') return exit(await stage.xbrl());
     if (group === 'run' && cmd === 'extract') return exit(await stage.extract());
     if (group === 'run' && cmd === 'links') return exit(await stage.links());
@@ -696,6 +703,26 @@ async function dedupe(db: Db): Promise<boolean> {
   );
   for (const p of planned.slice(0, 10)) console.log(`  duplicate: #${p.a} #${p.b} (${p.reason})`);
   return r.ok && planned.length === 0 && storedDups === 0;
+}
+
+/** B-27 check: `ce run xbrl-fetch --stocks --quarter --max-requests`, one quarter's XBRL for named stocks under a hard BSE cap. */
+async function xbrlQuarter(db: Db, v: { stocks?: string; quarter?: string; 'max-requests'?: string }): Promise<number> {
+  const max = Number(v['max-requests']);
+  if (!v.quarter || !/^\d{4}-(03-31|06-30|09-30|12-31)$/.test(v.quarter)) throw new WatchlistError('--quarter <YYYY-MM-DD>: a quarter end');
+  if (!(Number.isInteger(max) && max > 0)) throw new WatchlistError('--max-requests <N> is required');
+  const symbols = v.stocks!.split(',');
+  const rows = await db.stock.findMany({ where: { nseSymbol: { in: symbols } }, select: { id: true, nseSymbol: true, bseCode: true, sector: true } });
+  const missing = symbols.filter((sym) => !rows.some((r) => r.nseSymbol === sym));
+  if (missing.length) throw new WatchlistError(`not on the watchlist: ${missing.join(', ')}`);
+  const stocks = symbols.map((sym) => rows.find((r) => r.nseSymbol === sym)!).map((r) => ({ stockId: r.id, nseSymbol: r.nseSymbol, bseCode: r.bseCode, sector: r.sector }));
+  const bseHttp = bseClient();
+  try {
+    const r = await fetchQuarterXbrl({ repo: new PrismaXbrlFetchRepo(db), metrics: new PrismaMetricRepo(db), bse: new BseSource(bseHttp), stocks, periodEnd: v.quarter, maxRequests: max });
+    for (const o of r.outcomes) console.log(`  ${o.name} ${v.quarter}: ${o.status}${o.rows ? `, ${o.rows} rows` : ''}${o.note ? ` (${o.note})` : ''}`);
+    return r.outcomes.some((o) => o.status === 'failed') ? 1 : 0;
+  } finally {
+    console.log(['www.bseindia.com', 'api.bseindia.com'].map((h) => `${h} requests: ${bseHttp.requests(h)}`).join('; '));
+  }
 }
 
 /**
