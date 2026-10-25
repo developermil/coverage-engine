@@ -289,6 +289,8 @@ export interface XbrlQuarter {
   filedAt: Date;
   url: string;
   ixbrlUrl: string | null; // inline-XBRL .html, used when the .xml is missing
+  /** The standalone file when a consolidated one is listed too: lenders take NPA ratios from it (D51, D58). */
+  standalone: { url: string; ixbrlUrl: string | null } | null;
 }
 
 interface XbrlListRow {
@@ -333,7 +335,14 @@ export function parseXbrlList(json: unknown): XbrlQuarter[] {
     const m = /^([JSDM])Q(\d{4})-(\d{4})$/.exec(r.quarter_code);
     const urls = xbrlUrls(r.Consol_XMLName || r.XMLName || '');
     if (!m || !urls) continue;
-    const q: XbrlQuarter = { quarterCode: r.quarter_code, periodEnd: QUARTER_END[m[1]!]!(m[2]!, m[3]!), filedAt: parseIst(r.Fld_CreateDate), ...urls };
+    const standalone = r.Consol_XMLName && r.XMLName ? xbrlUrls(r.XMLName) : null;
+    const q: XbrlQuarter = {
+      quarterCode: r.quarter_code,
+      periodEnd: QUARTER_END[m[1]!]!(m[2]!, m[3]!),
+      filedAt: parseIst(r.Fld_CreateDate),
+      ...urls,
+      standalone: standalone && standalone.url !== urls.url ? standalone : null,
+    };
     const seen = byQuarter.get(q.periodEnd);
     if (!seen || q.filedAt > seen.filedAt) byQuarter.set(q.periodEnd, q);
   }
