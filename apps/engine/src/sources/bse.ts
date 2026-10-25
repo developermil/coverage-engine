@@ -3,7 +3,7 @@ import { type Classifier, RuleClassifier } from '../classify/rules.ts';
 import type { StockIds } from '../watchlist/ids.ts';
 import { intervalMs, loadSourcesConfig, type SourcesConfig } from '../config/sources.ts';
 import { ixbrlToInstance } from '../xbrl/ixbrl.ts';
-import { HttpError, PoliteClient } from './http.ts';
+import { HttpError, PoliteClient, type PoliteClientOptions } from './http.ts';
 import type { FilingRef, FilingSource, Stock } from './types.ts';
 
 export const BSE_USER_AGENT = 'coverage-engine/0.1 (equity research filings monitor; <=0.5 req/s)';
@@ -21,7 +21,11 @@ const MAX_PAGES = 50;
  * Rates come from config/sources.yaml (api.bseindia.com is stricter than the 0.5 req/s source default). `marketList` spaces
  * api.bseindia.com at `market_list_min_interval_ms` when that is slower than the host rate (never faster).
  */
-export function bseClient(cfg: SourcesConfig['bse'] = loadSourcesConfig().bse, opts: { marketList?: boolean } = {}): PoliteClient {
+export function bseClient(
+  cfg: SourcesConfig['bse'] = loadSourcesConfig().bse,
+  opts: { marketList?: boolean } = {},
+  over: Partial<PoliteClientOptions> = {},
+): PoliteClient {
   const hostIntervalMs = Object.fromEntries(Object.entries(cfg.hosts).map(([h, r]) => [h, intervalMs(r)]));
   if (opts.marketList) hostIntervalMs['api.bseindia.com'] = Math.max(hostIntervalMs['api.bseindia.com'] ?? 0, cfg.market_list_min_interval_ms);
   return new PoliteClient({
@@ -31,6 +35,7 @@ export function bseClient(cfg: SourcesConfig['bse'] = loadSourcesConfig().bse, o
     retries: 3,
     backoffMs: 2000,
     cooldown: { hosts: cfg.cooldown.hosts, ms: cfg.cooldown.minutes * 60_000, maxPerRun: cfg.cooldown.max_per_run }, // D25
+    ...over,
   });
 }
 
