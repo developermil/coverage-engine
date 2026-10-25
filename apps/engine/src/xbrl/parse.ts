@@ -26,8 +26,14 @@ export type MetricName =
   | 'nii' // computed: interest earned − expended (bank), interest income − finance costs (NBFC)
   | 'gnpa_pct' // fraction (0.0133 = 1.33 %)
   | 'nnpa_pct'
-  | 'net_premium_earned' // insurer
-  | 'gross_premium';
+  | 'net_premium_earned' // insurer (life: NetPremiumIncome)
+  | 'gross_premium'
+  | 'solvency_ratio' // fraction of the required margin (1.96 = 196 %)
+  | 'persistency_13m' // fractions, as filed for the quarter
+  | 'persistency_25m'
+  | 'persistency_37m'
+  | 'persistency_49m'
+  | 'persistency_61m';
 
 /** Amounts in INR (not the filing's rounding level); EPS in INR per share; ratios as fractions. */
 export interface MetricValue {
@@ -48,6 +54,8 @@ export interface XbrlResults {
   /** LevelOfRounding as filed (Crores/Lakhs/Millions…), for display only; values are already in INR. */
   rounding: string | null;
   metrics: Partial<Record<MetricName, MetricValue>>;
+  /** Metrics the sector needs but its XBRL never carries (insurer APE / VNB): null with the reason, no row (D5). */
+  absent?: Record<string, string>;
   /** Parsed anyway, but worth a look (e.g. a financial-looking concept on a non-financial format). */
   warnings: string[];
 }
@@ -97,6 +105,8 @@ export interface Instance {
   fiscalYear: Set<string>;
   atEnd: Set<string>;
   num: (concept: string, ctx: Set<string>) => number | undefined;
+  /** The unitRef of the fact `num` reads ('pure' for ratios). */
+  unit: (concept: string, ctx: Set<string>) => string | undefined;
   scripCode: string | null;
   basis: XbrlResults['basis'];
   rounding: string | null;
@@ -134,8 +144,13 @@ export function readInstance(xml: string): Instance | XbrlSkipped {
   const quarter = new Set(contexts.filter((c) => !c.dims && c.start === periodStart && c.end === periodEnd).map((c) => c.id));
   const fiscalYear = new Set(contexts.filter((c) => !c.dims && c.end === periodEnd && c.start && days4q(c.start, periodEnd)).map((c) => c.id));
   const atEnd = new Set(contexts.filter((c) => !c.dims && c.instant === periodEnd).map((c) => c.id));
+  const fact = (concept: string, ctx: Set<string>) => facts(concept).find((x) => typeof x !== 'string' && ctx.has(String(x['@_contextRef'])));
+  const unit = (concept: string, ctx: Set<string>) => {
+    const f = fact(concept, ctx);
+    return f === undefined || typeof f === 'string' ? undefined : (f as { '@_unitRef'?: string })['@_unitRef'];
+  };
   const num = (concept: string, ctx: Set<string>): number | undefined => {
-    const f = facts(concept).find((x) => typeof x !== 'string' && ctx.has(String(x['@_contextRef'])));
+    const f = fact(concept, ctx);
     if (f === undefined || text(f) === '') return undefined;
     const n = Number(text(f));
     if (!Number.isFinite(n)) throw new Error(`${concept}: not a number "${text(f)}"`);
@@ -155,6 +170,7 @@ export function readInstance(xml: string): Instance | XbrlSkipped {
     fiscalYear,
     atEnd,
     num,
+    unit,
     scripCode: scripCode || null,
     basis: /^consolidated$/i.test(nature) ? 'consolidated' : 'standalone',
     rounding: first('LevelOfRounding') ?? first('LevelOfRoundingUsedInFinancialStatements') ?? null,

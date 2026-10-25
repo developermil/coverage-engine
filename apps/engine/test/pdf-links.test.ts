@@ -30,7 +30,7 @@ describe('link annotations of the saved COFORGE letters (offline, session-11 Q1)
     const bytes = fixture('coforge-20260728.pdf');
     expect(linkLetter(await pages(bytes), await pdfLinkUrls(bytes))).toMatchObject({
       kind: 'link_only',
-      reason: 'no PDF URL on the company domain',
+      reason: 'audio only (.mp3): no PDF URL on the company domain',
       urls: expect.arrayContaining(['https://investors.coforge.com/hubfs/Coforge-Audio-Recording-July28-2026.mp3?hsLang=en']),
     });
   });
