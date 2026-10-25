@@ -43,15 +43,17 @@ export async function runDoctor(opts: {
   now: Date;
   caps: { budget_inr_daily: number; budget_inr_backfill: number };
   env?: Record<string, string | undefined>;
+  /** Doc types some shipped prompt applies to (D48). When given, I1 counts only these; others are never analysed. */
+  analysedDocTypes?: ReadonlySet<string>;
 }): Promise<DoctorReport> {
-  const { repo, now, caps, env = process.env } = opts;
+  const { repo, now, caps, env = process.env, analysedDocTypes } = opts;
   const d = await repo.load();
   const check = (id: string, problems: string[]): DoctorCheck => ({ id, ok: problems.length === 0, problems });
 
   // I1: every document reaches analysed or failed within 24 h. Not counted: OTHER (never fetched), needs_ocr (extracted and
-  // listed in the footer, D22). A backlog left by the budget (D39) older than 24 h is a violation, as it should be.
+  // listed in the footer, D22), a type no shipped prompt applies to (D48, e.g. CONCALL_AUDIO before B-22). A backlog left by the budget (D39) older than 24 h is a violation, as it should be.
   const i1 = d.documents
-    .filter((x) => !TERMINAL.has(x.status) && x.docType !== 'OTHER' && !x.needsOcr && x.discoveredAt.getTime() < now.getTime() - DAY)
+    .filter((x) => !TERMINAL.has(x.status) && x.docType !== 'OTHER' && (!analysedDocTypes || analysedDocTypes.has(x.docType)) && !x.needsOcr && x.discoveredAt.getTime() < now.getTime() - DAY)
     .map((x) => `document ${x.id} (${x.docType}) ${x.status} since ${x.discoveredAt.toISOString()}`);
 
   // I2: every analysis has prompt_id, prompt_version and model.

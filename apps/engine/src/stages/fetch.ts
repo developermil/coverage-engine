@@ -3,6 +3,9 @@ import type { BlobStore } from '../blob/types.ts';
 import type { DocType, FilingSource } from '../sources/types.ts';
 import type { JobLog, JobRunResult, StageReport } from './job-log.ts';
 
+/** Doc types the fetch stage never downloads: OTHER, and CONCALL_AUDIO until B-22 ships a prompt for it (D48). */
+export const NOT_FETCHED: readonly DocType[] = ['OTHER', 'CONCALL_AUDIO'];
+
 export interface FetchDoc {
   id: number;
   stockId: number;
@@ -15,7 +18,7 @@ export interface FetchDoc {
 
 export interface FetchRepo extends JobLog {
   /**
-   * `discovered` documents with doc_type ≠ OTHER, by id. With `first`, only those among the first N non-OTHER
+   * `discovered` documents whose doc_type is not in NOT_FETCHED, by id. With `first`, only those among the first N such
    * documents (any status), so repeated runs target the same set; without it, every one still to fetch.
    */
   listToFetch(opts: { first?: number }): Promise<FetchDoc[]>;
