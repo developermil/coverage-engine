@@ -1,7 +1,11 @@
 import type { MetricName } from '../xbrl/parse.ts';
 
-/** XBRL metrics plus the B-08 daily valuation series (period_end = the price date). */
-export type StoredMetricName = MetricName | 'pe_ttm' | 'market_cap';
+/**
+ * XBRL metrics plus the B-08 daily valuation series (period_end = the price date). D68: `cfo_ytd` (cash from operations, year
+ * to date as filed at Sep/Mar) and `promoter_pct` / `promoter_pledged_pct` (fractions, shareholding pattern) are read by
+ * B-13 rules but not ingested yet.
+ */
+export type StoredMetricName = MetricName | 'pe_ttm' | 'market_cap' | 'cfo_ytd' | 'promoter_pct' | 'promoter_pledged_pct';
 
 /** One `metric` row (§3); UNIQUE(stock_id, period_end, metric_name). */
 export interface MetricRow {

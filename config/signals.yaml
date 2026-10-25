@@ -16,3 +16,10 @@ nii_shift: # D45, BFSI
 asset_quality_shift: # D45, BFSI; ratios are fractions (0.0215 = 2.15 %)
   gnpa_bps: 25 # gross NPA ratio, QoQ
   nnpa_bps: 15 # net NPA ratio, QoQ
+rev_accel: # D68: needs 9 quarters (each of the 5 YoY growths has its year-ago base)
+  accel_pp: 0.10 # YoY revenue growth differs from the trailing-4Q average of YoY growth by >= 10 pp
+promoter_change: # D68: shareholding pattern, not ingested yet
+  holding_pp: 0.01 # promoter holding moves >= 1 pp QoQ; any new pledge (pledged share of promoter holding up QoQ) also fires
+cfo_divergence: # D68: Sep/Mar YTD cash flow, not ingested yet
+  ratio: 0.5 # CFO / PAT below this ...
+  halves: 2 # ... in each of the last N half-years

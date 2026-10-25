@@ -146,3 +146,34 @@ describe('always-show compact checklist block (D67 (3), Milind’s card 25 Oct 2
     expect(await renderEmailHtml(of(build([signal]), 'milind'))).not.toContain('Checklist updates');
   });
 });
+
+describe('email text (session-17 answers, D68)', () => {
+  const c = parseClientPrompt(YAML, CORES);
+  const out = { ...OUT, checklist_answers: [{ ...OUT.checklist_answers[0]!, answer: "Management's 'One Bank' plan: M&A <paused>." }, ...OUT.checklist_answers.slice(1)] };
+  const section: ClientCardSection = { promptId: c.id, version: c.version, docLabel: 'BIGBANK INVESTOR_PPT filed 2026-10-24 (#1)', link: 'https://x/BIGBANK.pdf', ...checkClientOutput(c, out, PAGES), figures: [] };
+  const LONG = 'https://api.bseindia.com/BseIndiaAPI/api/Corp_FinanceResult_ng_new/w?SCRIP_CD=542867&FlagDur=7&HFQ=&ISUBGROUP_CODE=&segment=C';
+  const footer: DigestFooter = {
+    ...FOOTER,
+    failed: [{ label: 'IDFCFIRSTB #10', url: 'https://www.bseindia.com/XBRLFILES/FourOneUploadDocument/IFBanking_539437_24102026174745.xml', error: `HTTP 404 from ${LONG}` }],
+    sourcesUnreachable: [`xbrl: 1 failed: CSBBANK #43: stopped after #4 404; not sending ${LONG}`],
+  };
+  const render = () => renderEmailHtml(buildTenantDigests({
+    tenants: [{ id: 'acme', stockIds: [1], isins: ['INE000000001'] }], stocks: [{ id: 1, isin: 'INE000000001', nseSymbol: 'BIGBANK', bseCode: '500001' }],
+    forDate: '2026-10-26', now: NOW, signals: [], footer, maxCards: 20, cardThreshold: 4, client: new Map([['acme', new Map([['BIGBANK', [section]]])]]),
+  })[0]!.digest);
+
+  it("an answer with ' and & is escaped once: a literal apostrophe, &amp; once, no numeric entity", async () => {
+    const html = await render();
+    expect(html).toContain('Management\'s \'One Bank\' plan: M&amp;A &lt;paused&gt;.');
+    expect(html).not.toMatch(/&#x27;|&#39;|&amp;amp;|&amp;#/);
+  });
+
+  it('footer error texts show host + short path + "…", the link keeps the full URL, and the 600 px check passes', async () => {
+    const html = await render();
+    expect(html).toContain('HTTP 404 from api.bseindia.com/BseIndiaAPI/…');
+    expect(html).toContain('not sending api.bseindia.com/BseIndiaAPI/…');
+    expect(html).toContain('href="https://www.bseindia.com/XBRLFILES/FourOneUploadDocument/IFBanking_539437_24102026174745.xml"');
+    expect(html).not.toContain('Corp_FinanceResult_ng_new');
+    expect(widthProblems(html)).toEqual([]);
+  });
+});

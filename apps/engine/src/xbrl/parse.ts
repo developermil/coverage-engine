@@ -33,7 +33,9 @@ export type MetricName =
   | 'persistency_25m'
   | 'persistency_37m'
   | 'persistency_49m'
-  | 'persistency_61m';
+  | 'persistency_61m'
+  | 'conservation_ratio' // fraction (0.879 = 87.90 %), as filed for the quarter
+  | 'expenses_of_management_ratio'; // fraction of premium (0.1205 = 12.05 %)
 
 /** Amounts in INR (not the filing's rounding level); EPS in INR per share; ratios as fractions. */
 export interface MetricValue {

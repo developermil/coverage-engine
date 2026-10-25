@@ -10,6 +10,9 @@ const SignalsConfig = z.object({
   pe_rerating: z.object({ sigma: pos, years: pos, min_points: z.number().int().positive() }),
   nii_shift: z.object({ shift_pp: pos }),
   asset_quality_shift: z.object({ gnpa_bps: pos, nnpa_bps: pos }),
+  rev_accel: z.object({ accel_pp: pos }),
+  promoter_change: z.object({ holding_pp: pos }),
+  cfo_divergence: z.object({ ratio: pos, halves: z.number().int().positive() }),
 });
 export type SignalsConfig = z.infer<typeof SignalsConfig>;
 
