@@ -84,6 +84,8 @@ export const DigestJSON = z.strictObject({
   forDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
   cards: z.array(Card),
   overflow: z.array(z.strictObject({ stock: Stock, score: z.number(), top: z.string() })),
+  // D67 (3): the owning tenant's checklist on stocks without a card (a card shows its own), in watchlist order
+  checklistUpdates: z.array(z.strictObject({ symbol: z.string(), sections: z.array(ClientCardSection).min(1) })).optional(),
   footer: DigestFooter,
   disclaimer: z.literal(DISCLAIMER),
 });

@@ -15,7 +15,7 @@ export class MemoryAnalyseStageRepo extends MemoryJobLog implements AnalyseStage
   async listToAnalyse(docTypes: AnalyseDoc['docType'][]): Promise<AnalyseDoc[]> {
     return this.rows
       .filter((r) => (r.status === 'extracted' || r.status === 'analysed') && !r.needsOcr && docTypes.includes(r.docType))
-      .map(({ id, stockId, sha256, docType, stock }) => ({ id, stockId, sha256, docType, stock }));
+      .map(({ id, stockId, sha256, docType, stock, filedAt, pageCount }) => ({ id, stockId, sha256, docType, stock, ...(filedAt && { filedAt }), ...(pageCount !== undefined && { pageCount }) }));
   }
   async textByPage(doc: AnalyseDoc): Promise<string[]> {
     return this.rows[doc.id - 1]!.pages;

@@ -2,7 +2,9 @@ import { z } from 'zod';
 import { clientOutputZod, type ClientPromptSpec, questionsText } from '../llm/client-prompt.ts';
 import { LlmSchemaError, type LLMClient, type PromptSpec } from '../llm/types.ts';
 import { verifyQuotes } from '../signals/qual.ts';
+import type { DocType } from '../sources/types.ts';
 import type { AnalyseStageRepo } from '../stages/analyse.ts';
+import { quarterEndBefore } from '../stages/xbrl-fetch.ts';
 import { type AnalysisKey, type AnalysisRepo, docText } from './analyse.ts';
 
 // B-27 (spec §8): the client layer. One call per (document, client prompt) for a tenant, after the core analysis; cached
@@ -39,6 +41,11 @@ export interface ClientCheck {
   droppedFacts: number;
 }
 
+const STAGE3 = /stage[\s-]*(?:3|iii)\b/i;
+const REPORTED: Record<string, string> = { gross_stage3_pct: 'gnpa_pct_reported', net_stage3_pct: 'nnpa_pct_reported' };
+/** D67 (1): a "Stage 3" fact whose quote does not say Stage 3 (it says GNPA / NNPA) is kept as the GNPA / NNPA reported. */
+const asReported = <T extends { label: string; quote: string }>(f: T): T => (REPORTED[f.label] && !STAGE3.test(f.quote) ? { ...f, label: REPORTED[f.label]! } : f);
+
 /** Every question gets one entry, in file order: answered (quote found), not addressed, or not addressed (quote failed). */
 export function checkClientOutput(c: ClientPromptSpec, output: unknown, textByPage: string[]): ClientCheck {
   const o = ClientOutput.parse(output);
@@ -55,7 +62,7 @@ export function checkClientOutput(c: ClientPromptSpec, output: unknown, textByPa
   });
   const checked = <T extends { page: number; quote: string }>(items: T[]) =>
     items.flatMap((x) => verifyQuotes([{ evidence_page: x.page, evidence_quote: x.quote }], textByPage).kept.map((k) => ({ ...x, page: k.evidence_page, quote: k.evidence_quote })));
-  const facts = checked(o.display_facts ?? []);
+  const facts = checked(o.display_facts ?? []).map(asReported);
   const flags = checked(o.client_flags ?? []);
   const n = (s: AnswerStatus) => answers.filter((a) => a.status === s).length;
   return {
@@ -112,6 +119,29 @@ export async function analyseClient(opts: {
   }
 }
 
+export interface Pickable {
+  id: number;
+  stockId: number;
+  docType: DocType;
+  filedAt: Date;
+  pages?: number | null;
+}
+export const quarterKey = (d: Pickable) => `${d.stockId}|${quarterEndBefore(d.filedAt)}`;
+
+/** D66: of one stock and quarter's docs, the first doc type of `prefer` that exists; then most pages, then the latest. */
+export function pickSourceDoc<T extends Pickable>(group: T[], prefer: DocType[]): T | null {
+  const type = prefer.find((t) => group.some((d) => d.docType === t));
+  if (!type) return null;
+  return group.filter((d) => d.docType === type).sort((a, b) => (b.pages ?? 0) - (a.pages ?? 0) || b.filedAt.getTime() - a.filedAt.getTime())[0]!;
+}
+
+/** D67 (2): the one document per stock and quarter a source_docs client prompt reads (activated path and digest). */
+export function onePerQuarter<T extends Pickable>(docs: T[], prefer: DocType[]): T[] {
+  const groups = new Map<string, T[]>();
+  for (const d of docs) groups.set(quarterKey(d), [...(groups.get(quarterKey(d)) ?? []), d]);
+  return [...groups.values()].flatMap((g) => pickSourceDoc(g, prefer) ?? []);
+}
+
 export interface ClientTenant {
   id: string;
   stockIds: number[];
@@ -139,8 +169,16 @@ export async function runClientAnalyse(opts: {
     if (!t.clients.length) continue;
     const mine = new Set(t.stockIds);
     const docs = (await opts.repo.listToAnalyse([...new Set(t.clients.flatMap((c) => c.prompt.appliesTo))])).filter((d) => mine.has(d.stockId));
+    // D67 (2): a source_docs prompt reads one document per stock and quarter (a deck filed later replaces the results
+    // PDF: one call on the deck, never a second section); a document without a filing date is not grouped.
+    const reads = new Map(t.clients.map((c) => {
+      const mineDocs = docs.filter((d) => c.prompt.appliesTo.includes(d.docType));
+      if (!c.sourceDocs) return [c, new Set(mineDocs)];
+      const dated = mineDocs.flatMap((d) => (d.filedAt ? [{ ...d, filedAt: d.filedAt, pages: d.pageCount, doc: d }] : []));
+      return [c, new Set([...mineDocs.filter((d) => !d.filedAt), ...onePerQuarter(dated, c.sourceDocs).map((x) => x.doc)])];
+    }));
     for (const doc of docs) {
-      for (const client of t.clients.filter((c) => c.prompt.appliesTo.includes(doc.docType))) {
+      for (const client of t.clients.filter((c) => reads.get(c)!.has(doc))) {
         const core = opts.cores.find((p) => p.id === client.extends);
         const coreRow = core ? await analyses.find({ docSha256: doc.sha256, promptId: core.id, promptVersion: core.version, model: llm.modelFor(core.modelTier), scope: 'core' }) : null;
         const r = await analyseClient({ llm, client, tenantId: t.id, repo: analyses, doc, stock: doc.stock, textByPage: await opts.repo.textByPage(doc), coreOutput: coreRow?.output ?? null, log });

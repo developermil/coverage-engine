@@ -28,6 +28,10 @@ export function checklistFigures(rows: { periodEnd: Date; metricName: string; va
   return names.map((metric) => ({ metric, latest: value(latest, metric), yearAgo: value(ago, metric), periodEnd: latest, yearAgoEnd: ago }));
 }
 
+/** How a display fact is shown (D52, D67 (1)); any other label as stored. */
+const FACT_TEXT: Record<string, string> = { gross_stage3_pct: 'Gross Stage 3', net_stage3_pct: 'Net Stage 3', gnpa_pct_reported: 'GNPA (reported)', nnpa_pct_reported: 'NNPA (reported)' };
+export const factText = (label: string) => FACT_TEXT[label] ?? label;
+
 export const STATUS_TEXT = { answered: 'answered', not_addressed: 'not addressed', quote_failed: 'not addressed (quote failed)' } as const;
 const cell = (s: string) => s.replace(/\|/g, '\\|').replace(/\s+/g, ' ').trim();
 
@@ -49,7 +53,7 @@ export function renderAnswersMarkdown(sections: ClientCardSection[], header = ''
     });
     if (s.facts.length || s.droppedFacts || s.pagesSent !== undefined) {
       const none = s.pagesSent === undefined ? 'none' : `none found in the ${s.pagesSent} pages sent (asked of NBFCs/HFCs only)`;
-      out.push('', `Display-only facts (D52, never a quant input): ${s.facts.map((f) => `${f.label} ${f.value} (p. ${f.page}: “${cell(f.quote)}”)`).join('; ') || none}${s.droppedFacts ? ` · ${s.droppedFacts} dropped (quote failed)` : ''}`);
+      out.push('', `Display-only facts (D52, never a quant input): ${s.facts.map((f) => `${factText(f.label)} ${f.value} (p. ${f.page}: “${cell(f.quote)}”)`).join('; ') || none}${s.droppedFacts ? ` · ${s.droppedFacts} dropped (quote failed)` : ''}`);
     }
     out.push('');
   }

@@ -9,6 +9,9 @@ export interface AnalyseDoc {
   sha256: string;
   docType: DocType;
   stock: { name: string; nseSymbol: string | null };
+  /** D67 (2): for the client layer's one document per stock and quarter. */
+  filedAt?: Date;
+  pageCount?: number | null;
 }
 
 export interface AnalyseStageRepo extends JobLog {

@@ -81,10 +81,11 @@ const symbolOf = (s: StockKey) => s.nseSymbol ?? s.bseCode ?? s.isin; // as the 
 
 /**
  * One digest per tenant from the shared signals: only the tenant's stocks, in cards, overflow and the stale-stock footer.
- * B-27: `client` holds each tenant's client-layer sections by stock symbol; they go on that tenant's cards only.
+ * B-27: `client` holds each tenant's client-layer sections by stock symbol; they go on that tenant's cards only. D67 (3):
+ * a stock without a card gets them in `checklistUpdates`, in the tenant's watchlist order (`isins`, else stock ids).
  */
 export function buildTenantDigests(o: {
-  tenants: Pick<ResolvedTenant, 'id' | 'stockIds'>[];
+  tenants: (Pick<ResolvedTenant, 'id' | 'stockIds'> & { isins?: string[] })[];
   stocks: StockKey[];
   forDate: string;
   now: Date;
@@ -95,6 +96,8 @@ export function buildTenantDigests(o: {
   client?: Map<string, Map<string, ClientCardSection[]>>;
 }): { tenantId: string; digest: DigestJSON }[] {
   const byId = new Map(o.stocks.map((s) => [s.id, s]));
+  const idBySymbol = new Map(o.stocks.map((s) => [symbolOf(s), s.id]));
+  const stockIdOf = (sym: string) => idBySymbol.get(sym) ?? Number.MAX_SAFE_INTEGER;
   return o.tenants.map((t) => {
     const mine = new Set(t.stockIds.map((id) => symbolOf(byId.get(id)!)));
     const footer = { ...o.footer, staleStocks: o.footer.staleStocks.filter((s) => mine.has(s.symbol)) };
@@ -103,7 +106,14 @@ export function buildTenantDigests(o: {
     const sections = o.client?.get(t.id);
     if (!sections) return { tenantId: t.id, digest };
     const cards = digest.cards.map((c) => (sections.get(c.stock.symbol)?.length ? { ...c, client: sections.get(c.stock.symbol)! } : c));
-    return { tenantId: t.id, digest: DigestJSON.parse({ ...digest, cards }) };
+    const carded = new Set(cards.map((c) => c.stock.symbol));
+    const byIsin = new Map(o.stocks.map((s) => [s.isin, s]));
+    const order = (t.isins ?? []).flatMap((isin) => (byIsin.has(isin) ? [symbolOf(byIsin.get(isin)!)] : []));
+    const rank = (sym: string) => (order.includes(sym) ? order.indexOf(sym) : order.length);
+    const checklistUpdates = [...sections].filter(([sym, s]) => s.length && mine.has(sym) && !carded.has(sym))
+      .sort(([a], [b]) => rank(a) - rank(b) || stockIdOf(a) - stockIdOf(b))
+      .map(([symbol, s]) => ({ symbol, sections: s }));
+    return { tenantId: t.id, digest: DigestJSON.parse({ ...digest, cards, ...(checklistUpdates.length && { checklistUpdates }) }) };
   });
 }
 

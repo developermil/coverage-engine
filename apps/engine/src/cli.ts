@@ -59,7 +59,7 @@ import { PrismaStockRepo } from './watchlist/prisma-repo.ts';
 import { runValuation } from './valuation/valuation.ts';
 import { parseResultsXbrl } from './xbrl/parse.ts';
 import { PrismaTenantRepo } from './tenants/prisma-repo.ts';
-import { buildTenantDigests, coreWatchlist, loadTenantClients, loadTenants, resolveTenants } from './tenants/tenants.ts';
+import { buildTenantDigests, coreWatchlist, loadTenantClients, loadTenants, readWatchlistIsins, resolveTenants } from './tenants/tenants.ts';
 import { resolveFromBse } from './watchlist/resolve.ts';
 import { type StockRow, Watchlist, WatchlistError } from './watchlist/watchlist.ts';
 
@@ -255,10 +255,13 @@ async function main(argv: string[]): Promise<number> {
         const tenantRepo = new PrismaTenantRepo(db);
         const tenants = await tenantRepo.load();
         // B-27: each tenant's client-layer answers (documents of the 7-day signal window) go on its own cards only
-        const clients = loadTenantClients(loadTenants(), loadPromptRegistry().prompts);
+        const specs = loadTenants();
+        const clients = loadTenantClients(specs, loadPromptRegistry().prompts);
         const client = await new PrismaClientDocRepo(db, blobs).sections(tenants.map((t) => ({ ...t, clients: clients.get(t.id) ?? [] })), new Date(now.getTime() - 7 * 86_400_000));
+        // D67 (3): checklist blocks of stocks without a card follow the tenant's watchlist order (top-50 = market cap)
+        const isins = new Map(specs.map((t) => [t.id, readWatchlistIsins(t.watchlistPath)]));
         const digests = tenants.length
-          ? buildTenantDigests({ tenants, stocks: await tenantRepo.stocks(), forDate, now, signals, footer, ...ds, client }).map((d) => ({ ...d, out: `data/digests/${d.tenantId}/${forDate}.html` }))
+          ? buildTenantDigests({ tenants: tenants.map((t) => ({ ...t, isins: isins.get(t.id) })), stocks: await tenantRepo.stocks(), forDate, now, signals, footer, ...ds, client }).map((d) => ({ ...d, out: `data/digests/${d.tenantId}/${forDate}.html` }))
           : [{ tenantId: null, digest: buildDigest({ forDate, now, signals, footer, ...ds }), out: outFile ?? `data/digests/${forDate}.html` }];
         let ok = true;
         const emails: { subject: string; html: string }[] = [];
@@ -268,7 +271,7 @@ async function main(argv: string[]): Promise<number> {
           mkdirSync(dirname(out), { recursive: true });
           writeFileSync(out, html);
           const width = widthProblems(html);
-          console.error(`digest ${forDate}${tenantId ? ` tenant=${tenantId}` : ''}: cards=${digest.cards.length} overflow=${digest.overflow.length} failed=${footer.failed.length} needs_ocr=${footer.needsOcr.length} backlog=${footer.backlog} width_problems=${width.length} -> ${out}`);
+          console.error(`digest ${forDate}${tenantId ? ` tenant=${tenantId}` : ''}: cards=${digest.cards.length} checklist_updates=${digest.checklistUpdates?.length ?? 0} overflow=${digest.overflow.length} failed=${footer.failed.length} needs_ocr=${footer.needsOcr.length} backlog=${footer.backlog} width_problems=${width.length} -> ${out}`);
           for (const w of width) console.error(`  WARNING width: ${w}`);
           ok &&= width.length === 0;
         }
