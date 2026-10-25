@@ -97,7 +97,7 @@ export class PoliteClient {
   private cooldowns = 0;
   private readonly exhausted = new Map<string, string | undefined>(); // host → ref of the 403 that found no cool-down left
   private readonly sent = new Map<string, number>(); // host → requests actually sent, retries included
-  private readonly jar = new Map<string, string>(); // cookie name → value (only when opts.cookies)
+  private readonly jar = new Map<string, { value: string; expiresAt: number | null }>(); // cookie name → value (only when opts.cookies)
 
   constructor(opts: PoliteClientOptions) {
     this.opts = {
@@ -128,6 +128,18 @@ export class PoliteClient {
   /** Names of the cookies held (values are never exposed or logged). */
   cookieNames(): string[] {
     return [...this.jar.keys()];
+  }
+
+  /** The cookies held and their earliest Max-Age/Expires (null = none set one). For a session store only (D54); never log it. */
+  cookieState(): { cookies: Record<string, string>; expiresAt: number | null } {
+    const ends = [...this.jar.values()].flatMap((c) => (c.expiresAt === null ? [] : [c.expiresAt]));
+    return { cookies: Object.fromEntries([...this.jar].map(([k, c]) => [k, c.value])), expiresAt: ends.length ? Math.min(...ends) : null };
+  }
+
+  /** Replace the jar with stored cookies (D54); `{}` empties it. */
+  setCookies(cookies: Record<string, string>, expiresAt: number | null = null) {
+    this.jar.clear();
+    for (const [k, value] of Object.entries(cookies)) this.jar.set(k, { value, expiresAt });
   }
 
   private async getWithRetries(url: string, headers: Record<string, string>, cooldown: boolean): Promise<Uint8Array> {
@@ -172,9 +184,9 @@ export class PoliteClient {
 
   private keepCookies(res: Response) {
     for (const c of res.headers.getSetCookie()) {
-      const [pair = ''] = c.split(';');
+      const [pair = '', ...attrs] = c.split(';');
       const i = pair.indexOf('=');
-      if (i > 0) this.jar.set(pair.slice(0, i).trim(), pair.slice(i + 1).trim());
+      if (i > 0) this.jar.set(pair.slice(0, i).trim(), { value: pair.slice(i + 1).trim(), expiresAt: cookieExpiry(attrs, this.opts.now()) });
     }
   }
 
@@ -214,9 +226,18 @@ export class PoliteClient {
     this.hostLastAt.set(host, due);
     const wait = due - this.opts.now();
     if (wait > 0) await this.opts.sleep(wait);
-    const cookie = [...this.jar].map(([k, v]) => `${k}=${v}`).join('; ');
+    const cookie = [...this.jar].map(([k, c]) => `${k}=${c.value}`).join('; ');
     const init = { headers: { 'User-Agent': this.opts.userAgent, ...headers, ...(cookie ? { Cookie: cookie } : {}) } };
     this.sent.set(host, this.requests(host) + 1);
     return lenient ? this.opts.lenientFetch(url, init) : this.opts.fetch(url, init);
   }
+}
+
+/** Max-Age wins over Expires (RFC 6265 §5.3); null when the cookie sets neither or the value does not parse. */
+function cookieExpiry(attrs: string[], now: number): number | null {
+  const get = (name: string) => attrs.map((a) => a.trim()).find((a) => a.toLowerCase().startsWith(`${name}=`))?.slice(name.length + 1);
+  const maxAge = Number(get('max-age'));
+  if (get('max-age') !== undefined && Number.isFinite(maxAge)) return now + maxAge * 1000;
+  const expires = Date.parse(get('expires') ?? '');
+  return Number.isNaN(expires) ? null : expires;
 }
