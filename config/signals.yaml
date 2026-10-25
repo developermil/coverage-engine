@@ -2,3 +2,17 @@
 pat_surprise:
   up: 0.25 # YoY PAT growth >= +25 %
   down: -0.20 # or <= -20 %
+margin_shift:
+  bps: 200 # EBITDA margin move, QoQ and YoY the same way
+debt_change: # D45: gross borrowings (no cash line read yet), Sep/Mar balance sheets
+  half_on_half: 0.20 # borrowings change >= 20 %
+  de_cross: 1.0 # or debt/equity (owners' equity) crosses 1.0
+pe_rerating:
+  sigma: 1.5 # P/E >= 1.5 sigma from its own mean, on the day it gets there; crossing its own median also fires
+  years: 3 # own range
+  min_points: 250 # fewer daily points, or less than `years` of history: no signal
+nii_shift: # D45, BFSI
+  shift_pp: 0.05 # YoY NII growth differs from last quarter's YoY growth by >= 5 pp
+asset_quality_shift: # D45, BFSI; ratios are fractions (0.0215 = 2.15 %)
+  gnpa_bps: 25 # gross NPA ratio, QoQ
+  nnpa_bps: 15 # net NPA ratio, QoQ

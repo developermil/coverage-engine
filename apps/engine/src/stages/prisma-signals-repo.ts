@@ -1,3 +1,4 @@
+import { RULE_INPUTS } from '../signals/rules/index.ts';
 import type { PrismaClient } from '@ce/db';
 import type { BlobStore } from '../blob/types.ts';
 import type { MetricRow, StoredMetricName } from '../metrics/repo.ts';
@@ -55,7 +56,7 @@ export class PrismaSignalsRepo extends PrismaJobLog implements SignalsRepo {
   }
 
   async listMetrics(stockId: number): Promise<MetricRow[]> {
-    const rows = await this.db.metric.findMany({ where: { stockId, metricName: 'pat_owners' } });
+    const rows = await this.db.metric.findMany({ where: { stockId, metricName: { in: RULE_INPUTS } } });
     return rows.map((r) => ({ stockId: r.stockId, periodEnd: r.periodEnd, metricName: r.metricName as StoredMetricName, value: Number(r.value), unit: r.unit, sourceDocId: r.sourceDocId, method: r.method }));
   }
 

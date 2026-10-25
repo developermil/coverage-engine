@@ -120,6 +120,10 @@ Quantitative rules (deterministic, from `metric` + `price_daily`), thresholds in
 | `pe_rerating` | P/E moves ≥ 1.5 σ vs. own 3-yr range **or** crosses own 3-yr median | — |
 | `promoter_change` | promoter holding Δ ≥ 1 pp QoQ, or any new pledge | — |
 | `cfo_divergence` | CFO/PAT < 0.5 for 2 consecutive halves | — |
+| `nii_shift` (BFSI, D45) | YoY NII growth differs from last quarter's YoY growth by ≥ X pp | 5 pp |
+| `asset_quality_shift` (BFSI, D45) | GNPA ratio moves ≥ X bps QoQ, or NNPA ratio ≥ Y bps QoQ | 25 / 15 bps |
+
+D45: YoY bases are the figures filed a year ago (results XBRL carries no prior-year quarter), so every YoY payload says "as filed a year ago (not restated)". `debt_change` uses gross borrowings until a cash line is read. A rule fires only on XBRL/computed metrics (D5) and returns no signal when its history is missing.
 
 Qualitative signals come from prompt `qual_signals[]`; types: `guidance_up/down`, `tone_shift`, `capex_cycle`, `new_segment`, `auditor_flag`, `rpt_flag`, `mgmt_change`, `demand_inflection`. Every qual signal must cite `evidence_page` + `evidence_quote` that is **string-matched** against the extracted text; unmatched ⇒ signal dropped and logged.
 
