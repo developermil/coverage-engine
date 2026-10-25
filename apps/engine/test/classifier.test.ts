@@ -26,6 +26,40 @@ describe('RuleClassifier regressions (D20)', () => {
   });
 });
 
+describe('RuleClassifier on NSE subjects (B-19; category = NSE desc, title = attchmntText)', () => {
+  const classifier = new RuleClassifier();
+  const MEET = 'Analysts/Institutional Investor Meet/Con. Call Updates';
+
+  it.each([
+    // Text exactly as NSE sent it: BPCL 2026-10-23 (probe), the rest from the 2026-10-24 listing of the 20 seed stocks.
+    ['Bharat Petroleum Corporation Limited has informed the Exchange about Presentation', MEET, 'INVESTOR_PPT'], // BPCL 23-Oct-2026
+    ['Navin Fluorine International Limited has informed the Exchange about Schedule of meet and Presentation', MEET, 'OTHER'], // NAVINFLUOR 30-Sep-2026: a meeting schedule
+    ['Adani Ports and Special Economic Zone Limited has informed the Exchange about Schedule of meet', MEET, 'OTHER'], // ADANIPORTS 05-Oct-2026
+    ['Adani Ports and Special Economic Zone Limited has informed the Exchange about Transcript', MEET, 'TRANSCRIPT'], // ADANIPORTS 03-Aug-2026
+    ['Adani Ports and Special Economic Zone Limited has informed the Exchange about Link of Recording', MEET, 'CONCALL_AUDIO'], // ADANIPORTS 29-Jul-2026
+    ['Apollo Hospitals Enterprise Limited has informed the Exchange about Investor Presentation', 'Investor Presentation', 'INVESTOR_PPT'], // APOLLOHOSP 12-Aug-2026
+    ['Adani Ports and Special Economic Zone Limited has submitted to the Exchange, the financial results for the period ended Jun 30, 2026.', 'Outcome of Board Meeting', 'RESULTS'], // ADANIPORTS 29-Jul-2026
+    ['TVS Motor Company Limited has informed the Exchange regarding Outcome of Board Meeting held on July 21, 2026.', 'Outcome of Board Meeting', 'RESULTS'], // TVSMOTOR 21-Jul-2026, D20
+    ["Cipla Limited has informed the Exchange regarding 'Transcript of the 90th Annual General Meeting '.", 'Updates', 'OTHER'], // CIPLA 03-Jul-2026: AGM, not an earnings call
+  ])('%s [%s] → %s', (title, category, want) => {
+    expect(classifier.classify(title, category)).toBe(want);
+  });
+
+  // D34: NSE's "Press Release" / "Change in Management" subjects are not results filings, as BSE's generic
+  // "Press Release / Media Release" and "Change in Management" items are OTHER. Rows from the saved 20-stock listing.
+  it.each([
+    ['Hindustan Petroleum Corporation Limited has informed the Exchange regarding a press release dated July 22, 2026, titled "Unaudited Financial Results for the quarter ended June 30, 2026".', 'Press Release', 'OTHER'], // HINDPETRO 22-Jul-2026
+    ['Maruti Suzuki India Limited has informed the Exchange regarding a press release dated July 31, 2026, titled "Maruti Suzuki announces Financial Results for Quarter 1 (April-June), FY 2026-27."', 'Press Release', 'OTHER'], // MARUTI 31-Jul-2026
+    ['Sona Blw Precision Forgings Limited has informed the Exchange regarding a revised press release dated July 23, 2026, titled "Press Release on Q1 financial results".', 'Press Release (Revised)', 'OTHER'], // SONACOMS 23-Jul-2026
+    ['TVS Motor Company Limited has informed the Exchange regarding a press release dated July 21, 2026, titled "Press release on Un-audited Financial Results (Limited Reviewed) and presentation on financial performance for the quarter ended 30th June 2026".', 'Press Release', 'OTHER'], // TVSMOTOR 21-Jul-2026
+    ['Bharat Electronics Limited has informed the Exchange about change in Senior Management.', 'Change in Management', 'OTHER'], // BEL 01-Aug-2026
+    // A press release that carries the investor deck stays INVESTOR_PPT (BSE's own title would say so too).
+    ['Coforge Limited has informed the Exchange regarding a press release dated July 27, 2026, titled "Intimation of Press Release, Factsheet & Web presentation on the Financial Results of the Company for the quarter ended June 30, 2026".', 'Press Release', 'INVESTOR_PPT'], // COFORGE 28-Jul-2026
+  ])('%s [%s] → %s', (title, category, want) => {
+    expect(classifier.classify(title, category)).toBe(want);
+  });
+});
+
 describe('RuleClassifier fixes from the out-of-set spot check (B-04)', () => {
   const classifier = new RuleClassifier();
   const GENERAL = 'Company Update / General';

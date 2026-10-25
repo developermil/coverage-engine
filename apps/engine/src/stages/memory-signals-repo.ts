@@ -11,7 +11,7 @@ export class MemorySignalsRepo extends MemoryJobLog implements SignalsRepo {
   readonly rows: NewSignal[] = [];
 
   async listAnalyses(): Promise<SignalAnalysis[]> {
-    return this.analyses.map(({ analysisId, stockId, docId, url, output }) => ({ analysisId, stockId, docId, url, output }));
+    return this.analyses.map(({ analysisId, stockId, docId, docSha256, url, output }) => ({ analysisId, stockId, docId, docSha256, url, output }));
   }
   async textByPage(a: SignalAnalysis): Promise<string[]> {
     return this.analyses.find((x) => x.analysisId === a.analysisId)!.pages;

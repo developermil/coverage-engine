@@ -22,6 +22,8 @@ import { runDiscover } from './stages/discover.ts';
 import { runExtract } from './stages/extract.ts';
 import { runFetch } from './stages/fetch.ts';
 import { stopMessage, trapBlocks } from './stop.ts';
+import { PrismaLockRepo } from './stages/prisma-lock-repo.ts';
+import { acquireRunLock, type RunLock, staleNote } from './stages/run-lock.ts';
 import { PrismaDiscoverRepo } from './stages/prisma-discover-repo.ts';
 import { PrismaExtractRepo } from './stages/prisma-extract-repo.ts';
 import { PrismaFetchRepo } from './stages/prisma-fetch-repo.ts';
@@ -43,7 +45,10 @@ async function main(argv: string[]): Promise<number> {
     return 2;
   }
   const db = createDb(); // loads .env (DATABASE_URL, ANTHROPIC_API_KEY, SMTP_*); values are never printed
+  let lock: RunLock | undefined;
   try {
+    lock = await acquireRunLock({ repo: new PrismaLockRepo(db), job: 'demo' }); // one exchange job at a time
+    if (lock.cleared) log(staleNote(lock.cleared));
     const settings = loadLlmSettings();
     const smtp = smtpFromEnv();
     const trap = trapBlocks(new BseSource()); // a host still blocked after its cool-downs stops the run (fix c)
@@ -81,7 +86,7 @@ async function main(argv: string[]): Promise<number> {
     log(`fetch: ${fetched.nOut}/${fetched.nIn} fetched${fetched.error ? `, ${fetched.error}` : ''}`);
 
     // 4. Extract the seed's fetched results PDFs through the extract stage (B-16b); read each sha256's pages once.
-    const seedDocs = { stockId: stock.id, docType: 'RESULTS', filedAt: { gte: since }, sha256: { not: null } } as const;
+    const seedDocs = { stockId: stock.id, docType: 'RESULTS', filedAt: { gte: since }, sha256: { not: null }, dupOfId: null } as const;
     const seedIds = new Set((await db.document.findMany({ where: seedDocs, select: { id: true } })).map((d) => d.id));
     const extractRepo = new PrismaExtractRepo(db);
     const onlySeedExtract = Object.assign(Object.create(extractRepo) as PrismaExtractRepo, {
@@ -173,6 +178,7 @@ async function main(argv: string[]): Promise<number> {
     }
     throw err;
   } finally {
+    await lock?.release();
     await db.$disconnect();
   }
 }

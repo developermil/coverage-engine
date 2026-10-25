@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { describe, expect, it } from 'vitest';
 import type { MetricRow } from '../src/metrics/repo.ts';
 import { loadSignalsConfig } from '../src/signals/pat-surprise.ts';
@@ -20,7 +21,7 @@ const pat = (stockId: number, periodEnd: string, value: number, method: MetricRo
 function setup() {
   const repo = new MemorySignalsRepo();
   repo.stocks.push({ id: 1, label: 'HINDUNILVR' }, { id: 2, label: 'TCS' });
-  repo.analyses.push({ analysisId: 10, stockId: 1, docId: 100, url: 'https://x/hul.pdf', output: { headline: 'Volumes up 4 %', qual_signals: QUAL }, pages: PAGES });
+  repo.analyses.push({ analysisId: 10, stockId: 1, docId: 100, docSha256: 'aa', url: 'https://x/hul.pdf', output: { headline: 'Volumes up 4 %', qual_signals: QUAL }, pages: PAGES });
   repo.metrics.push(pat(1, '2026-09-30', 1500e7), pat(1, '2025-09-30', 1000e7)); // +50 % YoY from XBRL → fires
   repo.links.set(1, { docId: 100, url: 'https://x/hul.pdf' });
   return repo;
@@ -48,7 +49,7 @@ describe('signals stage (B-16c)', () => {
     const repo = new MemorySignalsRepo();
     repo.stocks.push({ id: 1, label: 'HINDUNILVR' });
     // The model claims PAT tripled, in its output and as an llm-method metric row; XBRL shows +5 %.
-    repo.analyses.push({ analysisId: 11, stockId: 1, docId: 101, url: 'https://x/a.pdf', output: { headline: 'PAT up 200 %', pat_owners: 3000e7, pat_growth: 2, qual_signals: [] }, pages: PAGES });
+    repo.analyses.push({ analysisId: 11, stockId: 1, docId: 101, docSha256: 'bb', url: 'https://x/a.pdf', output: { headline: 'PAT up 200 %', pat_owners: 3000e7, pat_growth: 2, qual_signals: [] }, pages: PAGES });
     repo.metrics.push(pat(1, '2026-09-30', 1050e7), pat(1, '2025-09-30', 1000e7), pat(1, '2026-12-31', 3150e7, 'llm'));
     const r = await runSignals({ repo, config: cfg, log: () => {} });
     expect([r.quant, r.inserted]).toEqual([0, 0]);
@@ -58,10 +59,24 @@ describe('signals stage (B-16c)', () => {
   it('an analysis whose qual_signals fail the core schema adds no qual signal', async () => {
     const repo = new MemorySignalsRepo();
     repo.stocks.push({ id: 1, label: 'HINDUNILVR' });
-    repo.analyses.push({ analysisId: 12, stockId: 1, docId: 102, url: 'https://x/b.pdf', output: { qual_signals: [{ type: 'made_up_type', evidence_page: 2 }] }, pages: PAGES });
+    repo.analyses.push({ analysisId: 12, stockId: 1, docId: 102, docSha256: 'cc', url: 'https://x/b.pdf', output: { qual_signals: [{ type: 'made_up_type', evidence_page: 2 }] }, pages: PAGES });
     const logs: string[] = [];
     const r = await runSignals({ repo, config: cfg, log: (m) => logs.push(m) });
     expect([r.qual, r.inserted]).toEqual([0, 0]);
     expect(logs.some((l) => /analysis 12: qual_signals invalid/.test(l))).toBe(true);
+  });
+  // B-16d (D44): the qual key is stock:qual:<doc sha256>:<type>:<sha1 of the normalised quote>, not the analysis id.
+  it('a prompt version bump that cites the same quote does not raise the qual signal again', async () => {
+    const repo = setup();
+    await runSignals({ repo, config: cfg, log: () => {} });
+    const sha1 = createHash('sha1').update('weexpectdemandtorecovergraduallyinruralmarkets,supportedbygoodmonsoon.').digest('hex');
+    expect(repo.rows[0]!.dedupeKey).toBe(`1:qual:aa:demand_inflection:${sha1}`);
+    // results_summary v3 on the same bytes: same quote with other case/whitespace, plus one new quote.
+    const again = { ...QUAL[0]!, severity: 4, summary: 'rural recovery', evidence_quote: 'We expect demand to recover gradually in RURAL markets,  supported by good monsoon.' };
+    const fresh = { ...QUAL[0]!, type: 'tone_shift', evidence_quote: 'Underlying volume growth of 4%.' };
+    repo.analyses.splice(0, 1, { analysisId: 20, stockId: 1, docId: 100, docSha256: 'aa', url: 'https://x/hul.pdf', output: { headline: 'v3', qual_signals: [again, fresh] }, pages: PAGES });
+    const r = await runSignals({ repo, config: cfg, log: () => {} });
+    expect([r.qual, r.inserted]).toEqual([2, 1]);
+    expect(repo.rows.filter((x) => x.kind === 'qual').map((x) => x.ruleId)).toEqual(['demand_inflection', 'tone_shift']);
   });
 });

@@ -5,21 +5,36 @@ import { z } from 'zod';
 const MAX_RPS = 0.5; // CLAUDE.md: ≤ 0.5 req/s per source
 const rps = z.number().positive().max(MAX_RPS);
 
+// After a 403 from one of these hosts: pause it `minutes`, retry once; at most `max_per_run` pauses per job run.
+const cooldown = z
+  .object({
+    hosts: z.array(z.string()).default([]),
+    minutes: z.number().positive().default(15),
+    max_per_run: z.number().int().nonnegative().default(2),
+  })
+  .prefault({});
+
 const SourcesConfig = z.object({
   bse: z.object({
     enabled: z.boolean().default(true),
     rps,
     user_agent: z.string().min(1),
     hosts: z.record(z.string(), rps).default({}),
-    // After a 403 from one of these hosts: pause it `minutes`, retry once; at most `max_per_run` pauses per job run.
-    cooldown: z
-      .object({
-        hosts: z.array(z.string()).default([]),
-        minutes: z.number().positive().default(15),
-        max_per_run: z.number().int().nonnegative().default(2),
-      })
-      .prefault({}),
+    // B-31/D32: market-wide list paging; may only be slower than the host rate (enforced in bseClient).
+    market_list_min_interval_ms: z.number().int().positive().default(10_000),
+    market_list_max_requests: z.number().int().positive().default(40),
+    market_list_overlap_min: z.number().nonnegative().default(10),
+    cooldown,
   }),
+  // B-19 (D25): NSE, same polite rules; warm-up cookies only from the public homepage.
+  nse: z.object({
+    enabled: z.boolean().default(true),
+    rps,
+    user_agent: z.string().min(1),
+    hosts: z.record(z.string(), rps).default({}),
+    market_list_max_requests: z.number().int().positive().default(10),
+    cooldown,
+  }).optional(), // absent = NSE off
 });
 export type SourcesConfig = z.infer<typeof SourcesConfig>;
 

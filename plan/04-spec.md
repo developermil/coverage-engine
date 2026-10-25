@@ -68,15 +68,17 @@ Defined in `packages/db/prisma/schema.prisma`; window and time-series queries us
 | table | key columns |
 |---|---|
 | `stock` | id, nse_symbol, bse_code, isin, name, sector, active |
-| `document` | id, stock_id, source, source_id, doc_type, url, filed_at, sha256 (indexed; one blob per sha256, D21), blob_path, pages, status (`discovered/fetched/extracted/analysed/failed`), error |
+| `document` | id, stock_id, source, source_id, doc_type, url, filed_at, sha256 (indexed; one blob per sha256, D21), blob_path, pages, status (`discovered/fetched/extracted/analysed/failed`), error, dup_of_id (→ document; the copy that is analysed, D33) |
 | `extraction` | document_id, text_ref, sections JSONB, xbrl_facts JSONB, needs_ocr, ocr_used, confidence |
 | `metric` | stock_id, period_end, metric_name, value, unit, source_doc_id, method (`xbrl/llm/computed`) — UNIQUE(stock_id, period_end, metric_name) |
 | `price_daily` | stock_id, date, close, volume |
 | `analysis` | id, document_id, doc_sha256, prompt_id, prompt_version, model, layer (`core/client`), scope (`'core'` or tenant id, NOT NULL), output JSONB, tokens_in, tokens_out, cost_inr — UNIQUE(doc_sha256, prompt_id, prompt_version, model, scope) |
-| `signal` | id, stock_id, rule_id, kind (`quant/qual`), severity 1–5, score, payload JSONB, evidence JSONB (doc_id, page, quote≤40 words), detected_at, digest_id, dedupe_key UNIQUE (D43) |
+| `signal` | id, stock_id, rule_id, kind (`quant/qual`), severity 1–5, score, payload JSONB, evidence JSONB (doc_id, page, quote≤40 words), detected_at, digest_id, dedupe_key UNIQUE (D43, qual key D44) |
 | `digest` | id, for_date UNIQUE, html_ref, sent_email_at, sent_slack_at, n_cards, footer JSONB |
 | `job_run` | id, stage, started_at, ended_at, ok, n_in, n_out, error |
 | `llm_spend_daily` | date, cost_inr |
+| `job_lock` | name (PK, 'exchange'), job, pid, host, started_at, heartbeat_at — one row while a job that sends exchange requests runs (D36) |
+| `discover_mark` | source, day (YYYYMMDD IST), newest_at, newest_id, completed_at — PK(source, day); market-wide discover high-water mark (D32) |
 
 `scope` is NOT NULL so the D10/D16 key is a real Prisma `@@unique` (upsertable) and Postgres NULL-distinct semantics can't create duplicate core rows. Tenant tables are in §8 (created by B-26).
 

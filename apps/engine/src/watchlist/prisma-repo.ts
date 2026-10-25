@@ -13,7 +13,7 @@ interface DbStock {
   active: boolean;
 }
 
-// The schema allows NULL exchange ids for later sources; watchlist rows always carry both.
+// The schema allows NULL exchange ids; a BSE-only listing (no NSE symbol) is stored as NULL and read back as ''.
 const toRow = (s: DbStock | null): StockRow | null =>
   s && { id: s.id, nseSymbol: s.nseSymbol ?? '', bseCode: s.bseCode ?? '', isin: s.isin, name: s.name, active: s.active };
 
@@ -34,7 +34,7 @@ export class PrismaStockRepo implements StockRepo {
     return toRow(await this.db.stock.findUnique({ where: { bseCode } }));
   }
   async insert(ids: StockIds) {
-    return toRow(await this.db.stock.create({ data: ids })) as StockRow;
+    return toRow(await this.db.stock.create({ data: { ...ids, nseSymbol: ids.nseSymbol || null } })) as StockRow;
   }
   async setActive(id: number, active: boolean) {
     await this.db.stock.update({ where: { id }, data: { active } });

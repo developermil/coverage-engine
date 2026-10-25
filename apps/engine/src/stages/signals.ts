@@ -1,7 +1,8 @@
+import { createHash } from 'node:crypto';
 import type { MetricRow } from '../metrics/repo.ts';
 import type { SignalsConfig } from '../signals/pat-surprise.ts';
 import { quantRules } from '../signals/rules/index.ts';
-import { CoreSignalsSchema, verifyQuotes } from '../signals/qual.ts';
+import { CoreSignalsSchema, normaliseForMatch, verifyQuotes } from '../signals/qual.ts';
 import type { JobLog, JobRunResult, StageReport } from './job-log.ts';
 
 /** One analysis to read qual signals from: the latest prompt version per (doc bytes, prompt, stock). */
@@ -9,6 +10,7 @@ export interface SignalAnalysis {
   analysisId: number;
   stockId: number;
   docId: number;
+  docSha256: string;
   url: string;
   output: unknown;
 }
@@ -45,6 +47,10 @@ export interface SignalsReport extends StageReport {
   rows: NewSignal[];
 }
 
+/** D44: keyed on the document's bytes and the quote, not the analysis, so a prompt version bump citing the same passage adds nothing. */
+const qualKey = (a: SignalAnalysis, type: string, quote: string) =>
+  `${a.stockId}:qual:${a.docSha256}:${type}:${createHash('sha1').update(normaliseForMatch(quote)).digest('hex')}`;
+
 /** D5: numbers that trigger quant signals come only from XBRL or values computed from it, never from the LLM. */
 const RULE_METHODS: ReadonlySet<MetricRow['method']> = new Set(['xbrl', 'computed']);
 
@@ -72,9 +78,9 @@ export async function runSignals(opts: { repo: SignalsRepo; config: SignalsConfi
       const v = verifyQuotes(parsed.data, await repo.textByPage(a));
       droppedQual += v.dropped.length;
       for (const d of v.dropped) log(`signals: analysis ${a.analysisId}: qual ${d.signal.type} p.${d.signal.evidence_page} dropped: ${d.reason}`);
-      v.kept.forEach((s, i) =>
+      v.kept.forEach((s) =>
         rows.push({
-          dedupeKey: `${a.stockId}:qual:a${a.analysisId}:${i}:${s.type}`,
+          dedupeKey: qualKey(a, s.type, s.evidence_quote),
           stockId: a.stockId, ruleId: s.type, kind: 'qual', severity: s.severity, score: s.severity,
           payload: { text: `${s.direction}: ${s.summary}`, analysis_id: a.analysisId },
           evidence: { doc_id: a.docId, url: a.url, page: s.evidence_page, quote: s.evidence_quote, ...(s.model_quote && { model_quote: s.model_quote }) }, // D38

@@ -16,7 +16,7 @@ export class PrismaDoctorRepo implements DoctorRepo {
 
   async load(): Promise<DoctorData> {
     const [documents, analyses, signals, metrics, spend, digests] = await Promise.all([
-      this.db.document.findMany({ select: { id: true, docType: true, status: true, discoveredAt: true, extraction: { select: { needsOcr: true } } } }),
+      this.db.document.findMany({ select: { id: true, docType: true, status: true, discoveredAt: true, dupOfId: true, extraction: { select: { needsOcr: true } } } }),
       this.db.analysis.findMany({ select: { id: true, docSha256: true, promptId: true, promptVersion: true, model: true, scope: true } }),
       this.db.signal.findMany({ select: { id: true, stockId: true, kind: true, severity: true, payload: true, evidence: true } }),
       this.db.metric.findMany({ select: { stockId: true, periodEnd: true, method: true } }),

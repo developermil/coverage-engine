@@ -1,0 +1,182 @@
+import { type Classifier, RuleClassifier } from '../classify/rules.ts';
+import { intervalMs, loadSourcesConfig, type SourcesConfig } from '../config/sources.ts';
+import type { DayListing, DayPlan, MarketListing, RowMark } from './bse.ts';
+import { HttpError, PoliteClient, SourceBlockedError } from './http.ts';
+import type { FilingRef, FilingSource, Stock } from './types.ts';
+
+const HOME = 'https://www.nseindia.com/';
+const API = 'https://www.nseindia.com/api/corporate-announcements';
+// The User-Agent stays the configured honest one (D1, D25); these only say what we accept and where the session came from.
+const API_HEADERS = { Accept: 'application/json', Referer: HOME };
+
+/** D25 stop condition: NSE refused the honest User-Agent on warm-up or on the first API call. Not retried, not worked around. */
+export class NseRefusedError extends Error {}
+
+/** One host queue per NSE host, 0.2 req/s each (config/sources.yaml), cool-down after a 403, cookies from the homepage only. */
+export function nseClient(cfg: SourcesConfig['nse'] = loadSourcesConfig().nse): PoliteClient {
+  if (!cfg) throw new Error('config/sources.yaml: no `nse:` section (NSE is off)');
+  return new PoliteClient({
+    userAgent: cfg.user_agent,
+    minIntervalMs: intervalMs(cfg.rps),
+    hostIntervalMs: Object.fromEntries(Object.entries(cfg.hosts).map(([h, r]) => [h, intervalMs(r)])),
+    retries: 3,
+    backoffMs: 2000,
+    cookies: true,
+    cooldown: { hosts: cfg.cooldown.hosts, ms: cfg.cooldown.minutes * 60_000, maxPerRun: cfg.cooldown.max_per_run },
+  });
+}
+
+/** A row of api/corporate-announcements (equities). */
+export interface NseRow {
+  symbol: string;
+  desc: string | null; // subject, e.g. "Outcome of Board Meeting"
+  attchmntText?: string | null; // the company's own description
+  attchmntFile: string | null; // full URL on nsearchives.nseindia.com, or "-"
+  sm_isin?: string | null;
+  sm_name?: string | null;
+  an_dt?: string | null; // "23-Oct-2026 18:01:05", IST
+  sort_date?: string | null; // "2026-10-23 18:01:05", IST
+  seq_id?: string | number | null;
+}
+
+const MONTHS: Record<string, string> = { jan: '01', feb: '02', mar: '03', apr: '04', may: '05', jun: '06', jul: '07', aug: '08', sep: '09', oct: '10', nov: '11', dec: '12' };
+
+/** IST wall clock from sort_date ("YYYY-MM-DD HH:MM:SS") or an_dt ("DD-Mon-YYYY HH:MM:SS"). */
+export function nseTime(r: Pick<NseRow, 'sort_date' | 'an_dt'>): Date | null {
+  const s = /^(\d{4})-(\d{2})-(\d{2})[ T](\d{2}:\d{2}:\d{2})/.exec(r.sort_date ?? '');
+  if (s) return new Date(`${s[1]}-${s[2]}-${s[3]}T${s[4]}+05:30`);
+  const a = /^(\d{2})-([A-Za-z]{3})-(\d{4}) (\d{2}:\d{2}:\d{2})/.exec(r.an_dt ?? '');
+  const mm = a && MONTHS[a[2]!.toLowerCase()];
+  return a && mm ? new Date(`${a[3]}-${mm}-${a[1]}T${a[4]}+05:30`) : null;
+}
+
+/** YYYYMMDD → DD-MM-YYYY (NSE's from_date/to_date). */
+const nseDate = (day: string) => `${day.slice(6, 8)}-${day.slice(4, 6)}-${day.slice(0, 4)}`;
+const istYmd = (d: Date) => new Date(d.getTime() + 330 * 60_000).toISOString().slice(0, 10).replaceAll('-', '');
+const decode = (b: Uint8Array) => new TextDecoder().decode(b);
+
+export class NseSource implements FilingSource {
+  readonly name = 'nse';
+  private readonly http: PoliteClient;
+  private readonly classifier: Classifier;
+  private warmed = false;
+  private apiCalls = 0;
+
+  constructor(http: PoliteClient = nseClient(), classifier: Classifier = new RuleClassifier()) {
+    this.http = http;
+    this.classifier = classifier;
+  }
+
+  /** One request to the public homepage for its session cookies (D25). A 401/403 here is the stop condition. */
+  async warmUp(): Promise<void> {
+    if (this.warmed) return;
+    try {
+      await this.http.get(HOME, { Accept: 'text/html' }, { cooldown: false });
+    } catch (err) {
+      if (refused(err)) throw new NseRefusedError(`NSE refused the honest User-Agent on warm-up (${(err as Error).message}); stop and ask (D25)`);
+      throw err;
+    }
+    this.warmed = true;
+  }
+
+  /** api/corporate-announcements for one symbol (or all companies, when `symbol` is empty) and an IST day window. */
+  async announcements(symbol: string, fromDay: string, toDay: string): Promise<NseRow[]> {
+    await this.warmUp();
+    const first = this.apiCalls++ === 0;
+    const q = new URLSearchParams({ index: 'equities', ...(symbol ? { symbol } : {}), from_date: nseDate(fromDay), to_date: nseDate(toDay) });
+    let body: string;
+    try {
+      body = decode(await this.http.get(`${API}?${q}`, API_HEADERS, { cooldown: !first }));
+    } catch (err) {
+      if (first && refused(err)) throw new NseRefusedError(`NSE refused the honest User-Agent on the first API call (${(err as Error).message}); stop and ask (D25)`);
+      throw err;
+    }
+    let data: unknown;
+    try {
+      data = JSON.parse(body);
+    } catch {
+      throw new Error(`NSE announcements: non-JSON response for ${symbol || 'all companies'}: ${body.slice(0, 120)}`);
+    }
+    const rows = Array.isArray(data) ? data : (data as { data?: unknown }).data;
+    if (!Array.isArray(rows)) throw new Error(`NSE announcements: unexpected shape for ${symbol || 'all companies'}: ${body.slice(0, 120)}`);
+    return rows as NseRow[];
+  }
+
+  async listFilings(stock: Stock, since: Date, until: Date = new Date()): Promise<FilingRef[]> {
+    const rows = await this.announcements(stock.nseSymbol, istYmd(since), istYmd(until));
+    return rows.flatMap((r) => this.toRef(r, stock.id, since) ?? []);
+  }
+
+  /**
+   * D32 design with source='nse': all companies for one IST day per request (NSE returns the whole day in one answer, no
+   * pages), kept to the given stocks by NSE symbol, else ISIN. A day is complete when its request succeeded; `stopAt` needs no
+   * paging here. Budget and failure behave as on BSE: the rest is pending, refs already read are kept.
+   */
+  async listMarketFilings(stocks: Stock[], plan: DayPlan[], opts: { maxPages: number; overlapMs: number }): Promise<MarketListing> {
+    const bySymbol = new Map(stocks.map((s) => [s.nseSymbol, s.id]));
+    const byIsin = new Map(stocks.map((s) => [s.isin, s.id]));
+    const out: MarketListing = { refs: [], pages: 0, rowsSeen: 0, days: [], pending: [] };
+    for (const [i, { day }] of plan.entries()) {
+      if (out.pages >= opts.maxPages) {
+        out.pending.push(day);
+        continue;
+      }
+      let rows: NseRow[];
+      try {
+        rows = await this.announcements('', day, day);
+      } catch (err) {
+        if (err instanceof NseRefusedError) throw err;
+        out.error = err instanceof Error ? err.message : String(err);
+        out.pending.push(...plan.slice(i).map((p) => p.day));
+        break;
+      }
+      out.pages++;
+      out.rowsSeen += rows.length;
+      const since = new Date(`${day.slice(0, 4)}-${day.slice(4, 6)}-${day.slice(6, 8)}T00:00:00+05:30`);
+      let newest: RowMark | null = null;
+      for (const r of rows) {
+        const at = nseTime(r);
+        if (at && (!newest || at > newest.at)) newest = { at, id: rowId(r) };
+        const stockId = bySymbol.get(r.symbol?.trim()) ?? byIsin.get((r.sm_isin ?? '').trim());
+        const ref = stockId === undefined ? null : this.toRef(r, stockId, since);
+        if (ref) out.refs.push(ref);
+      }
+      const d: DayListing = { day, pages: 1, rowCount: rows.length, empty: rows.length === 0, complete: true, newest };
+      out.days.push(d);
+    }
+    return out;
+  }
+
+  toRef(r: NseRow, stockId: number, since: Date): FilingRef | null {
+    const filedAt = nseTime(r);
+    const url = (r.attchmntFile ?? '').trim();
+    if (!filedAt || filedAt < since || !/^https:\/\/[a-z.]*nseindia\.com\//i.test(url)) return null;
+    const subject = (r.desc ?? '').trim();
+    const text = (r.attchmntText ?? '').trim();
+    return {
+      source: 'nse',
+      sourceId: rowId(r),
+      stockId,
+      // NSE's subject plays BSE's category; the company's text, else the subject, is the title.
+      docType: this.classifier.classify(text || subject, subject),
+      title: text || subject,
+      url,
+      filedAt,
+    };
+  }
+
+  async download(ref: FilingRef): Promise<Uint8Array> {
+    await this.warmUp();
+    const bytes = await this.http.get(ref.url, { Accept: 'application/pdf', Referer: HOME });
+    if (decode(bytes.subarray(0, 5)) !== '%PDF-') throw new Error(`NSE download ${ref.url}: not a PDF`);
+    return bytes;
+  }
+}
+
+/** seq_id when NSE sends one, else the attachment file name (unique per filing). */
+function rowId(r: NseRow): string {
+  if (r.seq_id !== undefined && r.seq_id !== null && String(r.seq_id).trim()) return String(r.seq_id).trim();
+  return (r.attchmntFile ?? '').split('/').pop() ?? '';
+}
+
+const refused = (err: unknown) => err instanceof SourceBlockedError || (err instanceof HttpError && err.status === 401);
