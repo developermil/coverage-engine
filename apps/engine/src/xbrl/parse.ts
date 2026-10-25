@@ -193,7 +193,8 @@ export function parseResultsXbrl(xml: string, opts: { industry?: string } = {}):
   const sector = detectSector(inst, opts.industry);
   if (sector) return parseBfsi(inst, sector);
   const { header, schema, root, periodStart, periodEnd, scripCode, basis, rounding } = inst;
-  const format = header.startsWith('IFIndAs') || schema.startsWith('in-capmkt') ? 'integrated_filing' : header.startsWith('FRIndAs') ? 'reg33' : null;
+  // NSE's copies have no header comment; the schema entry point names the format (D51).
+  const format = header.startsWith('IFIndAs') || schema.startsWith('in-capmkt') ? 'integrated_filing' : header.startsWith('FRIndAs') || schema.startsWith('Ind-AS_entry_point') ? 'reg33' : null;
   if (!format) return { kind: 'skipped', reason: `unknown XBRL format (header "${header}", schema "${schema}")` };
   const warnings = FINANCIAL_LOOKING.filter((c) => c in root).map((c) => `concept ${c} on a non-financial format "${header || schema}"`);
   return { kind: 'results', format, sector: null, basis, scripCode, periodStart, periodEnd, rounding, metrics: readIndAsMetrics(inst, { ebitda: true }), warnings };

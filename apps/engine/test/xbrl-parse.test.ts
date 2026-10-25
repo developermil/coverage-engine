@@ -98,7 +98,8 @@ describe('XBRL parser (B-07)', () => {
   it('banks / NBFCs / insurers are detected and routed to the BFSI parser (B-07c, D49; was: skipped)', () => {
     const base = xml('dabur-q4fy26-consolidated.xml');
     const bankHeader = base.replace('<!--IFIndAs V2.0 (06-02-2026)-->', '<!--IFBanking V2.0-->');
-    const bankFact = base.replace('<in-capmkt:FinanceCosts ', '<in-capmkt:InterestEarned contextRef="OneD" unitRef="INR" decimals="-5">1</in-capmkt:InterestEarned><in-capmkt:FinanceCosts ');
+    // D51: InterestExpended, not InterestEarned (NBFCs file InterestEarned too).
+    const bankFact = base.replace('<in-capmkt:FinanceCosts ', '<in-capmkt:InterestExpended contextRef="OneD" unitRef="INR" decimals="-5">1</in-capmkt:InterestExpended><in-capmkt:FinanceCosts ');
     const insurer = base.replace('in-capmkt-ent-2026-01-31.xsd', 'in-capmkt-ent-Insurance-2026-01-31.xsd');
     const nbfc = xml('dabur-q2fy25-consolidated.xml').replace('<!--FRIndAs-->', '<!--FRNBFCIndAs-->');
     for (const [name, x, sector] of [['header', bankHeader, 'bank'], ['fact', bankFact, 'bank'], ['schema', insurer, 'insurer'], ['nbfc', nbfc, 'nbfc']] as const) {
@@ -164,6 +165,6 @@ describe('XBRL → metric table (B-07)', () => {
     const r = await ingestXbrl({ repo, stockId: 1, sourceDocId: 1, xmls: [bank], log: (m) => logs.push(m) });
     expect(r.kind).toBe('skipped');
     expect(repo.rows).toHaveLength(0);
-    expect(logs).toEqual([expect.stringMatching(/stock 1 doc 1: skipped, unsupported bank XBRL: no profit concept/)]);
+    expect(logs).toEqual([expect.stringMatching(/stock 1 doc 1: skipped, unsupported bank XBRL: no owners' profit concept on a consolidated filing/)]);
   });
 });

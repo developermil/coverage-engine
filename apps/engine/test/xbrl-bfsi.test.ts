@@ -17,7 +17,7 @@ function instance(o: { header: string; schema?: string; quarter?: Record<string,
   return `<?xml version="1.0" encoding="utf-8"?>
 <!--${o.header}-->
 <xbrli:xbrl xmlns:xbrli="http://www.xbrl.org/2003/instance" xmlns:link="http://www.xbrl.org/2003/linkbase" xmlns:xlink="http://www.w3.org/1999/xlink" xmlns:in-bse-fin="http://www.bseindia.com/xbrl/fin">
-<link:schemaRef xlink:type="simple" xlink:href="${o.schema ?? 'in-bse-fin-2026-01-31.xsd'}"/>
+<link:schemaRef xlink:type="simple" xlink:href="${o.schema ?? 'Ind-AS_entry_point_2020-03-31.xsd'}"/>
 <xbrli:context id="Q"><xbrli:entity><xbrli:identifier scheme="http://www.bseindia.com">500180</xbrli:identifier></xbrli:entity><xbrli:period><xbrli:startDate>2026-07-01</xbrli:startDate><xbrli:endDate>2026-09-30</xbrli:endDate></xbrli:period></xbrli:context>
 <xbrli:context id="I"><xbrli:entity><xbrli:identifier scheme="http://www.bseindia.com">500180</xbrli:identifier></xbrli:entity><xbrli:period><xbrli:instant>2026-09-30</xbrli:instant></xbrli:period></xbrli:context>
 <in-bse-fin:DateOfStartOfReportingPeriod contextRef="Q">2026-07-01</in-bse-fin:DateOfStartOfReportingPeriod>
@@ -36,8 +36,8 @@ const BANK = {
     InterestExpended: '540000000000',
     ProfitOrLossAttributableToOwnersOfParent: '180000000000',
     DilutedEarningsPerShareAfterExtraordinaryItems: '23.5',
-    PercentageOfGrossNpa: '1.33',
-    PercentageOfNpa: '0.42',
+    PercentageOfGrossNpa: '0.0133',
+    PercentageOfNpa: '0.0042',
   },
 };
 const NBFC = {
@@ -50,8 +50,8 @@ const NBFC = {
     DepreciationDepletionAndAmortisationExpense: '1500000000',
     ProfitOrLossAttributableToOwnersOfParent: '45000000000',
     DilutedEarningsLossPerShareFromContinuingAndDiscontinuedOperations: '7.2',
-    GrossStageThreeAssetsPercentage: '1.06',
-    NetStageThreeAssetsPercentage: '0.46',
+    GrossStageThreeAssetsPercentage: '0.0106',
+    NetStageThreeAssetsPercentage: '0.0046',
   },
 };
 const INSURER = {
@@ -113,14 +113,14 @@ describe('BFSI XBRL parser (B-07c, offline)', () => {
   it('an unsupported BFSI format (no profit concept) is skipped with a reason, never a wrong number', () => {
     const r = parseResultsXbrl(instance({ ...BANK, quarter: withoutOwnersProfit() }));
     expect(r.kind).toBe('skipped');
-    if (r.kind === 'skipped') expect(r.reason).toMatch(/^unsupported bank XBRL: no profit concept \(tried /);
+    if (r.kind === 'skipped') expect(r.reason).toMatch(/^unsupported bank XBRL: no owners' profit concept on a consolidated filing \(tried /);
   });
 
-  it('an NPA ratio outside 0–100 % is dropped with a warning, not stored', () => {
-    const r = asResults(parseResultsXbrl(instance({ ...BANK, quarter: { ...BANK.quarter, PercentageOfGrossNpa: '133' } })));
+  it('an NPA ratio outside 0–1 (filed as percent, not a fraction) is dropped with a warning, not stored (D51)', () => {
+    const r = asResults(parseResultsXbrl(instance({ ...BANK, quarter: { ...BANK.quarter, PercentageOfGrossNpa: '1.33' } })));
     expect(r.metrics.gnpa_pct).toBeUndefined();
     expect(r.metrics.nnpa_pct?.value).toBe(0.0042);
-    expect(r.warnings).toEqual([expect.stringContaining('gnpa_pct: 133 % is outside 0–100 %')]);
+    expect(r.warnings).toEqual([expect.stringContaining('gnpa_pct: 1.33 is outside 0–1')]);
   });
 
   it('ingest writes the bank metric rows (method xbrl, nii computed) instead of skipping', async () => {

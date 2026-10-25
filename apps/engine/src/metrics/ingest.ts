@@ -25,6 +25,11 @@ export async function ingestXbrl(opts: {
     log(`xbrl: stock ${stockId} doc ${sourceDocId}: skipped, ${reason}`);
     return { kind: 'skipped', reason };
   }
+  // D51: a lender's consolidated file may not report the NPA ratios (HDFCBANK files 0.00); take them from the standalone file.
+  const standalone = parsed.find((p): p is XbrlResults => p.kind === 'results' && p.basis === 'standalone' && p.periodEnd === chosen.periodEnd);
+  if (chosen.sector && standalone && standalone !== chosen) {
+    for (const name of ['gnpa_pct', 'nnpa_pct'] as const) chosen.metrics[name] ??= standalone.metrics[name];
+  }
   for (const w of chosen.warnings) log(`xbrl: stock ${stockId} doc ${sourceDocId}: warning, ${w}`);
   const periodEnd = new Date(`${chosen.periodEnd}T00:00:00Z`);
   const rows: MetricRow[] = Object.entries(chosen.metrics).map(([metricName, m]) => ({
