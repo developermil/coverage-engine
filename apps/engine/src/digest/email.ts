@@ -9,6 +9,10 @@ const small = { fontSize: '13px', color: '#555', lineHeight: '1.4' };
 const breakable = { overflowWrap: 'anywhere', wordBreak: 'break-word' } as const;
 const inr = (n: number) => `₹${n.toFixed(2)}`;
 
+/** Session-17 Q1: a URL inside an error text shows as host + first path segment + "…"; the full URL stays in the job log. */
+export const shortUrls = (text: string) =>
+  text.replace(/https?:\/\/([^/\s;,)]+)(\/[^/\s;,)?#]*)?[^\s;,)]*/g, (_m, host: string, seg?: string) => `${host}${seg && seg !== '/' ? `${seg}/` : '/'}…`);
+
 function signalItem(s: DigestCard['signals'][number], i: number) {
   const href = s.page ? `${s.link}#page=${s.page}` : s.link;
   return h('li', { key: i, style: { marginBottom: '6px' } },
@@ -80,17 +84,21 @@ function footer(f: DigestFooter) {
         (f.droppedSignals === undefined ? '' : ` · Qual signals dropped (quote not on page): ${f.droppedSignals}`) +
         (f.linkOnly === undefined ? '' : ` · Transcript link only: ${f.linkOnly.length}`)),
     h(Text, { style: small }, `LLM spend today: ${inr(f.spendInr)} of ${inr(f.capInr)} · Deferred to next run (budget): ${f.backlog}`),
-    ...list('Failed:', f.failed.map((x, i) => h('li', { key: i, 'data-failed': i } as Record<string, unknown>, h(Link, { href: x.url }, x.label), `: ${x.error}`))),
+    ...list('Failed:', f.failed.map((x, i) => h('li', { key: i, 'data-failed': i } as Record<string, unknown>, h(Link, { href: x.url }, x.label), `: ${shortUrls(x.error)}`))),
     ...list('Needs OCR:', f.needsOcr.map((x, i) => h('li', { key: i, 'data-ocr': i } as Record<string, unknown>, h(Link, { href: x.url }, x.label)))),
-    ...list('Transcript link only (not fetched):', (f.linkOnly ?? []).map((x, i) => h('li', { key: i, 'data-link-only': i } as Record<string, unknown>, h(Link, { href: x.url }, x.label), `: ${x.reason}`))),
-    ...list('Sources unreachable:', f.sourcesUnreachable.map((x, i) => h('li', { key: i }, x))),
+    ...list('Transcript link only (not fetched):', (f.linkOnly ?? []).map((x, i) => h('li', { key: i, 'data-link-only': i } as Record<string, unknown>, h(Link, { href: x.url }, x.label), `: ${shortUrls(x.reason)}`))),
+    ...list('Sources unreachable:', f.sourcesUnreachable.map((x, i) => h('li', { key: i }, shortUrls(x)))),
     ...list(`Stale data (latest XBRL quarter > ${f.staleDays} days old):`, f.staleStocks.map((x, i) => h('li', { key: i }, `${x.symbol}: ${x.lastPeriodEnd ? `last XBRL quarter ${x.lastPeriodEnd}` : 'no XBRL quarter'}`))),
     ...list('Prompt files skipped (invalid):', f.skippedPrompts.map((x, i) => h('li', { key: i }, x))),
     h(Text, { style: { fontSize: '12px', color: '#777' } }, DISCLAIMER),
   );
 }
 
-/** spec §6 / D14 / D16: the email HTML, rendered with react-email from DigestJSON only. React escapes all text. */
+/**
+ * spec §6 / D14 / D16: the email HTML, rendered with react-email from DigestJSON only. React escapes all text once; its
+ * `&#x27;` for an apostrophe is turned back into ' (session-17: some viewers print the entity), which is safe because
+ * React quotes every attribute with ".
+ */
 export function renderEmailHtml(d: DigestJSON): Promise<string> {
   const doc = h(Html, { lang: 'en' },
     h(Head, null),
@@ -110,7 +118,7 @@ export function renderEmailHtml(d: DigestJSON): Promise<string> {
       ),
     ),
   );
-  return render(doc);
+  return render(doc).then((html) => html.replaceAll('&#x27;', "'"));
 }
 
 /**

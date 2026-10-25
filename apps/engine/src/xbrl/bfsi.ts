@@ -48,6 +48,8 @@ const INSURER_RATIOS: Candidates = [
   ['persistency_37m', ['PersistencyRatio37ThMonth']],
   ['persistency_49m', ['PersistencyRatio49ThMonth']],
   ['persistency_61m', ['PersistencyRatio61ThMonth']],
+  ['conservation_ratio', ['ConservationRatio']],
+  ['expenses_of_management_ratio', ['ExpensesOfManagementRatio']],
 ];
 /** Life-insurer metrics no XBRL taxonomy carries; never taken from the LLM (D5). */
 const INSURER_ABSENT = { ape: 'not in XBRL', vnb: 'not in XBRL' };

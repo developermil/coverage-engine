@@ -127,6 +127,8 @@ Quantitative rules (deterministic, from `metric` + `price_daily`), thresholds in
 
 D45: YoY bases are the figures filed a year ago (results XBRL carries no prior-year quarter), so every YoY payload says "as filed a year ago (not restated)". `debt_change` uses gross borrowings until a cash line is read. A rule fires only on XBRL/computed metrics (D5) and returns no signal when its history is missing.
 
+D68: `rev_accel` compares this quarter's YoY growth with the average of the previous 4 quarters' YoY growth (needs 9 quarters); `promoter_change` counts any QoQ rise in the pledged share of promoter holding as a new pledge; `cfo_divergence` uses half-years from Sep/Mar year-to-date cash flow (H2 = Mar YTD − Sep YTD), PAT = the half's two quarters.
+
 Qualitative signals come from prompt `qual_signals[]`; types: `guidance_up/down`, `tone_shift`, `capex_cycle`, `new_segment`, `auditor_flag`, `rpt_flag`, `mgmt_change`, `demand_inflection`. Every qual signal must cite `evidence_page` + `evidence_quote` that is **string-matched** against the extracted text; unmatched ⇒ signal dropped and logged.
 
 **Stock score** = Σ severity × recency weight (1.0 today → 0.5 at 7 days). A stock gets a digest card if score ≥ `card_threshold` (default 4) **or** any severity-5 signal.

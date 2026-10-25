@@ -30,6 +30,8 @@ describe('insurer IFLI XBRL (B-07c, SBILIFE)', () => {
       persistency_37m: { value: 0.7091, unit: 'fraction', method: 'xbrl' },
       persistency_49m: { value: 0.679, unit: 'fraction', method: 'xbrl' },
       persistency_61m: { value: 0.591, unit: 'fraction', method: 'xbrl' },
+      conservation_ratio: { value: 0.879, unit: 'fraction', method: 'xbrl' },
+      expenses_of_management_ratio: { value: 0.1205, unit: 'fraction', method: 'xbrl' },
     });
     // D5: APE and VNB are not XBRL concepts; null with a reason, never from the LLM.
     expect(r.absent).toEqual({ ape: 'not in XBRL', vnb: 'not in XBRL' });
@@ -47,10 +49,19 @@ describe('insurer IFLI XBRL (B-07c, SBILIFE)', () => {
     expect(r.warnings).toEqual([expect.stringMatching(/^solvency_ratio: unitRef "INR" is not pure; not stored/)]);
   });
 
-  it('ingest writes 10 metric rows (no row for APE / VNB)', async () => {
+  it('conservation and expenses-of-management ratios equal the printed facts (87.90, 12.05 with scale −2)', () => {
+    const r = parse(html);
+    const printed = (concept: string) => Number(html.match(new RegExp(`name='in-capmkt:${concept}'[^>]*>([^<]+)<`))![1]) / 100;
+    expect(r.metrics.conservation_ratio?.value).toBeCloseTo(printed('ConservationRatio'), 12);
+    expect(r.metrics.expenses_of_management_ratio?.value).toBeCloseTo(printed('ExpensesOfManagementRatio'), 12);
+    expect(r.metrics.conservation_ratio?.value).toBe(0.879);
+    expect(r.metrics.expenses_of_management_ratio?.value).toBe(0.1205);
+  });
+
+  it('ingest writes 12 metric rows (no row for APE / VNB)', async () => {
     const repo = new MemoryMetricRepo();
     const res = await ingestXbrl({ repo, stockId: 1, sourceDocId: 2, xmls: [ixbrlToInstance(html)], log: () => {} });
-    expect(res).toEqual({ kind: 'written', basis: 'standalone', periodEnd: '2026-06-30', rows: 10 });
+    expect(res).toEqual({ kind: 'written', basis: 'standalone', periodEnd: '2026-06-30', rows: 12 });
     expect(repo.rows.map((r) => r.metricName)).not.toContain('ape');
   });
 });
