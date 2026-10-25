@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto';
 import { describe, expect, it } from 'vitest';
 import type { BlobStore } from '../src/blob/types.ts';
 import { HttpError, SourceBlockedError } from '../src/sources/http.ts';
-import { companyHost, runLinkFetch, type LinkFetcher } from '../src/stages/link-fetch.ts';
+import { companyHost, LinkRefusedError, PoliteLinkFetcher, runLinkFetch, type LinkFetcher } from '../src/stages/link-fetch.ts';
 import { MemoryLinkFetchRepo } from '../src/stages/memory-link-fetch-repo.ts';
 
 class MemoryBlobs implements BlobStore {
@@ -39,7 +39,7 @@ function fetcher(bodies: Record<string, Uint8Array | Error>): LinkFetcher & { se
       sent.push(url);
       const b = bodies[url] ?? new HttpError(404, url, `HTTP 404 from ${url}`);
       if (b instanceof Error) throw b;
-      return b;
+      return { body: b, finalUrl: url };
     },
     requests() {
       return Object.fromEntries([...new Set(sent.map(companyHost))].map((h) => [h, sent.filter((u) => companyHost(u) === h).length]));
@@ -53,7 +53,9 @@ async function setup(letters: Record<string, string | string[]>) {
   for (const [symbol, text] of Object.entries(letters)) {
     const json = Buffer.from(JSON.stringify(Array.isArray(text) ? text : [text]));
     const { path } = await blobs.put(createHash('sha256').update(json).digest('hex'), json);
-    repo.add({ stockId: repo.rows.length + 1, source: 'bse', sourceId: `ann-${symbol}`, filedAt: new Date('2026-08-03T10:00:00Z'), url: `https://www.bseindia.com/${symbol}.pdf`, textRef: path, label: symbol });
+    const pdf = new TextEncoder().encode(`%PDF-1.4 letter ${symbol}`);
+    const { path: blobPath } = await blobs.put(createHash('sha256').update(pdf).digest('hex'), pdf);
+    repo.add({ stockId: repo.rows.length + 1, source: 'bse', sourceId: `ann-${symbol}`, filedAt: new Date('2026-08-03T10:00:00Z'), url: `https://www.bseindia.com/${symbol}.pdf`, textRef: path, blobPath, label: symbol });
   }
   return { blobs, repo };
 }
@@ -117,7 +119,7 @@ describe('B-11b transcript link-letter fetch (D23)', () => {
     expect(r).toMatchObject({ ok: true, nOut: 0, linkOnly: 2 });
     expect(repo.rows.map((d) => d.linkError)).toEqual([`HTTP 404 from ${HP_URL}`, `not a PDF (starts "<!doctype ht"): ${AP_URL}`]);
     expect(repo.linked).toEqual([]);
-    expect(blobs.blobs.size).toBe(2); // the two letters' text only
+    expect(blobs.blobs.size).toBe(4); // the two letters (PDF + text) only
   });
 
   it('a 403 stops the run: that letter is failed (retried next run), the rest stay pending, the job is logged, then it throws', async () => {
@@ -133,5 +135,104 @@ describe('B-11b transcript link-letter fetch (D23)', () => {
 
   it('companyHost is the URL host (one PoliteClient per company host)', () => {
     expect(companyHost(AP_URL)).toBe('www.adaniports.com');
+  });
+
+  describe('link annotations (session-11 Q1) and redirects (Q3)', () => {
+    const CF = 'https://investors.coforge.com/hubfs/Coforge%20Limited%20Conference%20Call%20September%2014%202026_vf.pdf?hsLang=en';
+    const SAFE = `https://ind01.safelinks.protection.outlook.com/?url=${encodeURIComponent(CF)}&data=05%7C02%7Csomeone%40coforge.com&reserved=0`;
+    const NAME_ONLY = letter('Link: Coforge Limited Conference Call September 14 2026_vf.pdf');
+
+    it('a letter that prints only a file name is fetched from its one annotated company PDF (SafeLinks unwrapped, Microsoft never asked)', async () => {
+      const { blobs, repo } = await setup({ COFORGE: NAME_ONLY });
+      const f = fetcher({ [CF]: PDF });
+      const read: string[] = [];
+      const readLinks = async (bytes: Uint8Array) => {
+        read.push(Buffer.from(bytes).toString('latin1'));
+        return ['http://www.coforge.com/', SAFE];
+      };
+      const r = await runLinkFetch({ repo, blobs, fetcher: f, readLinks });
+      expect(read).toEqual(['%PDF-1.4 letter COFORGE']); // the letter's own PDF blob
+      expect(f.sent).toEqual([CF]);
+      expect(r).toMatchObject({ nOut: 1, linkOnly: 0, requests: { 'investors.coforge.com': 1 } });
+      expect(repo.linked[0]).toMatchObject({ url: CF, linkOfId: 1 });
+    });
+
+    it('a full transcript is not opened for annotations', async () => {
+      const page = `Moderator: good day. ${'Management remarks on growth. '.repeat(40)}`;
+      const { blobs, repo } = await setup({ BEL: [page, page, page] });
+      let calls = 0;
+      const readLinks = async () => {
+        calls++;
+        return [];
+      };
+      await runLinkFetch({ repo, blobs, fetcher: fetcher({}), readLinks });
+      expect(calls).toBe(0);
+    });
+
+    it('an unreadable letter PDF falls back to the printed text (no annotations)', async () => {
+      const { blobs, repo } = await setup({ HINDPETRO: LETTERS.HINDPETRO });
+      const readLinks = async (): Promise<string[]> => {
+        throw new Error('bad xref');
+      };
+      const r = await runLinkFetch({ repo, blobs, fetcher: fetcher({ [HP_URL]: PDF }), readLinks, log: () => {} });
+      expect(r).toMatchObject({ nOut: 1, failed: 0 });
+    });
+
+    it('a redirect refused by the fetcher (too many hops, exchange host) is "link only" with the reason', async () => {
+      const { blobs, repo } = await setup({ HINDPETRO: LETTERS.HINDPETRO });
+      const r = await runLinkFetch({ repo, blobs, fetcher: fetcher({ [HP_URL]: new LinkRefusedError(`more than 3 redirects from ${HP_URL}`) }) });
+      expect(r).toMatchObject({ ok: true, linkOnly: 1 });
+      expect(repo.rows[0]!.linkError).toBe(`more than 3 redirects from ${HP_URL}`);
+    });
+
+    /** A fake HTTP layer: url → [status, Location or body]. Records each send. */
+    function http(routes: Record<string, [number, string]>) {
+      const sent: { url: string; redirect: unknown }[] = [];
+      const fetch = (async (input: string | URL | Request, init?: RequestInit) => {
+        const url = String(input);
+        sent.push({ url, redirect: init?.redirect });
+        const [status, v] = routes[url] ?? [404, ''];
+        return status >= 300 && status < 400 ? new Response(null, { status, headers: { location: v } }) : new Response(v, { status });
+      }) as typeof globalThis.fetch;
+      return { sent, fetch };
+    }
+    const polite = (fetch: typeof globalThis.fetch, log: string[] = []) =>
+      new PoliteLinkFetcher({ userAgent: 'test-ua', minIntervalMs: 0, retries: 0, backoffMs: 0, fetch, sleep: async () => {}, log: (m) => log.push(m) });
+
+    it('follows up to 3 redirects (relative Location too), each hop a paced request on its own host; the final host is logged', async () => {
+      const h = http({
+        'https://a.co.in/t.pdf': [301, 'https://b.co.in/t.pdf'],
+        'https://b.co.in/t.pdf': [302, '/files/t.pdf'],
+        'https://b.co.in/files/t.pdf': [307, 'https://cdn.c.co.in/t.pdf'],
+        'https://cdn.c.co.in/t.pdf': [200, '%PDF-1.7 ok'],
+      });
+      const log: string[] = [];
+      const f = polite(h.fetch, log);
+      const got = await f.get('https://a.co.in/t.pdf');
+      expect(Buffer.from(got.body).toString()).toBe('%PDF-1.7 ok');
+      expect(got.finalUrl).toBe('https://cdn.c.co.in/t.pdf');
+      expect(h.sent.map((x) => x.url)).toEqual(['https://a.co.in/t.pdf', 'https://b.co.in/t.pdf', 'https://b.co.in/files/t.pdf', 'https://cdn.c.co.in/t.pdf']);
+      expect(h.sent.every((x) => x.redirect === 'manual')).toBe(true);
+      expect(f.requests()).toEqual({ 'a.co.in': 1, 'b.co.in': 2, 'cdn.c.co.in': 1 });
+      expect(log).toContain('links: https://a.co.in/t.pdf → final host cdn.c.co.in after 3 redirects');
+    });
+
+    it('a 4th redirect is refused unsent', async () => {
+      const h = http({
+        'https://a.co.in/1': [301, 'https://a.co.in/2'],
+        'https://a.co.in/2': [301, 'https://a.co.in/3'],
+        'https://a.co.in/3': [301, 'https://a.co.in/4'],
+        'https://a.co.in/4': [301, 'https://a.co.in/5'],
+      });
+      await expect(polite(h.fetch).get('https://a.co.in/1')).rejects.toThrow(LinkRefusedError);
+      expect(h.sent).toHaveLength(4); // the 5th URL is never asked
+    });
+
+    it('a redirect to an exchange host or to a non-http URL is refused unsent', async () => {
+      const h = http({ 'https://a.co.in/t.pdf': [302, 'https://www.bseindia.com/x.pdf'], 'https://a.co.in/u.pdf': [302, 'ftp://a.co.in/u.pdf'] });
+      await expect(polite(h.fetch).get('https://a.co.in/t.pdf')).rejects.toThrow(/exchange host www\.bseindia\.com refused/);
+      await expect(polite(h.fetch).get('https://a.co.in/u.pdf')).rejects.toThrow(LinkRefusedError);
+      expect(h.sent.map((x) => x.url)).toEqual(['https://a.co.in/t.pdf', 'https://a.co.in/u.pdf']);
+    });
   });
 });

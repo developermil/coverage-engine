@@ -173,10 +173,10 @@
 
 - id: B-11b
   title: Transcript link-letter fetch
-  tier: P0   # D49, D60
+  tier: P0   # D49, D60, D61
   est_min: 60
   req: [R4, R12]
-  spec: "§1, §7, D23, D47, D60"
+  spec: "§1, §7, D23, D47, D60, D61"
   deliverable: links stage after extract (ce run links; in the sweep, daytime discover and backfill chains) that fetches the one PDF URL a BSE TRANSCRIPT link letter prints, stores it as its own document and extracts it; the rest are 'link only' in the digest footer
   done_when: "For 5 real TRANSCRIPT filings that are 1-page link letters (from the top-50 watchlist where possible), the PDF at the single URL printed in the letter is fetched once (own PoliteClient per company host, ≤ 0.5 req/s, honest UA, no crawling, no other links followed), stored by sha256 with the exchange filing as its source, and extracted; 5/5 reach extracted or are named in the footer with the reason; a re-run fetches 0; a letter with 0 or ≥2 candidate URLs is not fetched and is listed."
   if_fails: link letters stay 'link only' in the footer (D23 fallback)

@@ -1,10 +1,10 @@
 // B-11b live proof (session-10 next.md step 2): the links stage on the database in DATABASE_URL (ce_b11b only, a copy of
 // ce_b19 with its 19 fetched BSE TRANSCRIPT filings). First extracts those 19 from their stored blobs (no request), then runs
 // the stage with the app's PoliteLinkFetcher (one PoliteClient per company host, honest UA from config/sources.yaml,
-// 0.5 req/s), then extracts the fetched transcripts. At most 10 requests in all, no retries; a 403 stops the run (the stage
-// throws). Company hosts only: a URL on an exchange host is refused unsent. --lenient (session-9 Q1): send with the
-// folded-header parser at once, so one try costs 1 request.
-// Usage: DATABASE_URL=<ce_b11b url> node apps/engine/scripts/live-link-fetch.ts [--lenient]
+// 0.5 req/s), then extracts the fetched transcripts. At most --max requests in all (default 10; redirect hops included,
+// D61), no retries; a 403 stops the run (the stage throws). Company hosts only: a URL on an exchange host is refused unsent.
+// --lenient (session-9 Q1): send with the folded-header parser at once, so one try costs 1 request.
+// Usage: DATABASE_URL=<ce_b11b url> node apps/engine/scripts/live-link-fetch.ts [--lenient] [--max=N]
 import { createDb } from '@ce/db';
 import { LocalBlobStore } from '../src/blob/local.ts';
 import { intervalMs, loadSourcesConfig } from '../src/config/sources.ts';
@@ -15,7 +15,7 @@ import { PoliteLinkFetcher, runLinkFetch } from '../src/stages/link-fetch.ts';
 import { PrismaExtractRepo } from '../src/stages/prisma-extract-repo.ts';
 import { PrismaLinkFetchRepo } from '../src/stages/prisma-link-fetch-repo.ts';
 
-const MAX = 10;
+const MAX = Number(process.argv.find((a) => a.startsWith('--max='))?.slice(6) ?? 10);
 const lenient = process.argv.includes('--lenient');
 const dbName = new URL(process.env.DATABASE_URL ?? '').pathname.slice(1);
 if (dbName !== 'ce_b11b') throw new Error(`live proof runs on ce_b11b only, not ${dbName || '(none)'}`);

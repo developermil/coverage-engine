@@ -12,6 +12,16 @@ export class HttpError extends Error {
   }
 }
 
+/** A 3xx answer, thrown only when the client does not follow redirects itself (`redirects: 'manual'`). */
+export class RedirectError extends HttpError {
+  readonly location: string; // as sent; may be relative
+
+  constructor(status: number, url: string, location: string) {
+    super(status, url, `HTTP ${status} from ${url} to ${location}`);
+    this.location = location;
+  }
+}
+
 /** The exchange's CDN refused us (e.g. Akamai "Access Denied"). Retried only after a host cool-down (see `cooldown`). */
 export class SourceBlockedError extends HttpError {
   readonly ref: string | undefined; // Akamai reference id, when the page carries one
@@ -51,6 +61,8 @@ export interface PoliteClientOptions {
   cooldown?: { hosts: string[]; ms: number; maxPerRun: number };
   /** Keep the cookies responses set (name=value only) and send them back on this client's later requests (NSE warm-up, D25). */
   cookies?: boolean;
+  /** 'manual' = a 3xx is not followed but thrown as a RedirectError, so the caller counts and checks each hop (D61). */
+  redirects?: 'follow' | 'manual';
   log?: (msg: string) => void;
   now?: () => number;
   sleep?: (ms: number) => Promise<void>;
@@ -105,6 +117,7 @@ export class PoliteClient {
       lenientFetch,
       cooldown: { hosts: [], ms: 0, maxPerRun: 0 },
       cookies: false,
+      redirects: 'follow',
       log: (msg) => console.error(msg),
       hostIntervalMs: {},
       now: () => Date.now(),
@@ -153,6 +166,8 @@ export class PoliteClient {
         if (this.opts.cookies) this.keepCookies(res);
         const body = new Uint8Array(await res.arrayBuffer());
         if (res.ok) return body;
+        const location = res.headers.get('location');
+        if (this.opts.redirects === 'manual' && res.status >= 300 && res.status < 400 && location) throw new RedirectError(res.status, url, location);
         const text = new TextDecoder().decode(body.subarray(0, 500));
         if (res.status === 403) {
           const ref = /Reference&#32;&#35;([^\s<]+)/.exec(text)?.[1]?.replaceAll('&#46;', '.');
@@ -227,7 +242,10 @@ export class PoliteClient {
     const wait = due - this.opts.now();
     if (wait > 0) await this.opts.sleep(wait);
     const cookie = [...this.jar].map(([k, c]) => `${k}=${c.value}`).join('; ');
-    const init = { headers: { 'User-Agent': this.opts.userAgent, ...headers, ...(cookie ? { Cookie: cookie } : {}) } };
+    const init = {
+      headers: { 'User-Agent': this.opts.userAgent, ...headers, ...(cookie ? { Cookie: cookie } : {}) },
+      ...(this.opts.redirects === 'manual' ? { redirect: 'manual' as const } : {}),
+    };
     this.sent.set(host, this.requests(host) + 1);
     return lenient ? this.opts.lenientFetch(url, init) : this.opts.fetch(url, init);
   }

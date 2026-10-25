@@ -22,9 +22,9 @@ export class PrismaLinkFetchRepo extends PrismaJobLog implements LinkFetchRepo {
         OR: [{ linkStatus: null }, { linkStatus: 'failed' }],
       },
       orderBy: { id: 'asc' },
-      select: { id: true, stockId: true, source: true, sourceId: true, filedAt: true, extraction: { select: { textRef: true } } },
+      select: { id: true, stockId: true, source: true, sourceId: true, filedAt: true, blobPath: true, extraction: { select: { textRef: true } } },
     });
-    return rows.map(({ extraction, ...d }) => ({ ...d, textRef: extraction!.textRef }));
+    return rows.map(({ extraction, blobPath, ...d }) => ({ ...d, blobPath: blobPath!, textRef: extraction!.textRef }));
   }
   async markLink(id: number, status: LinkStatus, error: string | null): Promise<void> {
     await this.docs.update({ where: { id }, data: { linkStatus: status, linkError: error } });
