@@ -2,14 +2,8 @@ import { ingestXbrl } from '../metrics/ingest.ts';
 import type { MetricRepo } from '../metrics/repo.ts';
 import type { XbrlQuarter } from '../sources/bse.ts';
 import { SourceBlockedError, SourceCoolingError } from '../sources/http.ts';
-import { NseRefusedError, type NseResultsXbrl } from '../sources/nse.ts';
 import type { JobLog, StageReport } from './job-log.ts';
 
-/** What B-07b needs from NseSource: the all-company results list (1 www request) and one nsearchives download per file. */
-export interface XbrlNseSource {
-  financialResults(): Promise<NseResultsXbrl[]>;
-  downloadXbrl(url: string): Promise<string>;
-}
 /** What B-07b needs from BseSource: one scrip's XBRL list (1 api request) and the quarter's instance (.xml, else .html, D30). */
 export interface XbrlBseSource {
   listResultsXbrl(bseCode: string): Promise<XbrlQuarter[]>;
@@ -54,28 +48,27 @@ export function quarterEndBefore(filedAt: Date): string {
   return ends.filter((e) => e < day).at(-1)!;
 }
 
-const isStop = (err: unknown) => err instanceof SourceBlockedError || err instanceof SourceCoolingError || err instanceof NseRefusedError;
+const isStop = (err: unknown) => err instanceof SourceBlockedError || err instanceof SourceCoolingError;
 const message = (err: unknown) => (err instanceof Error ? err.message : String(err));
 
 /**
  * B-07b: each new RESULTS filing's XBRL, fetched once per filing (stock + quarter: a filing often lists several RESULTS docs,
  * which all get the one outcome; a quarter whose xbrl metrics are already stored is not fetched again) and ingested (general or BFSI parser, B-07/B-07c) with the filing as
- * source_doc_id. NSE's all-company results list is tried first (D35 primary; 1 request per run, only when a doc has an NSE
- * symbol), else the scrip's BSE list (capped per run, D35). The quarter is matched by period end. Outcome per doc:
- * ingested, skipped (unsupported format; reason kept, not fetched again) or failed (retried next run; the run error names it,
- * and the digest footer lists it). A block or NSE refusal stops the run: the job is logged, then the error is thrown.
+ * source_doc_id. The XBRL comes from the scrip's BSE list only (capped per run, D35): NSE's results list is frozen at
+ * Q3 FY25 (D57). The quarter is matched by period end. Outcome per doc: ingested, skipped (unsupported format; reason kept,
+ * not fetched again) or failed (retried next run; the run error names it, and the digest footer lists it). A block stops
+ * the run: the job is logged, then the error is thrown.
  */
 export async function runXbrlFetch(opts: {
   repo: XbrlFetchRepo;
   metrics: MetricRepo;
-  nse: XbrlNseSource | null;
   bse: XbrlBseSource;
   maxBseLists?: number;
   /** Only the first N filings (stock + quarter) of the pending list; the rest stay pending, untouched (capped live runs). */
   first?: number;
   log?: (m: string) => void;
 }): Promise<XbrlFetchReport> {
-  const { repo, metrics, nse, bse, maxBseLists = MAX_BSE_LISTS, log = console.warn } = opts;
+  const { repo, metrics, bse, maxBseLists = MAX_BSE_LISTS, log = console.warn } = opts;
   const jobRunId = await repo.startJob('xbrl');
   const pending = await repo.listXbrlPending();
   const filingKey = (d: XbrlDoc) => `${d.stockId}|${quarterEndBefore(d.filedAt)}`;
@@ -85,7 +78,6 @@ export async function runXbrlFetch(opts: {
   const requests: Record<string, number> = {};
   const count = (host: string) => (requests[host] = (requests[host] ?? 0) + 1);
   const failures: string[] = [];
-  const notes: string[] = [];
   let nOut = 0;
   let skipped = 0;
   let rows = 0;
@@ -97,18 +89,7 @@ export async function runXbrlFetch(opts: {
     if (!outcomes.has(key) && (await metrics.hasXbrl(d.stockId, new Date(`${quarterEndBefore(d.filedAt)}T00:00:00Z`)))) outcomes.set(key, { status: 'ingested', error: null });
   }
 
-  let nseRows: NseResultsXbrl[] = [];
-  if (nse && docs.some((d) => d.nseSymbol && !outcomes.has(filingKey(d)))) {
-    try {
-      count('www.nseindia.com');
-      nseRows = await nse.financialResults();
-    } catch (err) {
-      if (isStop(err)) stop = err;
-      else notes.push(`NSE results list: ${message(err)} (BSE used)`);
-    }
-  }
-
-  for (const doc of stop ? [] : docs) {
+  for (const doc of docs) {
     const name = doc.nseSymbol ?? doc.bseCode ?? `stock ${doc.stockId}`;
     const periodEnd = quarterEndBefore(doc.filedAt);
     const seen = outcomes.get(filingKey(doc));
@@ -125,14 +106,7 @@ export async function runXbrlFetch(opts: {
     };
     try {
       let xmls: string[] = [];
-      const onNse = nseRows.filter((r) => r.symbol === doc.nseSymbol && r.periodEnd === periodEnd);
-      if (nse && onNse.length) {
-        // Consolidated and standalone both: a lender's consolidated file may lack the NPA ratios (D51).
-        for (const r of onNse) {
-          count('nsearchives.nseindia.com');
-          xmls.push(await nse.downloadXbrl(r.xbrlUrl));
-        }
-      } else if (doc.bseCode) {
+      if (doc.bseCode) {
         if ((requests['api.bseindia.com'] ?? 0) >= maxBseLists) throw new Error(`api.bseindia.com request cap ${maxBseLists} reached; next run`);
         count('api.bseindia.com');
         const q = (await bse.listResultsXbrl(doc.bseCode)).find((x) => x.periodEnd === periodEnd);
@@ -162,8 +136,7 @@ export async function runXbrlFetch(opts: {
   }
 
   if (stop && !failures.length) failures.push(message(stop));
-  const parts = [...(failures.length ? [`${failures.length} failed: ${failures.join('; ')}`] : []), ...notes];
-  const result = { ok: failures.length === 0, nIn: docs.length, nOut, error: parts.length ? parts.join('; ') : null };
+  const result = { ok: failures.length === 0, nIn: docs.length, nOut, error: failures.length ? `${failures.length} failed: ${failures.join('; ')}` : null };
   await repo.finishJob(jobRunId, result);
   if (stop) throw stop;
   return { jobRunId, ...result, failed: failures.length, skipped, rows, requests };

@@ -163,16 +163,13 @@ async function main(argv: string[]): Promise<number> {
         for (const t of traps) t.rethrow(); // D44: a block is stage-level (STOPPED); a bad document is not
         return r.ok;
       },
-      /** B-07b: the results XBRL of each new RESULTS filing (NSE list first, D35; BSE per scrip, capped), ingested once. */
+      /** B-07b: the results XBRL of each new RESULTS filing (BSE per scrip, capped, D35/D57), ingested once. */
       xbrl: async () => {
         const bseHttp = bseClient();
-        const nseHttp = loadSourcesConfig().nse?.enabled ? nseClient() : null;
-        const nse = nseHttp ? new NseSource(nseHttp, undefined, { session: nseSession() }) : null;
-        // a block or NSE refusal is thrown by the stage after its job_run is written (STOPPED)
-        const r = await runXbrlFetch({ repo: new PrismaXbrlFetchRepo(db), metrics: new PrismaMetricRepo(db), nse, bse: new BseSource(bseHttp) });
+        // a block is thrown by the stage after its job_run is written (STOPPED)
+        const r = await runXbrlFetch({ repo: new PrismaXbrlFetchRepo(db), metrics: new PrismaMetricRepo(db), bse: new BseSource(bseHttp) });
         console.error(`xbrl: job_run ${r.jobRunId} ok=${r.ok} pending=${r.nIn} ingested=${r.nOut} skipped=${r.skipped} failed=${r.failed} metric_rows=${r.rows}${r.error ? ` error=${r.error}` : ''}`);
-        const hosts = [['www.bseindia.com', bseHttp], ['api.bseindia.com', bseHttp], ...NSE_HOSTS.map((h) => [h, nseHttp] as const)] as const;
-        console.log(hosts.map(([h, c]) => `${h} requests: ${c?.requests(h) ?? 0}`).join('; '));
+        console.log(['www.bseindia.com', 'api.bseindia.com'].map((h) => `${h} requests: ${bseHttp.requests(h)}`).join('; '));
         return r.ok;
       },
       extract: async () => {

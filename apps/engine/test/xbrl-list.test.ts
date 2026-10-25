@@ -1,9 +1,14 @@
 import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
-import { parseXbrlList } from '../src/sources/bse.ts';
+import { BseSource, parseXbrlList } from '../src/sources/bse.ts';
+import { PoliteClient } from '../src/sources/http.ts';
+import { parseResultsXbrl } from '../src/xbrl/parse.ts';
 
 // Corp_FinanceResult_ng_new for HUL (500696), recorded 2026-10-23 (first 24 rows).
 const json = JSON.parse(readFileSync(new URL('./fixtures/bse/xbrl-list-500696-20261023.json', import.meta.url), 'utf8')) as unknown;
+// The same list for IDFCFIRSTB (539437), recorded 2026-10-25 (B-07b probe, all 71 rows).
+const bank = JSON.parse(readFileSync(new URL('./fixtures/bse/xbrl-list-539437-20261025.json', import.meta.url), 'utf8')) as unknown;
+const BANK_HTML = readFileSync(new URL('./fixtures/xbrl/bfsi/idfcfirstb-2026-09-30-bse-ifbanking.html', import.meta.url), 'utf8');
 
 describe('BSE results XBRL list (B-09 backfill)', () => {
   const qs = parseXbrlList(json);
@@ -19,5 +24,50 @@ describe('BSE results XBRL list (B-09 backfill)', () => {
     expect(qs[0]!.filedAt.toISOString()).toBe('2026-07-28T14:10:21.000Z');
     // Q1 FY27 has no .xml on BSE (404); the inline-XBRL .html is the fallback
     expect(qs[0]!.ixbrlUrl).toBe('https://www.bseindia.com/XBRLFILES/IFIndasDuplicateUploadDocument/Integrated_Finance_Ind_As_500696_28072026074202_IFIndAs.html');
+  });
+});
+
+describe('BSE bank / insurer Integrated Filing names (B-07b, D57)', () => {
+  const qs = parseXbrlList(bank);
+  const HTML = 'https://www.bseindia.com/XBRLFILES/IFBankingDuplicateUploadDocument/IFBanking_539437_24102026174745_IFBanking.html';
+
+  it('IFBanking: the FourOne .xml (404 live) and the viewer name both map to the inline-XBRL .html, fetched directly', () => {
+    const q2 = qs.find((q) => q.periodEnd === '2026-09-30')!;
+    expect(q2.url).toBe(HTML);
+    expect(q2.ixbrlUrl).toBeNull();
+    expect(qs.find((q) => q.periodEnd === '2026-06-30')!.url).toBe(
+      'https://www.bseindia.com/XBRLFILES/IFBankingDuplicateUploadDocument/IFBanking_539437_2572026163332_IFBanking.html',
+    );
+  });
+
+  it('IFLI (insurer) FourOne .xml maps to the IFLIDuplicateUploadDocument .html that answered 200 (SBILIFE, 25 Oct)', () => {
+    const [q] = parseXbrlList({
+      Table: [{ quarter_code: 'JQ2026-2027', Fld_CreateDate: '2026-07-24T16:52:51', XMLName: null, Consol_XMLName: 'FourOneUploadDocument/IFLI_540719_2472026165251.xml' }],
+    });
+    expect(q!.url).toBe('https://www.bseindia.com/XBRLFILES/IFLIDuplicateUploadDocument/IFLI_540719_2472026165251_IFLI.html');
+  });
+
+  it('pre-Integrated Banking_ names keep their .xml', () => {
+    const old = qs.find((q) => q.url.includes('FourOneUploadDocument/Banking_'));
+    expect(old?.url).toMatch(/\.xml$/);
+  });
+
+  it('downloadXbrl on an .html URL: 1 request, converted to an instance that parses as a bank', async () => {
+    const urls: string[] = [];
+    const http = new PoliteClient({
+      userAgent: 'coverage-engine/test',
+      minIntervalMs: 0,
+      retries: 0,
+      backoffMs: 0,
+      sleep: async () => {},
+      fetch: async (input) => {
+        urls.push(String(input));
+        return new Response(BANK_HTML);
+      },
+    });
+    const xml = await new BseSource(http).downloadXbrl({ url: HTML, ixbrlUrl: null });
+    expect(urls).toEqual([HTML]);
+    const r = parseResultsXbrl(xml);
+    expect(r.kind === 'results' && [r.sector, r.periodEnd, r.metrics.pat_owners?.value]).toEqual(['bank', '2026-09-30', 10_491_700_000]);
   });
 });

@@ -1,12 +1,12 @@
 // B-07b live proof (session-7 next.md step 1): the xbrl-fetch stage on the first N pending RESULTS filings of the database in
 // DATABASE_URL, with at most 10 requests across all hosts. PoliteClient only (honest UA from config/sources.yaml), no retries,
-// no cool-down waits; after any non-200 answer no further request is sent. The NSE session is reused when stored (D54).
+// no cool-down waits; after any non-200 answer no further request is sent; every list body is saved under data/b07b/. BSE only (D57: NSE's results list is frozen).
 // Usage: DATABASE_URL=<ce_b31p url> node apps/engine/scripts/live-xbrl-fetch.ts [first=3]
+import { mkdirSync, writeFileSync } from 'node:fs';
 import { createDb } from '@ce/db';
 import { loadSourcesConfig } from '../src/config/sources.ts';
 import { PrismaMetricRepo } from '../src/metrics/prisma-repo.ts';
 import { BseSource, bseClient } from '../src/sources/bse.ts';
-import { NseSource, nseClient, nseSession } from '../src/sources/nse.ts';
 import { PrismaXbrlFetchRepo } from '../src/stages/prisma-xbrl-fetch-repo.ts';
 import { runXbrlFetch } from '../src/stages/xbrl-fetch.ts';
 
@@ -24,6 +24,15 @@ const capped: typeof fetch = async (input, init) => {
   const res = await fetch(input, init);
   console.log(`  #${n} ${res.status} ${String(input)} at ${new Date().toISOString()}`);
   if (res.status !== 200) stopped = `#${n} ${res.status}`;
+  const scrip = /Corp_FinanceResult_ng_new.*SCRIP_CD=(\d+)/.exec(String(input))?.[1];
+  if (scrip) {
+    // every list body is kept (session-8 Q2), so a later 404 can be checked against what BSE listed
+    const out = new URL('../../../data/b07b/', import.meta.url);
+    mkdirSync(out, { recursive: true });
+    const name = `live-list-${scrip}-${new Date().toISOString().replace(/[-:]/g, '').slice(0, 15)}.json`;
+    writeFileSync(new URL(name, out), await res.clone().text());
+    console.log(`  saved data/b07b/${name}`);
+  }
   return res;
 };
 const over = {
@@ -37,18 +46,14 @@ const over = {
 };
 const cfg = loadSourcesConfig();
 const bseHttp = bseClient(cfg.bse, {}, over);
-const nseHttp = cfg.nse?.enabled ? nseClient(cfg.nse, over) : null;
-const nse = nseHttp ? new NseSource(nseHttp, undefined, { session: nseSession() }) : null;
 try {
-  const r = await runXbrlFetch({ repo: new PrismaXbrlFetchRepo(db), metrics: new PrismaMetricRepo(db), nse, bse: new BseSource(bseHttp), first, log: (m) => console.log(`  ${m}`) });
+  const r = await runXbrlFetch({ repo: new PrismaXbrlFetchRepo(db), metrics: new PrismaMetricRepo(db), bse: new BseSource(bseHttp), first, log: (m) => console.log(`  ${m}`) });
   console.log(`xbrl: job_run ${r.jobRunId} ok=${r.ok} pending_handled=${r.nIn} ingested=${r.nOut} skipped=${r.skipped} failed=${r.failed} metric_rows=${r.rows}`);
   if (r.error) console.log(`  error: ${r.error}`);
-  console.log(`  NSE session reused: ${nse?.sessionReused() ?? false}`);
 } catch (err) {
   console.error(`STOPPED: ${err instanceof Error ? err.message : String(err)}`);
   process.exitCode = 1;
 } finally {
-  const hosts = ['www.nseindia.com', 'nsearchives.nseindia.com', 'api.bseindia.com', 'www.bseindia.com'];
-  console.log(`requests: ${n} (${hosts.map((h) => `${h} ${(h.includes('nse') ? nseHttp : bseHttp)?.requests(h) ?? 0}`).join(', ')})`);
+  console.log(`requests: ${n} (${['api.bseindia.com', 'www.bseindia.com'].map((h) => `${h} ${bseHttp.requests(h)}`).join(', ')}; the client also counts sends the cap refused)`);
   await db.$disconnect();
 }

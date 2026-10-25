@@ -4,7 +4,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { loadDigestData } from '../src/digest/prisma-repo.ts';
 import { PrismaMetricRepo } from '../src/metrics/prisma-repo.ts';
 import { PrismaXbrlFetchRepo } from '../src/stages/prisma-xbrl-fetch-repo.ts';
-import { runXbrlFetch, type XbrlBseSource, type XbrlNseSource } from '../src/stages/xbrl-fetch.ts';
+import { runXbrlFetch, type XbrlBseSource } from '../src/stages/xbrl-fetch.ts';
 
 // `pnpm test:db` only: real Postgres, database ce_test, migrated by scripts/test-db.ts.
 let db: PrismaClient;
@@ -34,32 +34,21 @@ describe('xbrl fetch stage on Postgres (B-07b done_when)', () => {
     const d2 = await mk(other.id, 'r2', 'RESULTS');
 
     const requests: string[] = [];
-    let nseFails = true;
-    const nse: XbrlNseSource = {
-      async financialResults() {
-        requests.push('nse-list');
-        return [
-          { symbol: 'HDFCBANK', consolidated: true, periodEnd: '2024-12-31', filedAt: null, xbrlUrl: 'https://nsearchives.nseindia.com/h.xml' },
-          { symbol: 'OTHER', consolidated: true, periodEnd: '2024-12-31', filedAt: null, xbrlUrl: 'https://nsearchives.nseindia.com/o.xml' },
-        ];
-      },
-      async downloadXbrl(url) {
-        requests.push(url);
-        if (url.endsWith('o.xml') && nseFails) throw new Error('HTTP 503 for o.xml');
-        return HDFC;
-      },
-    };
+    let bseFails = true;
     const bse: XbrlBseSource = {
-      async listResultsXbrl() {
-        throw new Error('BSE not expected');
+      async listResultsXbrl(code) {
+        requests.push(`list ${code}`);
+        return [{ quarterCode: 'DQ2024-2025', periodEnd: '2024-12-31', filedAt, url: `https://www.bseindia.com/XBRLFILES/${code}.xml`, ixbrlUrl: null }];
       },
-      async downloadXbrl() {
-        throw new Error('BSE not expected');
+      async downloadXbrl(q) {
+        requests.push(q.url);
+        if (q.url.endsWith('599999.xml') && bseFails) throw new Error('HTTP 503 for 599999.xml');
+        return HDFC;
       },
     };
     const repo = new PrismaXbrlFetchRepo(db);
     const metrics = new PrismaMetricRepo(db);
-    const run = () => runXbrlFetch({ repo, metrics, nse, bse, log: () => {} });
+    const run = () => runXbrlFetch({ repo, metrics, bse, log: () => {} });
 
     const r1 = await run();
     const rows1 = await db.metric.count({ where: { sourceDocId: d1.id, method: { in: ['xbrl', 'computed'] } } });
@@ -69,13 +58,13 @@ describe('xbrl fetch stage on Postgres (B-07b done_when)', () => {
     expect(r1).toMatchObject({ nIn: 2, nOut: 1, failed: 1 });
     expect(r1.rows).toBe(rows1);
     expect(xbrlRows).toBeGreaterThan(0);
-    expect(footer.failed).toEqual([{ label: 'OTHER RESULTS filed 2025-01-18 (XBRL)', url: 'https://example.test/r2', error: 'XBRL: HTTP 503 for o.xml' }]);
+    expect(footer.failed).toEqual([{ label: 'OTHER RESULTS filed 2025-01-18 (XBRL)', url: 'https://example.test/r2', error: 'XBRL: HTTP 503 for 599999.xml' }]);
 
-    nseFails = false;
+    bseFails = false;
     const n = requests.length;
     const r2 = await run();
     expect(r2).toMatchObject({ nIn: 1, nOut: 1, failed: 0 }); // only the failed one is retried
-    expect(requests.slice(n)).toEqual(['nse-list', 'https://nsearchives.nseindia.com/o.xml']);
+    expect(requests.slice(n)).toEqual(['list 599999', 'https://www.bseindia.com/XBRLFILES/599999.xml']);
 
     const total = await db.metric.count();
     const n3 = requests.length;
