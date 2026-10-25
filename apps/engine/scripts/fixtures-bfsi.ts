@@ -1,7 +1,7 @@
 // B-07c network step (option a, Milind 25 Oct): 1 NSE homepage warm-up + 1 all-company financial-results list + up to 6
 // nsearchives XBRL downloads = at most 8 requests, PoliteClient only (honest UA, 0.2 req/s), no retries, no cool-down retry:
 // the first non-200 or block stops the run. Picks 2 banks, 1 NBFC, 1 HFC, 1 insurer, 1 capital-markets/fintech from the
-// top-50 watchlist. Writes into apps/engine/test/fixtures/xbrl/bfsi/ (list.json, <symbol>-<periodEnd>-<basis>.xml).
+// top-50 watchlist. Writes into apps/engine/test/fixtures/xbrl/bfsi/ (XBRL as <symbol>-<periodEnd>-<basis>.xml).
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { NseSource, nseClient, type NseResultsXbrl } from '../src/sources/nse.ts';
 
@@ -35,8 +35,9 @@ const http = nseClient(undefined, {
 });
 const nse = new NseSource(http);
 mkdirSync(OUT, { recursive: true });
+mkdirSync('data/b07c', { recursive: true }); // raw list (~3 MB) stays out of git
 try {
-  const rows = await nse.financialResults((body) => writeFileSync(new URL('list.json', OUT), body));
+  const rows = await nse.financialResults((body) => writeFileSync('data/b07c/nse-results-list.json', body));
   console.log(`list: ${rows.length} rows with an nsearchives XBRL link`);
   if (rows.length === 0) throw new Error('no XBRL links in the list response: stop and report (fallback: BSE over 2 sessions)');
   const latest = new Map<string, NseResultsXbrl>(); // symbol → consolidated if filed, else standalone, latest quarter
