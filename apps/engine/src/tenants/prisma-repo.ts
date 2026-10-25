@@ -31,6 +31,6 @@ export class PrismaTenantRepo {
   /** The tenants as stored (id + stock ids), for per-tenant digests; empty before the first sync. */
   async load(): Promise<Pick<ResolvedTenant, 'id' | 'stockIds'>[]> {
     const rows = await this.db.tenant.findMany({ include: { watchlist: { select: { stockId: true } } }, orderBy: { id: 'asc' } });
-    return rows.map((t) => ({ id: t.id, stockIds: t.watchlist.map((w) => w.stockId) }));
+    return rows.map((t) => ({ id: t.id, stockIds: t.watchlist.map((w) => w.stockId).sort((a, b) => a - b) }));
   }
 }
