@@ -12,8 +12,10 @@ export function backfillSince(now: Date, quarters: number): Date {
 }
 
 /**
- * Runs the stages in order; each returns ok. Stops at the first stage that is not ok. Analyse uses the backfill cap (D39). Wired into
- * `ce backfill` (cli.ts) since B-16c; the stages are stages/{discover,fetch,extract,analyse,signals}.ts + the digest.
+ * Runs the stages in order; each returns ok. Analyse uses the backfill cap (D39). Wired into `ce backfill` (cli.ts) since
+ * B-16c. D44: a stage that returns false had per-document failures (failed docs are listed in the digest footer, R12), so
+ * the backfill goes on; only a thrown stage-level error stops it (a source block raised by trapBlocks, or a billing/auth/
+ * budget STOP) and is rethrown. Returns false only when the digest fails its width check.
  */
 export async function runBackfill(o: {
   quarters: number;
@@ -29,11 +31,16 @@ export async function runBackfill(o: {
   const { log = console.error } = o;
   const since = backfillSince(o.now, o.quarters);
   log(`backfill: ${o.quarters} quarter(s), discover since ${istDate(since)} (IST)`);
-  for (const [name, run] of [['discover', () => o.discover(since)], ['fetch', o.fetch], ['extract', o.extract], ['analyse', o.analyse], ['signals', o.signals], ['digest', o.digest]] as const) {
-    if (!(await run())) {
-      log(`backfill: stopped, ${name} failed`);
-      return false;
+  const withFailures: string[] = [];
+  for (const [name, run] of [['discover', () => o.discover(since)], ['fetch', o.fetch], ['extract', o.extract], ['analyse', o.analyse], ['signals', o.signals]] as const) {
+    try {
+      if (!(await run())) withFailures.push(name);
+    } catch (err) {
+      log(`backfill: stopped at ${name}: ${err instanceof Error ? err.message : String(err)}`);
+      throw err;
     }
   }
-  return true;
+  const digestOk = await o.digest();
+  log(withFailures.length ? `backfill: done; per-document failures in ${withFailures.join(', ')} (listed in the digest footer)` : 'backfill: done');
+  return digestOk;
 }

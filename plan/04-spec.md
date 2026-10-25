@@ -73,7 +73,7 @@ Defined in `packages/db/prisma/schema.prisma`; window and time-series queries us
 | `metric` | stock_id, period_end, metric_name, value, unit, source_doc_id, method (`xbrl/llm/computed`) — UNIQUE(stock_id, period_end, metric_name) |
 | `price_daily` | stock_id, date, close, volume |
 | `analysis` | id, document_id, doc_sha256, prompt_id, prompt_version, model, layer (`core/client`), scope (`'core'` or tenant id, NOT NULL), output JSONB, tokens_in, tokens_out, cost_inr — UNIQUE(doc_sha256, prompt_id, prompt_version, model, scope) |
-| `signal` | id, stock_id, rule_id, kind (`quant/qual`), severity 1–5, score, payload JSONB, evidence JSONB (doc_id, page, quote≤40 words), detected_at, digest_id, dedupe_key UNIQUE (D43) |
+| `signal` | id, stock_id, rule_id, kind (`quant/qual`), severity 1–5, score, payload JSONB, evidence JSONB (doc_id, page, quote≤40 words), detected_at, digest_id, dedupe_key UNIQUE (D43, qual key D44) |
 | `digest` | id, for_date UNIQUE, html_ref, sent_email_at, sent_slack_at, n_cards, footer JSONB |
 | `job_run` | id, stage, started_at, ended_at, ok, n_in, n_out, error |
 | `llm_spend_daily` | date, cost_inr |

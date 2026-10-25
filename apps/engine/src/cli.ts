@@ -31,7 +31,7 @@ import { runFetch } from './stages/fetch.ts';
 import { PrismaAnalyseStageRepo } from './stages/prisma-analyse-repo.ts';
 import { PrismaLockRepo } from './stages/prisma-lock-repo.ts';
 import { acquireRunLock, exchangeJob, staleNote } from './stages/run-lock.ts';
-import { stopMessage } from './stop.ts';
+import { stopMessage, trapBlocks } from './stop.ts';
 import { PrismaDiscoverRepo } from './stages/prisma-discover-repo.ts';
 import { PrismaExtractRepo } from './stages/prisma-extract-repo.ts';
 import { PrismaFetchRepo } from './stages/prisma-fetch-repo.ts';
@@ -78,7 +78,8 @@ const USAGE = `usage:
   ce run valuation --date <YYYY-MM-DD>                (pe_ttm + market_cap from price_daily and metric)
   ce digest [--date <YYYY-MM-DD>] [--out <file.html>]  (DigestJSON → HTML file, no send; default today IST, data/digests/<date>.html)
   ce backfill --quarters <N>                          (discover from today − (N × 92 + 30) days → fetch → extract → analyse --backfill
-                                                       → signals → digest; stops at the first stage that is not ok)
+                                                       → signals → digest; per-document failures go on to the footer, D44;
+                                                       a source block or billing/auth/budget STOP ends it)
   ce g0 --run <N>                                     (appends to handoffs/G0-runs.md)
   ce nse probe --date <YYYY-MM-DD>                    (B-19: homepage warm-up, then ≤ 3 all-company announcement calls:
                                                        that day, the day + the one before, and one symbol; prints the shape)`;
@@ -119,14 +120,17 @@ async function main(argv: string[]): Promise<number> {
     // One function per stage, shared by `ce run <stage>`, `ce digest` and `ce backfill`; each returns ok.
     const stage = {
       discover: async (since: Date) => {
-        const r = await runDiscover({ source: new BseSource(), stocks: await wl.list(), repo: new PrismaDiscoverRepo(db), since });
+        const trap = trapBlocks(new BseSource());
+        const r = await runDiscover({ source: trap.source, stocks: await wl.list(), repo: new PrismaDiscoverRepo(db), since });
         console.error(`discover: job_run ${r.jobRunId} ok=${r.ok} listed=${r.nIn} inserted=${r.nOut} reclassified=${r.reclassified}${r.error ? ` error=${r.error}` : ''}`);
+        trap.rethrow(); // D44: a block is stage-level (STOPPED), other per-stock errors are not
         return r.ok;
       },
       fetch: async (first?: number, includeLinked?: boolean) => {
         const bseHttp = bseClient();
         const nseHttp = loadSourcesConfig().nse?.enabled ? nseClient() : null;
-        const sources: Record<string, FilingSource> = { bse: new BseSource(bseHttp), ...(nseHttp ? { nse: new NseSource(nseHttp) } : {}) };
+        const traps = [trapBlocks(new BseSource(bseHttp)), ...(nseHttp ? [trapBlocks(new NseSource(nseHttp))] : [])];
+        const sources: Record<string, FilingSource> = { bse: traps[0]!.source, ...(traps[1] ? { nse: traps[1].source } : {}) };
         const r = await runFetch({ repo: new PrismaFetchRepo(db), sources, blobs, first, includeLinked });
         console.error(
           `fetch: job_run ${r.jobRunId} ok=${r.ok} to_fetch=${r.nIn} fetched=${r.nOut} failed=${r.failed} ` +
@@ -135,6 +139,7 @@ async function main(argv: string[]): Promise<number> {
         const hosts = [['www.bseindia.com', bseHttp], ['api.bseindia.com', bseHttp], ...NSE_HOSTS.map((h) => [h, nseHttp] as const)] as const;
         console.log(hosts.map(([h, c]) => `${h} requests: ${c?.requests(h) ?? 0}`).join('; '));
         await dedupe(db); // sha256 links need the bytes
+        for (const t of traps) t.rethrow(); // D44: a block is stage-level (STOPPED); a bad document is not
         return r.ok;
       },
       extract: async () => {
@@ -189,7 +194,7 @@ async function main(argv: string[]): Promise<number> {
       return exit(await stage.digest(values.date, values.out));
     }
     if (group === 'backfill') {
-      // D41 (6) / D42: discover → fetch → extract → analyse (backfill cap) → signals → digest; stops at the first stage not ok.
+      // D41 (6) / D42 / D44: discover → fetch → extract → analyse (backfill cap) → signals → digest; only stage-level errors stop it.
       const quarters = Number(values.quarters);
       if (!(Number.isInteger(quarters) && quarters > 0)) throw new WatchlistError('--quarters <N> is required');
       return exit(
