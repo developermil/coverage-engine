@@ -1,6 +1,6 @@
 import { readFileSync } from 'node:fs';
 import { beforeEach, describe, expect, it } from 'vitest';
-import { parseWatchlistCsv } from '../src/watchlist/csv.ts';
+import { parseAnalystCsv, parseWatchlistCsv } from '../src/watchlist/csv.ts';
 import { isValidIsin } from '../src/watchlist/ids.ts';
 import { MemoryStockRepo } from '../src/watchlist/memory-repo.ts';
 import { Watchlist, WatchlistError } from '../src/watchlist/watchlist.ts';
@@ -81,5 +81,32 @@ describe('seed watchlist', () => {
     const rows = parseWatchlistCsv(text);
     expect(rows).toHaveLength(20);
     expect(new Set(rows.map((r) => r.bseCode)).size).toBe(20);
+  });
+});
+
+describe('analyst watchlist import (B-31)', () => {
+  const header = 'bse_code,nse_symbol,isin,name,industry';
+  const NSDL = '544467,,INE301O01023,N S D L,Depositories  Clearing Houses and Other Intermediaries';
+
+  it('reads the analyst column order and ignores the industry column', () => {
+    const rows = parseAnalystCsv(`${header}\n500180,HDFCBANK,INE040A01034,HDFC Bank,Private Sector Bank\n${NSDL}\n`);
+    expect(rows).toEqual([
+      { nseSymbol: 'HDFCBANK', bseCode: '500180', isin: 'INE040A01034', name: 'HDFC Bank' },
+      { nseSymbol: '', bseCode: '544467', isin: 'INE301O01023', name: 'N S D L' },
+    ]);
+  });
+
+  it('rejects a wrong header, a bad ISIN and a duplicate BSE code', () => {
+    expect(() => parseAnalystCsv('nse_symbol,bse_code,isin,name\n')).toThrow(/header must be/);
+    expect(() => parseAnalystCsv(`${header}\n500180,HDFCBANK,INE040A01035,HDFC Bank,x`)).toThrow(/line 2: invalid ISIN/);
+    expect(() => parseAnalystCsv(`${header}\n${NSDL}\n${NSDL}`)).toThrow(/line 3: duplicate bse:544467/);
+  });
+
+  it('a BSE-only stock (no NSE symbol) loads next to others without an NSE clash', async () => {
+    const wl = new Watchlist(new MemoryStockRepo());
+    const nsdl = { nseSymbol: '', bseCode: '544467', isin: 'INE301O01023', name: 'N S D L' };
+    const cdsl = { nseSymbol: '', bseCode: '500000', isin: 'INE736A01011', name: 'Second BSE-only' };
+    expect(await wl.load([INFY, nsdl, cdsl])).toEqual({ added: 3, unchanged: 0 });
+    expect(await wl.load([INFY, nsdl, cdsl])).toEqual({ added: 0, unchanged: 3 });
   });
 });

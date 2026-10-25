@@ -8,7 +8,7 @@ const migrationsDir = new URL('../prisma/migrations/', import.meta.url);
 
 // 04-spec §3, plus the §8 tenant tables (B-26).
 const SPEC_TABLES = [
-  'analysis', 'digest', 'document', 'extraction', 'job_run',
+  'analysis', 'digest', 'discover_mark', 'document', 'extraction', 'job_lock', 'job_run', // discover_mark: D32; job_lock: D36
   'llm_spend_daily', 'metric', 'price_daily', 'signal', 'stock',
   'tenant', 'tenant_prompt', 'tenant_watchlist',
 ];
@@ -28,7 +28,8 @@ const statements = (sql: string) =>
     .filter(Boolean);
 
 /**
- * Net effect of the migrations as a set of statements: `DROP INDEX "x"` removes the statement that created x.
+ * Net effect of the migrations as a set of statements: `DROP INDEX "x"` removes the statement that created x, and
+ * `ALTER TABLE "t" ADD COLUMN ...` appends the column to t's CREATE TABLE (after its columns, as a from-empty diff does).
  * Diffing a migrations directory needs a shadow database (Prisma 7), and unit tests run without one, so any
  * other change statement fails loudly here rather than being compared wrongly.
  */
@@ -53,7 +54,7 @@ function netStatements(sql: string): string[] {
 }
 
 describe('database schema (B-01)', () => {
-  it('migrations create exactly the 10 §3 tables + 3 §8 tenant tables', () => {
+  it('migrations create exactly the 12 §3 tables + 3 §8 tenant tables', () => {
     const created = [...migrationSql().matchAll(/CREATE TABLE "(\w+)"/g)].map((m) => m[1]);
     expect(created.sort()).toEqual(SPEC_TABLES);
   });

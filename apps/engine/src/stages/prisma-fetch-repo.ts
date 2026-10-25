@@ -12,10 +12,10 @@ export class PrismaFetchRepo extends PrismaJobLog implements FetchRepo {
     this.docs = db.document;
   }
 
-  async listToFetch({ first }: { first?: number }): Promise<FetchDoc[]> {
+  async listToFetch({ first, includeLinked }: { first?: number; includeLinked?: boolean }): Promise<FetchDoc[]> {
     const select = { id: true, stockId: true, source: true, sourceId: true, docType: true, url: true, filedAt: true, status: true } as const;
     const rows = await this.docs.findMany({
-      where: { docType: { notIn: [...NOT_FETCHED] }, ...(first === undefined ? { status: 'discovered' } : {}) },
+      where: { docType: { notIn: [...NOT_FETCHED] }, ...(includeLinked ? {} : { dupOfId: null }), ...(first === undefined ? { status: 'discovered' } : {}) },
       orderBy: { id: 'asc' },
       take: first,
       select,

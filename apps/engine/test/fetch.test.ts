@@ -35,6 +35,15 @@ function setup(files: Record<string, Uint8Array | Error>, docs: [string, DocType
 }
 
 describe('fetch stage (B-05)', () => {
+  it('skips a document linked to another copy (B-19 dedupe) unless includeLinked', async () => {
+    const s = setup({ r: pdf('results'), n: pdf('nse copy') }, [['r', 'RESULTS'], ['n', 'RESULTS']]);
+    s.repo.rows[1]!.dupOfId = 1;
+    expect(await runFetch(s)).toMatchObject({ nIn: 1, nOut: 1 });
+    expect(s.downloads).toEqual(['r']);
+    expect(await runFetch({ ...s, includeLinked: true })).toMatchObject({ nIn: 1, nOut: 1 });
+    expect(s.downloads).toEqual(['r', 'n']);
+  });
+
   it('fetches non-OTHER discovered documents only; OTHER rows stay discovered', async () => {
     const s = setup({ r: pdf('results'), t: pdf('transcript') }, [['r', 'RESULTS'], ['o', 'OTHER'], ['t', 'TRANSCRIPT']]);
     const report = await runFetch(s);

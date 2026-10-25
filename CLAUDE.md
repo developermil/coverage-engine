@@ -20,6 +20,7 @@ Equity research coverage engine for Indian equities. Read plan/00-context.md fir
 - Every qualitative signal must carry a page + quote that matches the extracted text.
 - Secrets live in .env (gitignored). Never log API keys.
 - No Groww code, data or internal material, ever.
+- Never send ad-hoc requests (curl, fetch) to bseindia.com / nseindia.com. Every exchange request goes through the app's PoliteClient with the configured UA. Never put Milind's email or any personal data in a UA or a request.
 
 ## LLM / API key
 - Until B-09, use a fake LLMClient in tests and code. Make no real API calls.

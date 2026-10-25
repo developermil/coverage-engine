@@ -17,20 +17,26 @@ const API_HEADERS = { Accept: 'application/json', Referer: 'https://www.bseindia
 const IST_MS = 330 * 60_000;
 const MAX_PAGES = 50;
 
-/** Rates come from config/sources.yaml (api.bseindia.com is stricter than the 0.5 req/s source default). */
-export function bseClient(cfg: SourcesConfig['bse'] = loadSourcesConfig().bse): PoliteClient {
+/**
+ * Rates come from config/sources.yaml (api.bseindia.com is stricter than the 0.5 req/s source default). `marketList` spaces
+ * api.bseindia.com at `market_list_min_interval_ms` when that is slower than the host rate (never faster).
+ */
+export function bseClient(cfg: SourcesConfig['bse'] = loadSourcesConfig().bse, opts: { marketList?: boolean } = {}): PoliteClient {
+  const hostIntervalMs = Object.fromEntries(Object.entries(cfg.hosts).map(([h, r]) => [h, intervalMs(r)]));
+  if (opts.marketList) hostIntervalMs['api.bseindia.com'] = Math.max(hostIntervalMs['api.bseindia.com'] ?? 0, cfg.market_list_min_interval_ms);
   return new PoliteClient({
     userAgent: cfg.user_agent,
     minIntervalMs: intervalMs(cfg.rps),
-    hostIntervalMs: Object.fromEntries(Object.entries(cfg.hosts).map(([h, r]) => [h, intervalMs(r)])),
+    hostIntervalMs,
     retries: 3,
     backoffMs: 2000,
     cooldown: { hosts: cfg.cooldown.hosts, ms: cfg.cooldown.minutes * 60_000, maxPerRun: cfg.cooldown.max_per_run }, // D25
   });
 }
 
-interface AnnRow {
+export interface AnnRow {
   NEWSID: string;
+  SCRIP_CD?: number | string;
   DT_TM: string; // IST wall clock, no offset
   ATTACHMENTNAME: string | null;
   HEADLINE: string | null;
@@ -40,13 +46,47 @@ interface AnnRow {
   PDFFLAG: number;
 }
 
+/** The newest row a day's listing has shown (D32 high-water mark): DT_TM, NEWSID as a tie-break label. */
+export interface RowMark {
+  at: Date;
+  id: string;
+}
+
+/** One IST day to list; `stopAt` = the day's stored mark (page only down to it), null = the whole day. */
+export interface DayPlan {
+  day: string; // YYYYMMDD
+  stopAt: RowMark | null;
+}
+
+export interface DayListing {
+  day: string;
+  pages: number;
+  rowCount: number; // BSE's ROWCNT for the day
+  empty: boolean; // BSE sent `{}`
+  complete: boolean; // every row down to the mark (or the day's last row) was seen
+  newest: RowMark | null; // newest row seen, all scrips
+}
+
+export interface MarketListing {
+  refs: FilingRef[];
+  pages: number; // = api.bseindia.com requests, when none was retried
+  rowsSeen: number; // all scrips
+  days: DayListing[]; // in plan order, newest first; only days that were asked
+  pending: string[]; // planned days not completed (request budget ran out, or the listing failed)
+  error?: string; // the listing failed partway; refs of the pages read before it are kept
+  raw?: AnnRow[]; // every row fetched, all scrips, as BSE sent it (`ce discover --save`; 0 extra requests)
+}
+
 interface AnnPage {
   Table?: AnnRow[];
   Table1?: { ROWCNT: number }[];
 }
 
 /** YYYYMMDD of the IST calendar day containing `d`. */
-const istDay = (d: Date) => new Date(d.getTime() + IST_MS).toISOString().slice(0, 10).replaceAll('-', '');
+export const istDay = (d: Date) => new Date(d.getTime() + IST_MS).toISOString().slice(0, 10).replaceAll('-', '');
+
+/** 00:00 IST of a YYYYMMDD day. */
+export const istDayStart = (day: string) => new Date(`${day.slice(0, 4)}-${day.slice(4, 6)}-${day.slice(6, 8)}T00:00:00+05:30`);
 
 function parseIst(s: string): Date {
   const [base = '', frac = ''] = s.split('.');
@@ -67,39 +107,110 @@ export class BseSource implements FilingSource {
 
   async listFilings(stock: Stock, since: Date, until: Date = new Date()): Promise<FilingRef[]> {
     const refs: FilingRef[] = [];
+    const r = await this.pages(stock.bseCode, since, until, MAX_PAGES, (rows) => {
+      for (const row of rows) {
+        const ref = this.toRef(row, stock.id, since);
+        if (ref) refs.push(ref);
+      }
+    });
+    if (r.error) throw r.error;
+    return refs;
+  }
+
+  /**
+   * D31/D32: the announcement listing for all scrips (`strScrip` empty), kept to the given stocks by SCRIP_CD. BSE answers a
+   * multi-day window with all scrips as `{}` (probe 2026-10-24), so it is asked one IST day at a time, in plan order. Pages
+   * come newest first, so a day with a mark stops at the first row older than the mark minus `overlapMs`. When `maxPages`
+   * runs out, the day being paged and the days after it are returned as pending (never as complete), and nothing throws.
+   * A failed request ends the listing the same way, with `error` set; the refs of the pages read before it are kept.
+   */
+  async listMarketFilings(stocks: Stock[], plan: DayPlan[], opts: { maxPages: number; overlapMs: number }): Promise<MarketListing> {
+    const byCode = new Map(stocks.map((s) => [s.bseCode, s.id]));
+    const out: MarketListing = { refs: [], pages: 0, rowsSeen: 0, days: [], pending: [], raw: [] };
+    for (const { day, stopAt } of plan) {
+      if (out.pages >= opts.maxPages) {
+        out.pending.push(day);
+        continue;
+      }
+      const since = istDayStart(day);
+      const stopBefore = stopAt ? new Date(stopAt.at.getTime() - opts.overlapMs) : undefined;
+      const r = await this.pages('', since, since, opts.maxPages - out.pages, (rows) => {
+        out.raw!.push(...rows);
+        for (const row of rows) {
+          const stockId = byCode.get(String(row.SCRIP_CD ?? '').trim());
+          const ref = stockId === undefined ? null : this.toRef(row, stockId, since);
+          if (ref) out.refs.push(ref);
+        }
+      }, stopBefore);
+      out.pages += r.pages;
+      out.rowsSeen += r.rowsSeen;
+      out.days.push({ day, pages: r.pages, rowCount: r.rowCount, empty: r.empty, complete: r.complete, newest: r.newest });
+      if (r.error) {
+        out.error = r.error.message;
+        out.pending.push(...plan.slice(plan.findIndex((p) => p.day === day)).map((p) => p.day));
+        break;
+      }
+      if (!r.complete) out.pending.push(day);
+    }
+    return out;
+  }
+
+  /**
+   * AnnSubCategoryGetData pages for one scrip (or all, when `scrip` is empty), newest first, until ROWCNT rows, or until a
+   * page shows a row filed before `stopBefore`. A failed request ends the paging with `error`; the pages before it were read.
+   */
+  private async pages(scrip: string, since: Date, until: Date, maxPages: number, onRows: (rows: AnnRow[]) => void, stopBefore?: Date) {
+    let newest: RowMark | null = null;
     let seen = 0;
-    for (let page = 1; page <= MAX_PAGES; page++) {
+    let rowCount = 0;
+    let page = 1;
+    let empty = false; // BSE sent `{}` (no Table at all), not a page of rows
+    for (; page <= maxPages; page++) {
       const q = new URLSearchParams({
-        pageno: String(page), strCat: '-1', strPrevDate: istDay(since), strScrip: stock.bseCode,
+        pageno: String(page), strCat: '-1', strPrevDate: istDay(since), strScrip: scrip,
         strSearch: 'P', strToDate: istDay(until), strType: 'C', subcategory: '-1',
       });
-      const url = `${API}?${q}`;
-      const body = decode(await this.http.get(url, API_HEADERS));
       let data: AnnPage;
       try {
-        data = JSON.parse(body) as AnnPage;
-      } catch {
-        throw new Error(`BSE announcements: non-JSON response for ${stock.bseCode}: ${body.slice(0, 120)}`);
+        const body = decode(await this.http.get(`${API}?${q}`, API_HEADERS));
+        try {
+          data = JSON.parse(body) as AnnPage;
+        } catch {
+          throw new Error(`BSE announcements: non-JSON response for ${scrip || 'all scrips'}: ${body.slice(0, 120)}`);
+        }
+      } catch (err) {
+        const error = err instanceof Error ? err : new Error(String(err));
+        return { pages: page - 1, rowsSeen: seen, rowCount, complete: false, empty, newest, error };
       }
+      empty = data.Table === undefined;
       const rows = data.Table ?? [];
       seen += rows.length;
-      for (const r of rows) {
-        const filedAt = parseIst(r.DT_TM);
-        if (!r.ATTACHMENTNAME || filedAt < since) continue;
-        const title = (r.NEWSSUB || r.HEADLINE || '').trim(); // HEADLINE is often just "Enclosed"
-        refs.push({
-          source: 'bse',
-          sourceId: r.NEWSID,
-          stockId: stock.id,
-          docType: this.classifier.classify(title, `${(r.CATEGORYNAME ?? '').trim()} / ${(r.SUBCATNAME ?? '').trim()}`),
-          title,
-          url: `${ATTACH}/${r.PDFFLAG === 1 ? 'AttachHis' : 'AttachLive'}/${r.ATTACHMENTNAME}`,
-          filedAt,
-        });
+      rowCount = data.Table1?.[0]?.ROWCNT ?? 0;
+      onRows(rows);
+      let reachedMark = false;
+      for (const row of rows) {
+        const at = parseIst(row.DT_TM);
+        if (!newest || at > newest.at) newest = { at, id: row.NEWSID };
+        if (stopBefore && at < stopBefore) reachedMark = true;
       }
-      if (rows.length === 0 || seen >= (data.Table1?.[0]?.ROWCNT ?? 0)) break;
+      if (rows.length === 0 || seen >= rowCount || reachedMark) return { pages: page, rowsSeen: seen, rowCount, complete: true, empty, newest, error: null };
     }
-    return refs;
+    return { pages: page - 1, rowsSeen: seen, rowCount, complete: false, empty, newest, error: null };
+  }
+
+  private toRef(r: AnnRow, stockId: number, since: Date): FilingRef | null {
+    const filedAt = parseIst(r.DT_TM);
+    if (!r.ATTACHMENTNAME || filedAt < since) return null;
+    const title = (r.NEWSSUB || r.HEADLINE || '').trim(); // HEADLINE is often just "Enclosed"
+    return {
+      source: 'bse',
+      sourceId: r.NEWSID,
+      stockId,
+      docType: this.classifier.classify(title, `${(r.CATEGORYNAME ?? '').trim()} / ${(r.SUBCATNAME ?? '').trim()}`),
+      title,
+      url: `${ATTACH}/${r.PDFFLAG === 1 ? 'AttachHis' : 'AttachLive'}/${r.ATTACHMENTNAME}`,
+      filedAt,
+    };
   }
 
   async download(ref: FilingRef): Promise<Uint8Array> {
@@ -275,4 +386,33 @@ export function verifyWatchlist(rows: StockIds[], master: BseMaster): VerifyRepo
     if (!namesMatch(row.name, bse.name)) report.nameWarnings.push({ bseCode: row.bseCode, csvName: row.name, bseName: bse.name });
   }
   return report;
+}
+
+/**
+ * D19 with a per-code look-back (D32): rows are checked on the bhavcopy of `asOf` (or the last trading day before); a code with
+ * no row there (not traded that day) is checked on the trading day before, up to `maxDays` bhavcopies. Each ISIN still has to
+ * equal one official BSE bhavcopy; `verifiedOn` says which.
+ */
+export async function verifyWithLookback(
+  rows: StockIds[],
+  fetchMaster: (asOf: Date) => Promise<{ day: string; master: BseMaster }>,
+  asOf: Date,
+  maxDays = 5,
+): Promise<VerifyReport & { verifiedOn: Record<string, string> }> {
+  const out: VerifyReport & { verifiedOn: Record<string, string> } = { verified: [], mismatches: [], noIsin: [], nameWarnings: [], verifiedOn: {} };
+  let left = rows;
+  let at = asOf;
+  for (let n = 0; n < maxDays && left.length; n++) {
+    const { day, master } = await fetchMaster(at);
+    const v = verifyWatchlist(left, master);
+    out.verified.push(...v.verified);
+    out.mismatches.push(...v.mismatches);
+    out.nameWarnings.push(...v.nameWarnings);
+    for (const code of v.verified) out.verifiedOn[code] = day;
+    const missing = new Set(v.noIsin);
+    left = left.filter((r) => missing.has(r.bseCode));
+    at = new Date(istDayStart(day).getTime() - 12 * 3600_000);
+  }
+  out.noIsin = left.map((r) => r.bseCode);
+  return out;
 }

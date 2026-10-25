@@ -1,7 +1,7 @@
 import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 import { parseWatchlistCsv } from '../src/watchlist/csv.ts';
-import { BseSource, namesMatch, parseBhavcopy, verifyWatchlist } from '../src/sources/bse.ts';
+import { type BseMaster, BseSource, namesMatch, parseBhavcopy, verifyWatchlist, verifyWithLookback } from '../src/sources/bse.ts';
 import { HttpError, PoliteClient, type PoliteClientOptions, SourceBlockedError } from '../src/sources/http.ts';
 
 const FIX = new URL('./fixtures/bse/', import.meta.url);
@@ -158,5 +158,37 @@ describe('watchlist ISIN verification against BSE bhavcopy (B-03, D19)', () => {
     const r = verifyWatchlist([{ ...rows[0]!, name: 'Wipro Limited' }], master);
     expect(r.verified).toHaveLength(1);
     expect(r.nameWarnings).toHaveLength(1);
+  });
+});
+
+describe('ISIN check with per-code bhavcopy look-back (D32, D19)', () => {
+  const row = (bseCode: string, isin: string) => ({ nseSymbol: '', bseCode, isin, name: bseCode });
+  const m = (entries: [string, string][]): BseMaster => new Map(entries.map(([c, isin]) => [c, { isin, name: c }]));
+  // Trading days, newest first; an illiquid code (503681) traded only on 22 Oct.
+  const books: Record<string, BseMaster> = {
+    '20261023': m([['500180', 'INE040A01034']]),
+    '20261022': m([['500180', 'INE040A01034'], ['503681', 'INE927X01012']]),
+    '20261021': m([['500180', 'INE040A01034']]),
+  };
+  const fetcher = (asked: string[]) => async (asOf: Date) => {
+    const day = Object.keys(books).sort().reverse().find((d) => new Date(`${d.slice(0, 4)}-${d.slice(4, 6)}-${d.slice(6)}T00:00:00+05:30`) <= asOf);
+    if (!day) throw new Error('no bhavcopy');
+    asked.push(day);
+    return { day, master: books[day]! };
+  };
+
+  it('looks back only for missing codes and reports the day that verified each ISIN', async () => {
+    const asked: string[] = [];
+    const r = await verifyWithLookback([row('500180', 'INE040A01034'), row('503681', 'INE927X01012')], fetcher(asked), new Date('2026-10-24T12:00:00+05:30'));
+    expect(asked).toEqual(['20261023', '20261022']);
+    expect(r.verifiedOn).toEqual({ '500180': '20261023', '503681': '20261022' });
+    expect([r.mismatches, r.noIsin]).toEqual([[], []]);
+  });
+
+  it('stops after maxDays trading days and leaves the code unverified', async () => {
+    const asked: string[] = [];
+    const r = await verifyWithLookback([row('999999', 'INE000000000')], fetcher(asked), new Date('2026-10-24T12:00:00+05:30'), 2);
+    expect(asked).toEqual(['20261023', '20261022']);
+    expect(r.noIsin).toEqual(['999999']);
   });
 });

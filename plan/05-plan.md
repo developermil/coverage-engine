@@ -34,7 +34,7 @@
 - **F5 Email not delivered** → 1) SMTP retry ×3; 2) fallback provider if configured; 3) write HTML to `out/digests/YYYY-MM-DD.html`; 4) `ce doctor` alerts on missing `sent_email_at` by 08:00.
 - **F6 Alert flood or silence** → flood: auto-raise threshold to keep ≤ `max_cards`, overflow rows; silence on a results-heavy day (≥ 10 RESULTS docs but 0 cards) → footer warning + log for threshold review.
 - **F7 Scanned PDF** → scanned PDF → needs_ocr=true, listed in the digest footer, OCR deferred to B-06b (P1).
-- **F8 Duplicate docs from BSE + NSE** → sha256 dedupe (D10); near-dup (different bytes, same stock+doc_type+period within 3 days) → keep first, link second.
+- **F8 Duplicate docs from BSE + NSE** → sha256 dedupe (D10); near-dup (different bytes, same stock+doc_type+period within 3 days) → keep first, link second. *(D33: window 1 day, other exchange only, BSE copy kept.)*
 
 ## Critical path & schedule
 Critical path (beads, minutes): B-01 60 → B-02 60 → B-03 90 → B-04 60 → **G0** → B-05 90 → B-07 90 → B-08 60 → B-09 75 → **G1** → B-10 90 → B-11 90 → B-15 60 → B-16 90 → **G2** → B-17 60 → B-20 90 → B-21 60 → **G3**

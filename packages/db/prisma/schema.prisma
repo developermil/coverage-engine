@@ -77,8 +77,11 @@ model Document {
   pages        Int?
   status       DocStatus @default(discovered)
   error        String?
+  dupOfId      Int?      @map("dup_of_id") // B-19: the copy of this filing that is analysed (same sha256, or a near-dup on the other exchange)
 
   stock      Stock       @relation(fields: [stockId], references: [id])
+  dupOf      Document?   @relation("DupOf", fields: [dupOfId], references: [id])
+  dups       Document[]  @relation("DupOf")
   extraction Extraction?
   analyses   Analysis[]
   metrics    Metric[]
@@ -86,6 +89,7 @@ model Document {
   @@unique([source, sourceId])
   @@index([status])
   @@index([sha256])
+  @@index([dupOfId])
   @@map("document")
 }
 
@@ -186,6 +190,18 @@ model Digest {
   @@map("digest")
 }
 
+// D32: per source and IST day, the newest announcement row seen when that day's market-wide listing last completed.
+model DiscoverMark {
+  source      String
+  day         String // YYYYMMDD, IST
+  newestAt    DateTime? @map("newest_at") @db.Timestamptz(3)
+  newestId    String?   @map("newest_id")
+  completedAt DateTime  @map("completed_at") @db.Timestamptz
+
+  @@id([source, day])
+  @@map("discover_mark")
+}
+
 model JobRun {
   id        Int       @id @default(autoincrement())
   stage     String
@@ -242,4 +258,16 @@ model TenantPrompt {
 
   @@id([tenantId, promptId, version])
   @@map("tenant_prompt")
+}
+
+/// Single-instance lock for jobs that send exchange requests (D36): one row while a job runs.
+model JobLock {
+  name        String   @id
+  job         String
+  pid         Int
+  host        String
+  startedAt   DateTime @map("started_at") @db.Timestamptz
+  heartbeatAt DateTime @map("heartbeat_at") @db.Timestamptz
+
+  @@map("job_lock")
 }
