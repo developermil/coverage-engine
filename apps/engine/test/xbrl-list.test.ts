@@ -47,6 +47,18 @@ describe('BSE bank / insurer Integrated Filing names (B-07b, D57)', () => {
     expect(q!.url).toBe('https://www.bseindia.com/XBRLFILES/IFLIDuplicateUploadDocument/IFLI_540719_2472026165251_IFLI.html');
   });
 
+  it('a quarter with both names keeps the standalone XMLName (same .html rule) next to the consolidated one (D51, D58)', () => {
+    const q2 = qs.find((q) => q.periodEnd === '2026-09-30')!;
+    expect(q2.standalone).toEqual({
+      url: 'https://www.bseindia.com/XBRLFILES/IFBankingDuplicateUploadDocument/IFBanking_539437_24102026183812_IFBanking.html',
+      ixbrlUrl: null,
+    });
+    const [only] = parseXbrlList({
+      Table: [{ quarter_code: 'JQ2026-2027', Fld_CreateDate: '2026-07-24T16:52:51', XMLName: null, Consol_XMLName: 'FourOneUploadDocument/IFLI_540719_2472026165251.xml' }],
+    });
+    expect(only!.standalone).toBeNull();
+  });
+
   it('pre-Integrated Banking_ names keep their .xml', () => {
     const old = qs.find((q) => q.url.includes('FourOneUploadDocument/Banking_'));
     expect(old?.url).toMatch(/\.xml$/);

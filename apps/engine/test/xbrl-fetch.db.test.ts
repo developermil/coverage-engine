@@ -38,7 +38,7 @@ describe('xbrl fetch stage on Postgres (B-07b done_when)', () => {
     const bse: XbrlBseSource = {
       async listResultsXbrl(code) {
         requests.push(`list ${code}`);
-        return [{ quarterCode: 'DQ2024-2025', periodEnd: '2024-12-31', filedAt, url: `https://www.bseindia.com/XBRLFILES/${code}.xml`, ixbrlUrl: null }];
+        return [{ quarterCode: 'DQ2024-2025', periodEnd: '2024-12-31', filedAt, url: `https://www.bseindia.com/XBRLFILES/${code}.xml`, ixbrlUrl: null, standalone: null }];
       },
       async downloadXbrl(q) {
         requests.push(q.url);

@@ -2,9 +2,10 @@ import { ingestXbrl } from '../metrics/ingest.ts';
 import type { MetricRepo } from '../metrics/repo.ts';
 import type { XbrlQuarter } from '../sources/bse.ts';
 import { SourceBlockedError, SourceCoolingError } from '../sources/http.ts';
+import { parseResultsXbrl } from '../xbrl/parse.ts';
 import type { JobLog, StageReport } from './job-log.ts';
 
-/** What B-07b needs from BseSource: one scrip's XBRL list (1 api request) and the quarter's instance (.xml, else .html, D30). */
+/** What B-07b needs from BseSource: one scrip's XBRL list (1 api request) and the quarter's instance (.xml, else .html, D30); a lender's standalone file too when needed (D58). */
 export interface XbrlBseSource {
   listResultsXbrl(bseCode: string): Promise<XbrlQuarter[]>;
   downloadXbrl(q: Pick<XbrlQuarter, 'url' | 'ixbrlUrl'>): Promise<string>;
@@ -46,6 +47,12 @@ export function quarterEndBefore(filedAt: Date): string {
   const y = Number(day.slice(0, 4));
   const ends = [`${y - 1}-12-31`, ...QUARTER_ENDS.map((e) => `${y}-${e}`)];
   return ends.filter((e) => e < day).at(-1)!;
+}
+
+/** D51/D58: a lender's consolidated file without GNPA/NNPA (or filed as 0): ingest takes them from the standalone file. */
+function lacksNpaRatios(xml: string, sector: string | null): boolean {
+  const r = parseResultsXbrl(xml, { industry: sector ?? undefined });
+  return r.kind === 'results' && r.basis === 'consolidated' && (r.sector === 'bank' || r.sector === 'nbfc') && !(r.metrics.gnpa_pct && r.metrics.nnpa_pct);
 }
 
 const isStop = (err: unknown) => err instanceof SourceBlockedError || err instanceof SourceCoolingError;
@@ -113,6 +120,10 @@ export async function runXbrlFetch(opts: {
         if (q) {
           count('www.bseindia.com');
           xmls = [await bse.downloadXbrl(q)];
+          if (q.standalone && lacksNpaRatios(xmls[0]!, doc.sector)) {
+            count('www.bseindia.com');
+            xmls.push(await bse.downloadXbrl(q.standalone));
+          }
         }
       }
       if (!xmls.length) throw new Error(`no results XBRL listed for ${periodEnd} yet`);
