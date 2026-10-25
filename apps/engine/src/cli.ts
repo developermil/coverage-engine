@@ -7,7 +7,8 @@ import { PrismaAnalysisRepo } from './analyse/prisma-repo.ts';
 import { LocalBlobStore } from './blob/local.ts';
 import { budgetFor, loadDigestSettings, loadLlmSettings } from './config/settings.ts';
 import { buildDigest } from './digest/build.ts';
-import { renderEmailHtml, widthProblems } from './digest/email.ts';
+import { renderEmailHtml, sendEmail, type SmtpEnv, smtpFromEnv, widthProblems } from './digest/email.ts';
+import { PrismaDigestSendRepo, sendDigestOnce } from './digest/send-once.ts';
 import { loadDigestData } from './digest/prisma-repo.ts';
 import { PdfExtractor } from './extract/pdf.ts';
 import { g0LogRow, runG0 } from './gates/g0.ts';
@@ -32,6 +33,9 @@ import { PrismaAnalyseStageRepo } from './stages/prisma-analyse-repo.ts';
 import { PrismaLockRepo } from './stages/prisma-lock-repo.ts';
 import { acquireRunLock, exchangeJob, staleNote } from './stages/run-lock.ts';
 import { stopMessage, trapBlocks } from './stop.ts';
+import cron from 'node-cron';
+import { PgBossQueue } from './scheduler/pgboss.ts';
+import { type JobStages, SCHEDULE, TIMEZONE, runJob, startScheduler } from './scheduler/schedule.ts';
 import { PrismaDiscoverRepo } from './stages/prisma-discover-repo.ts';
 import { PrismaExtractRepo } from './stages/prisma-extract-repo.ts';
 import { PrismaFetchRepo } from './stages/prisma-fetch-repo.ts';
@@ -91,7 +95,11 @@ const USAGE = `usage:
   ce nse probe --date <YYYY-MM-DD>                    (B-19: homepage warm-up, then ≤ 3 all-company announcement calls:
                                                        that day, the day + the one before, and one symbol; prints the shape)
   ce doctor                                           (B-18: invariants I1–I7 PASS/FAIL, keys set or not, today's spend; exit 1 on a FAIL;
-                                                       no exchange or LLM request)`;
+                                                       no exchange or LLM request)
+  ce serve                                            (B-17: node-cron (Asia/Kolkata) → pg-boss jobs: sweep 05:30 = discover → fetch
+                                                       → extract → analyse → signals; discover 12:30 and 18:30 = discover → fetch
+                                                       → extract; bhavcopy 07:30 = prices, then the digest, sent once per date;
+                                                       every exchange job under the run lock; runs until Ctrl+C)`;
 
 const G0_LOG = 'handoffs/G0-runs.md';
 const API_HOST = 'api.bseindia.com';
@@ -115,8 +123,8 @@ async function main(argv: string[]): Promise<number> {
   const { positionals, values } = parseArgs({ args: argv, allowPositionals: true, options: OPTIONS });
   const [group, cmd, arg] = positionals;
   if (group === 'nse' && cmd === 'probe') return nseProbe(values.date);
-  const groups = ['watchlist', 'run', 'g0', 'discover', 'nse', 'dedupe', 'digest', 'backfill', 'doctor', 'tenants'];
-  const noCmd = ['g0', 'discover', 'dedupe', 'digest', 'backfill', 'doctor'];
+  const groups = ['watchlist', 'run', 'g0', 'discover', 'nse', 'dedupe', 'digest', 'backfill', 'doctor', 'tenants', 'serve'];
+  const noCmd = ['g0', 'discover', 'dedupe', 'digest', 'backfill', 'doctor', 'serve'];
   if (!groups.includes(group ?? '') || (!noCmd.includes(group!) && !cmd)) {
     console.error(USAGE);
     return 2;
@@ -175,8 +183,9 @@ async function main(argv: string[]): Promise<number> {
         console.error(`signals: job_run ${r.jobRunId} ok=${r.ok} candidates=${r.nIn} inserted=${r.inserted} qual=${r.qual} quant=${r.quant} qual_dropped=${r.droppedQual}${r.error ? ` error=${r.error}` : ''}`);
         return r.ok;
       },
-      digest: async (date?: string, outFile?: string) => {
-        // B-16: one DigestJSON (D16) → react-email HTML; written to a file, never sent here (B-17 sends)
+      digest: async (date?: string, outFile?: string) => (await stage.digestFiles(date, outFile)).ok,
+      /** B-16: one DigestJSON (D16) → react-email HTML per tenant, written to files; never sent here (`ce serve` sends, B-17). */
+      digestFiles: async (date?: string, outFile?: string) => {
         const forDate = date ?? istDate(new Date());
         const now = date ? new Date(`${forDate}T07:30:00+05:30`) : new Date();
         const ds = loadDigestSettings();
@@ -188,8 +197,10 @@ async function main(argv: string[]): Promise<number> {
           ? buildTenantDigests({ tenants, stocks: await tenantRepo.stocks(), forDate, now, signals, footer, ...ds }).map((d) => ({ ...d, out: `data/digests/${d.tenantId}/${forDate}.html` }))
           : [{ tenantId: null, digest: buildDigest({ forDate, now, signals, footer, ...ds }), out: outFile ?? `data/digests/${forDate}.html` }];
         let ok = true;
+        const emails: { subject: string; html: string }[] = [];
         for (const { tenantId, digest, out } of digests) {
           const html = await renderEmailHtml(digest);
+          emails.push({ subject: `Coverage digest ${forDate}${tenantId ? ` (${tenantId})` : ''}: ${digest.cards.length} card(s)`, html });
           mkdirSync(dirname(out), { recursive: true });
           writeFileSync(out, html);
           const width = widthProblems(html);
@@ -197,7 +208,20 @@ async function main(argv: string[]): Promise<number> {
           for (const w of width) console.error(`  WARNING width: ${w}`);
           ok &&= width.length === 0;
         }
-        return ok;
+        return { ok, emails };
+      },
+      /** D35: NSE's all-company list first, then BSE's market-wide list as a capped cross-check, from the stored marks. */
+      discoverAll: async (since: string | undefined, save?: string) => {
+        const stocks = await wl.list();
+        const nseOk = loadSourcesConfig().nse?.enabled ? await discoverNse(db, stocks, since) : (console.error('NSE is off in config/sources.yaml; BSE only'), false);
+        const bse = await discoverMarket(db, stocks, since, save);
+        return { stocks, nseOk, bse };
+      },
+      prices: async (date?: string) => {
+        const asOf = date ? new Date(`${date}T12:00:00+05:30`) : new Date();
+        const r = await ingestPrices({ source: new BseSource(), stocks: await wl.list(), repo: new PrismaPriceRepo(db), asOf });
+        console.error(`prices: bhavcopy ${r.date} matched=${r.matched} inserted=${r.inserted} missing=${r.missing.join(',') || 'none'}`);
+        return true;
       },
     };
     const exit = (ok: boolean) => (ok ? 0 : 1);
@@ -205,6 +229,32 @@ async function main(argv: string[]): Promise<number> {
     if (group === 'run' && cmd === 'discover') {
       if (!/^\d{4}-\d{2}-\d{2}$/.test(values.since ?? '')) throw new WatchlistError('--since YYYY-MM-DD is required');
       return exit(await stage.discover(new Date(`${values.since}T00:00:00+05:30`)));
+    }
+    if (group === 'serve') {
+      return await serve(db, {
+        discover: async () => {
+          const r = await stage.discoverAll(undefined);
+          const linked = await dedupe(db);
+          return r.nseOk && r.bse.ok && linked;
+        },
+        fetch: () => stage.fetch(),
+        extract: stage.extract,
+        analyse: () => stage.analyse(false),
+        signals: stage.signals,
+        prices: () => stage.prices(),
+        digest: async (date) => {
+          const built = await stage.digestFiles(date);
+          let smtp: SmtpEnv;
+          try {
+            smtp = smtpFromEnv();
+          } catch (err) {
+            console.error(`digest ${date}: not sent: ${err instanceof Error ? err.message : String(err)}`);
+            return built.ok;
+          }
+          await sendDigestOnce({ repo: new PrismaDigestSendRepo(db), forDate: date, emails: async () => built.emails, send: (subject, html) => sendEmail(smtp, subject, html) });
+          return built.ok;
+        },
+      });
     }
     if (group === 'doctor') {
       const analysedDocTypes = new Set(loadPromptRegistry().prompts.flatMap((p) => p.appliesTo));
@@ -251,9 +301,7 @@ async function main(argv: string[]): Promise<number> {
       }
       if (values.source !== undefined) throw new WatchlistError('--source must be bse or nse');
       // D35: NSE's all-company list is primary; BSE's market-wide list runs after it as a capped cross-check.
-      const stocks = await wl.list();
-      const nseOk = loadSourcesConfig().nse?.enabled ? await discoverNse(db, stocks, since) : (console.error('NSE is off in config/sources.yaml; BSE only'), false);
-      const bse = await discoverMarket(db, stocks, since, values.save);
+      const { stocks, nseOk, bse } = await stage.discoverAll(since, values.save);
       let code = nseOk && bse.ok ? 0 : 1;
       if (values.compare && (await compareUnion(db, bse, stocks, values.compare, 'nse')) !== 0) code = 1;
       await dedupe(db);
@@ -297,12 +345,7 @@ async function main(argv: string[]): Promise<number> {
     if (group === 'run' && (cmd === 'prices' || cmd === 'valuation')) {
       if (values.date !== undefined && !/^\d{4}-\d{2}-\d{2}$/.test(values.date)) throw new WatchlistError('--date must be YYYY-MM-DD');
       const stocks = await wl.list();
-      if (cmd === 'prices') {
-        const asOf = values.date ? new Date(`${values.date}T12:00:00+05:30`) : new Date();
-        const r = await ingestPrices({ source: new BseSource(), stocks, repo: new PrismaPriceRepo(db), asOf });
-        console.error(`prices: bhavcopy ${r.date} matched=${r.matched} inserted=${r.inserted} missing=${r.missing.join(',') || 'none'}`);
-        return 0;
-      }
+      if (cmd === 'prices') return exit(await stage.prices(values.date));
       if (!values.date) throw new WatchlistError('--date YYYY-MM-DD is required');
       const date = new Date(`${values.date}T00:00:00Z`);
       const r = await runValuation({ metrics: new PrismaMetricRepo(db), prices: new PrismaPriceRepo(db), stockIds: stocks.map((x) => x.id), date });
@@ -433,6 +476,27 @@ async function compareUnion(db: Db, run: Awaited<ReturnType<typeof discoverMarke
   }
   console.log(`api.bseindia.com requests (per-stock sample, counted apart): ${http.requests(API_HOST) - run.apiMarket}`);
   return missedTotal === 0 ? 0 : 1;
+}
+
+/**
+ * B-17 `ce serve`: node-cron enqueues, pg-boss workers run each job through runJob (exchange jobs under the run lock, D36).
+ * Runs until SIGINT/SIGTERM; then the crons stop and pg-boss lets the running job finish.
+ */
+async function serve(db: Db, stages: JobStages): Promise<number> {
+  const queue = new PgBossQueue(process.env.DATABASE_URL!);
+  await queue.start();
+  const lockRepo = new PrismaLockRepo(db);
+  await queue.work((name, data) => runJob(name, data, { stages, lockRepo, queue }));
+  const scheduler = startScheduler({ cron, queue });
+  console.error(`serve: ${TIMEZONE}: ${SCHEDULE.map((x) => `${x.job} '${x.cron}'`).join(', ')}; digest after bhavcopy. Ctrl+C stops.`);
+  await new Promise<void>((resolve) => {
+    process.once('SIGINT', resolve);
+    process.once('SIGTERM', resolve);
+  });
+  console.error('serve: stopping (a running job finishes first)');
+  await scheduler.stop();
+  await queue.stop();
+  return 0;
 }
 
 /** Commands that send exchange requests run one at a time (run lock, D36); a second instance stops with one line. */

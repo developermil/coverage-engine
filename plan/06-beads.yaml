@@ -280,8 +280,9 @@
   est_min: 60
   req: [R13]
   spec: "A2, A3, D7, I5"
-  deliverable: node-cron triggers (Asia/Kolkata) enqueue pg-boss jobs (poll 2 h, bhavcopy 18:30, sweep 05:30, digest 07:30 IST; digest singletonKey = date); fake clock via vi.useFakeTimers(); `pnpm ce serve`
-  done_when: "With a fake clock test, one simulated day triggers exactly: 9 polls, 1 bhavcopy, 1 sweep, 1 digest; sending twice for same date sends 1 email"
+  deliverable: node-cron triggers (Asia/Kolkata) enqueue pg-boss jobs per D31/D55 (sweep 05:30, discover 12:30 and 18:30, bhavcopy 07:30 then digest; one job per slot key); fake clock via vi.useFakeTimers(); `pnpm ce serve`
+  done_when: "one simulated day triggers 1 nightly discover sweep (05:30 IST), 2 daytime discover runs (12:30 and 18:30 IST), 1 bhavcopy and 1 digest (07:30 IST); the D36 single-instance lock prevents overlap; pg-boss job expiry is longer than the longest stage, so 0 duplicate runs (count asserted); sending twice for same date sends 1 email"
+  # D55: restated by Milind (card, 25 Oct 12:50 IST, D31 schedule); the old "sending twice for same date sends 1 email" clause is kept.
   if_fails: OS scheduler (Windows Task Scheduler / cron) calling `pnpm ce run all`
   depends: [B-16]
 

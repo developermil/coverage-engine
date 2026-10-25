@@ -5,6 +5,10 @@ export const EXCHANGE_LOCK = 'exchange';
 const STALE_MS = 5 * 60_000;
 const HEARTBEAT_MS = 60_000;
 const IST_MS = 330 * 60_000;
+// Locks this process holds now (pid + started_at). `ce serve` runs every job in one process, so a row with our own PID is
+// stale only when it is not one of these (a crashed earlier run that had the same PID), never while a sibling job holds it.
+const heldHere = new Set<string>();
+const holdKey = (r: LockRow) => `${r.pid}:${r.startedAt.getTime()}`;
 
 export interface LockRow {
   name: string;
@@ -54,7 +58,7 @@ export function pidAlive(pid: number): boolean {
 
 /**
  * Takes the exchange lock or throws RunLockBusyError. A held lock is stale when its heartbeat is > 5 min old, or its
- * PID is dead on this host (a PID on another host is not checked).
+ * PID is dead on this host (a PID on another host is not checked), but never while this process holds it (D55).
  */
 export async function acquireRunLock(o: {
   repo: LockRepo;
@@ -72,18 +76,21 @@ export async function acquireRunLock(o: {
   if (!(await repo.insert(row))) {
     const held = await repo.get(EXCHANGE_LOCK);
     if (held) {
-      const stale = t.getTime() - held.heartbeatAt.getTime() > STALE_MS || (held.host === host && (held.pid === pid || !isAlive(held.pid)));
+      const ours = held.host === host && held.pid === pid && heldHere.has(holdKey(held));
+      const stale = !ours && (t.getTime() - held.heartbeatAt.getTime() > STALE_MS || (held.host === host && (held.pid === pid || !isAlive(held.pid))));
       if (!stale) throw new RunLockBusyError(held);
       if (!(await repo.replace(held, row))) throw new RunLockBusyError((await repo.get(EXCHANGE_LOCK)) ?? held);
       cleared = held;
     } else if (!(await repo.insert(row))) throw new RunLockBusyError((await repo.get(EXCHANGE_LOCK))!); // released in between
   }
+  heldHere.add(holdKey(row));
   const timer = heartbeatMs > 0 ? setInterval(() => void repo.heartbeat(row, now()).catch(() => {}), heartbeatMs) : null;
   timer?.unref();
   return {
     cleared,
     async release() {
       if (timer) clearInterval(timer);
+      heldHere.delete(holdKey(row));
       await repo.release(row);
     },
   };
