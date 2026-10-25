@@ -5,7 +5,7 @@ import { parseXbrlList } from '../src/sources/bse.ts';
 import { SourceBlockedError } from '../src/sources/http.ts';
 import { MemoryXbrlFetchRepo } from '../src/stages/memory-xbrl-fetch-repo.ts';
 import { ixbrlToInstance } from '../src/xbrl/ixbrl.ts';
-import { quarterEndBefore, runXbrlFetch, type XbrlBseSource } from '../src/stages/xbrl-fetch.ts';
+import { fetchQuarterXbrl, quarterEndBefore, runXbrlFetch, type XbrlBseSource } from '../src/stages/xbrl-fetch.ts';
 
 const load = (p: string) => readFileSync(new URL(`./fixtures/xbrl/${p}`, import.meta.url), 'utf8');
 const HDFC = load('bfsi/hdfcbank-2024-12-31-consolidated.xml');
@@ -252,5 +252,46 @@ describe('xbrl fetch stage (B-07b)', () => {
     expect(s.requests).toEqual([]);
     expect(repo.jobRuns.at(-1)).toMatchObject({ ok: false });
     expect(repo.rows.map((d) => d.xbrlStatus)).toEqual(['failed', null]); // the second filing is not tried
+  });
+});
+
+describe('xbrl fetch for one quarter of named stocks (B-27, ce run xbrl-fetch --stocks --quarter)', () => {
+  const stocks = [
+    { stockId: 1, nseSymbol: 'HDFCBANK', bseCode: '500180', sector: null },
+    { stockId: 2, nseSymbol: 'CIPLA', bseCode: '500087', sector: null },
+  ];
+  const lists = {
+    '500180': [{ periodEnd: '2024-12-31', url: 'https://www.bseindia.com/XBRLFILES/hdfc.xml', standalone: { url: 'https://www.bseindia.com/XBRLFILES/hdfc-sa.xml', ixbrlUrl: null } }],
+    '500087': [{ periodEnd: '2024-12-31', url: 'https://www.bseindia.com/XBRLFILES/cipla.xml' }],
+  };
+
+  it('never sends more than maxRequests BSE requests in all; a standalone file is skipped at the cap; a stored quarter costs 0', async () => {
+    const metrics = new MemoryMetricRepo();
+    const s = sources({ bseLists: lists, bseFiles: { 'https://www.bseindia.com/XBRLFILES/hdfc.xml': HDFC, 'https://www.bseindia.com/XBRLFILES/cipla.xml': CIPLA } });
+    const repo = new MemoryXbrlFetchRepo();
+    const r = await fetchQuarterXbrl({ repo, metrics, bse: s.bse, stocks, periodEnd: '2024-12-31', maxRequests: 2, log: () => {} });
+    expect(s.requests).toEqual(['api.bseindia.com', 'www.bseindia.com']); // HDFC list + consolidated; its standalone and CIPLA wait
+    expect(r.outcomes).toEqual([
+      { name: 'HDFCBANK', status: 'ingested', rows: expect.any(Number), note: 'standalone file not fetched: BSE request cap 2 reached' },
+      { name: 'CIPLA', status: 'failed', rows: 0, note: 'BSE request cap 2 reached' },
+    ]);
+    expect(r.requests).toEqual({ 'api.bseindia.com': 1, 'www.bseindia.com': 1 });
+    expect(metrics.rows.every((m) => m.stockId === 1 && m.sourceDocId === null)).toBe(true);
+    expect(repo.jobRuns).toEqual([expect.objectContaining({ stage: 'xbrl', ok: false, nIn: 2, nOut: 1 })]);
+
+    const again = await fetchQuarterXbrl({ repo, metrics, bse: s.bse, stocks: stocks.slice(0, 1), periodEnd: '2024-12-31', maxRequests: 2, log: () => {} });
+    expect(again.outcomes).toEqual([{ name: 'HDFCBANK', status: 'stored', rows: 0, note: null }]);
+    expect(s.requests).toHaveLength(2);
+  });
+
+  it('a quarter not in the scrip list is failed with its period; a block is thrown after the job is logged', async () => {
+    const s = sources({ bseLists: { '500180': [] } });
+    const repo = new MemoryXbrlFetchRepo();
+    const r = await fetchQuarterXbrl({ repo, metrics: new MemoryMetricRepo(), bse: s.bse, stocks: stocks.slice(0, 1), periodEnd: '2024-12-31', maxRequests: 6, log: () => {} });
+    expect(r.outcomes).toEqual([{ name: 'HDFCBANK', status: 'failed', rows: 0, note: 'no results XBRL listed for 2024-12-31' }]);
+
+    const blocked: XbrlBseSource = { listResultsXbrl: async () => Promise.reject(new SourceBlockedError(403, 'https://api.bseindia.com/x', 'blocked')), downloadXbrl: async () => '' };
+    await expect(fetchQuarterXbrl({ repo, metrics: new MemoryMetricRepo(), bse: blocked, stocks, periodEnd: '2024-12-31', maxRequests: 6, log: () => {} })).rejects.toThrow(SourceBlockedError);
+    expect(repo.jobRuns.at(-1)).toMatchObject({ ok: false, nOut: 0 });
   });
 });

@@ -21,6 +21,7 @@ export interface AnalysisKey {
 
 export interface AnalysisRow extends AnalysisKey {
   documentId: number;
+  layer?: 'core' | 'client'; // B-27: client rows have scope = tenant id; default core
   output: unknown;
   tokensIn: number;
   tokensOut: number;

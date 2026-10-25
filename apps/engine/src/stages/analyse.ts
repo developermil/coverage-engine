@@ -5,6 +5,7 @@ import type { JobLog, JobRunResult, StageReport } from './job-log.ts';
 
 export interface AnalyseDoc {
   id: number;
+  stockId: number;
   sha256: string;
   docType: DocType;
   stock: { name: string; nseSymbol: string | null };

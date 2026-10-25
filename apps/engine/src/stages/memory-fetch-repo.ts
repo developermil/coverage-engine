@@ -11,8 +11,10 @@ export class MemoryFetchRepo extends MemoryJobLog implements FetchRepo {
   add(doc: Omit<FetchDoc, 'id'>): void {
     this.rows.push({ ...doc, id: this.rows.length + 1, status: 'discovered', sha256: null, blobPath: null, error: null, dupOfId: null });
   }
-  async listToFetch({ first, includeLinked }: { first?: number; includeLinked?: boolean }): Promise<FetchDoc[]> {
-    const candidates = this.rows.filter((r) => !NOT_FETCHED.includes(r.docType) && (includeLinked || r.dupOfId === null)).slice(0, first ?? Infinity);
+  async listToFetch({ first, includeLinked, ids }: { first?: number; includeLinked?: boolean; ids?: number[] }): Promise<FetchDoc[]> {
+    const candidates = this.rows
+      .filter((r) => !NOT_FETCHED.includes(r.docType) && (ids ? ids.includes(r.id) : includeLinked || r.dupOfId === null))
+      .slice(0, first ?? Infinity);
     return candidates.filter((r) => r.status === 'discovered').map(({ id, stockId, source, sourceId, docType, url, filedAt }) => ({ id, stockId, source, sourceId, docType, url, filedAt }));
   }
   async markFetched(id: number, blob: { sha256: string; blobPath: string }): Promise<void> {

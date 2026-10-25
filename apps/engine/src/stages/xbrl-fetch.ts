@@ -157,3 +157,84 @@ export async function runXbrlFetch(opts: {
   if (stop) throw stop;
   return { jobRunId, ...result, failed: failures.length, skipped, rows, requests };
 }
+
+export interface QuarterStock {
+  stockId: number;
+  nseSymbol: string | null;
+  bseCode: string | null;
+  sector: string | null;
+}
+
+export interface QuarterOutcome {
+  name: string;
+  status: 'stored' | XbrlStatus;
+  rows: number;
+  note: string | null;
+}
+
+/**
+ * B-27 check: one quarter's XBRL for named stocks, whether or not a RESULTS row exists (source_doc_id null). Sends at most
+ * `maxRequests` BSE requests in all (lists + files): at the cap, a lender's standalone file is not fetched (noted) and the
+ * stocks left are failed. A quarter already stored costs 0 requests. A block is thrown after the job is logged.
+ */
+export async function fetchQuarterXbrl(opts: {
+  repo: JobLog;
+  metrics: MetricRepo;
+  bse: XbrlBseSource;
+  stocks: QuarterStock[];
+  periodEnd: string;
+  maxRequests: number;
+  log?: (m: string) => void;
+}): Promise<{ outcomes: QuarterOutcome[]; requests: Record<string, number> }> {
+  const { repo, metrics, bse, periodEnd, maxRequests, log = console.warn } = opts;
+  const jobRunId = await repo.startJob('xbrl');
+  const requests: Record<string, number> = {};
+  const total = () => Object.values(requests).reduce((a, b) => a + b, 0);
+  const capNote = `BSE request cap ${maxRequests} reached`;
+  const send = (host: string) => {
+    if (total() >= maxRequests) throw new Error(capNote);
+    requests[host] = (requests[host] ?? 0) + 1;
+  };
+  const outcomes: QuarterOutcome[] = [];
+  let stop: unknown;
+  for (const s of opts.stocks) {
+    const name = s.nseSymbol ?? s.bseCode ?? `stock ${s.stockId}`;
+    if (await metrics.hasXbrl(s.stockId, new Date(`${periodEnd}T00:00:00Z`))) {
+      outcomes.push({ name, status: 'stored', rows: 0, note: null });
+      continue;
+    }
+    try {
+      if (!s.bseCode) throw new Error('no BSE code');
+      send('api.bseindia.com');
+      const q = (await bse.listResultsXbrl(s.bseCode)).find((x) => x.periodEnd === periodEnd);
+      if (!q) throw new Error(`no results XBRL listed for ${periodEnd}`);
+      send('www.bseindia.com');
+      const xmls = [await bse.downloadXbrl(q)];
+      let note: string | null = null;
+      if (q.standalone && lacksNpaRatios(xmls[0]!, s.sector)) {
+        if (total() >= maxRequests) note = `standalone file not fetched: ${capNote}`;
+        else {
+          send('www.bseindia.com');
+          xmls.push(await bse.downloadXbrl(q.standalone));
+        }
+      }
+      const r = await ingestXbrl({ repo: metrics, stockId: s.stockId, sourceDocId: null, xmls, industry: s.sector ?? undefined, log });
+      outcomes.push(r.kind === 'written' ? { name, status: 'ingested', rows: r.rows, note } : { name, status: 'skipped', rows: 0, note: r.reason });
+    } catch (err) {
+      outcomes.push({ name, status: 'failed', rows: 0, note: message(err) });
+      if (isStop(err)) {
+        stop = err;
+        break;
+      }
+    }
+  }
+  const failed = outcomes.filter((o) => o.status === 'failed');
+  await repo.finishJob(jobRunId, {
+    ok: failed.length === 0,
+    nIn: opts.stocks.length,
+    nOut: outcomes.filter((o) => o.status === 'ingested').length,
+    error: failed.length ? `${failed.length} failed: ${failed.map((o) => `${o.name} ${periodEnd}: ${o.note}`).join('; ')}` : null,
+  });
+  if (stop) throw stop;
+  return { outcomes, requests };
+}

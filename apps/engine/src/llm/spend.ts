@@ -59,3 +59,25 @@ export class PrismaSpendRepo implements SpendRepo {
     await this.db.llmSpendDaily.upsert({ where: { date: d }, create: { date: d, costInr: inr }, update: { costInr: { increment: inr } } });
   }
 }
+
+/**
+ * B-27 per-run budget: the cap applies to this run's spend only (today's other spend does not count against it), while
+ * every call is still added to the day's table so the digest footer and later runs see it.
+ */
+export class RunSpendRepo implements SpendRepo {
+  private readonly day: SpendRepo;
+  private spent = 0;
+
+  constructor(day: SpendRepo) {
+    this.day = day;
+  }
+
+  async spentInr() {
+    return this.spent;
+  }
+
+  async addInr(date: string, inr: number) {
+    this.spent += inr;
+    await this.day.addInr(date, inr);
+  }
+}

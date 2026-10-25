@@ -96,4 +96,13 @@ describe('fetch stage (B-05)', () => {
     expect(await runFetch({ ...s, first: 2 })).toMatchObject({ nIn: 0, nOut: 0, bytesDownloaded: 0 });
     expect(s.downloads).toEqual(['a', 'b']);
   });
+
+  it('--ids fetches only those discovered documents (linked ones too, OTHER never); a second run fetches 0', async () => {
+    const s = setup({ a: pdf('a'), b: pdf('b'), c: pdf('c') }, [['a', 'RESULTS'], ['x', 'OTHER'], ['b', 'TRANSCRIPT'], ['c', 'RESULTS']]);
+    s.repo.rows[2]!.dupOfId = 1;
+    expect(await runFetch({ ...s, ids: [2, 3, 4] })).toMatchObject({ ok: true, nIn: 2, nOut: 2 });
+    expect(await runFetch({ ...s, ids: [2, 3, 4] })).toMatchObject({ nIn: 0, nOut: 0, bytesDownloaded: 0 });
+    expect(s.downloads).toEqual(['b', 'c']);
+    expect(s.repo.rows.map((d) => d.status)).toEqual(['discovered', 'discovered', 'fetched', 'fetched']);
+  });
 });

@@ -29,7 +29,7 @@ export class PrismaAnalyseStageRepo extends PrismaJobLog implements AnalyseStage
     });
     return rows.map((d) => {
       this.meta.set(d.id, { stockId: d.stockId, filedAt: d.filedAt, textRef: d.extraction!.textRef });
-      return { id: d.id, sha256: d.sha256!, docType: d.docType, stock: { name: d.stock.name, nseSymbol: d.stock.nseSymbol } };
+      return { id: d.id, stockId: d.stockId, sha256: d.sha256!, docType: d.docType, stock: { name: d.stock.name, nseSymbol: d.stock.nseSymbol } };
     });
   }
 
