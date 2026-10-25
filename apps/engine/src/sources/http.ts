@@ -44,6 +44,17 @@ export class SourceCoolingError extends Error {
   }
 }
 
+/**
+ * D66 `--no-cooldown`: one per capped live run, shared by all its clients. The first 403 on any of them is thrown at once
+ * (no cool-down, no retry) and every later request of the run fails fast, unsent.
+ */
+export class BlockStop {
+  blocked: SourceBlockedError | undefined;
+}
+
+/** PoliteClient options for a capped run: no D25 cool-down; the first 403 stops the run. */
+export const noCooldown = (stop: BlockStop): Partial<PoliteClientOptions> => ({ cooldown: { hosts: [], ms: 0, maxPerRun: 0 }, stop });
+
 export interface PoliteClientOptions {
   userAgent: string;
   minIntervalMs: number; // 2000 = 0.5 req/s
@@ -59,6 +70,8 @@ export interface PoliteClientOptions {
    * and starts another cool-down. After `maxPerRun` cool-downs (one client = one job run) the host fails fast.
    */
   cooldown?: { hosts: string[]; ms: number; maxPerRun: number };
+  /** D66: shared run stop (see BlockStop). */
+  stop?: BlockStop;
   /** Keep the cookies responses set (name=value only) and send them back on this client's later requests (NSE warm-up, D25). */
   cookies?: boolean;
   /** 'manual' = a 3xx is not followed but thrown as a RedirectError, so the caller counts and checks each hop (D61). */
@@ -101,7 +114,8 @@ export interface GetOptions {
 }
 
 export class PoliteClient {
-  private readonly opts: Required<PoliteClientOptions>;
+  private readonly opts: Required<Omit<PoliteClientOptions, 'stop'>>;
+  private readonly stop: BlockStop | undefined;
   private readonly queues = new Map<string, Promise<unknown>>();
   private lastAt = -Infinity; // the latest send slot handed out, across hosts
   private readonly hostLastAt = new Map<string, number>();
@@ -111,7 +125,8 @@ export class PoliteClient {
   private readonly sent = new Map<string, number>(); // host → requests actually sent, retries included
   private readonly jar = new Map<string, { value: string; expiresAt: number | null }>(); // cookie name → value (only when opts.cookies)
 
-  constructor(opts: PoliteClientOptions) {
+  constructor({ stop, ...opts }: PoliteClientOptions) {
+    this.stop = stop;
     this.opts = {
       fetch: (input, init) => fetch(input, init),
       lenientFetch,
@@ -182,6 +197,10 @@ export class PoliteClient {
           attempt--;
           continue;
         }
+        if (err instanceof SourceBlockedError && this.stop) {
+          this.stop.blocked ??= err;
+          throw err;
+        }
         if (err instanceof SourceBlockedError && cooldown && this.opts.cooldown.hosts.includes(new URL(url).host)) {
           const cooled = this.startCooldown(new URL(url).host, err.ref);
           if (!cooled || cooledRetried) throw err;
@@ -223,6 +242,10 @@ export class PoliteClient {
 
   private async paced(url: string, headers: Record<string, string>, lenient: boolean): Promise<Response> {
     const host = new URL(url).host;
+    const stopped = this.stop?.blocked;
+    if (stopped) {
+      throw new SourceCoolingError(host, stopped.ref, `run stopped after the first 403 (${new URL(stopped.url).host}, ref ${stopped.ref ?? 'none'}; --no-cooldown); not sent`);
+    }
     if (this.exhausted.has(host)) {
       const ref = this.exhausted.get(host);
       throw new SourceCoolingError(host, ref, `source cooling: ${host} used ${this.opts.cooldown.maxPerRun} cool-downs this run; not sent`);

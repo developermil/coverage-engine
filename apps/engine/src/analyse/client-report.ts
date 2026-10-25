@@ -47,8 +47,9 @@ export function renderAnswersMarkdown(sections: ClientCardSection[], header = ''
       const answer = a.status === 'answered' ? a.answer! : `${STATUS_TEXT[a.status]}${a.reason ? ` — ${a.reason}` : ''}`;
       out.push(`| ${i + 1} | ${cell(a.question)} | ${cell(answer)} | ${a.page ?? ''} | ${a.quote ? `“${cell(a.quote)}”` : ''} | ${figs} |  |`);
     });
-    if (s.facts.length || s.droppedFacts) {
-      out.push('', `Display-only facts (D52, never a quant input): ${s.facts.map((f) => `${f.label} ${f.value} (p. ${f.page}: “${cell(f.quote)}”)`).join('; ') || 'none'}${s.droppedFacts ? ` · ${s.droppedFacts} dropped (quote failed)` : ''}`);
+    if (s.facts.length || s.droppedFacts || s.pagesSent !== undefined) {
+      const none = s.pagesSent === undefined ? 'none' : `none found in the ${s.pagesSent} pages sent (asked of NBFCs/HFCs only)`;
+      out.push('', `Display-only facts (D52, never a quant input): ${s.facts.map((f) => `${f.label} ${f.value} (p. ${f.page}: “${cell(f.quote)}”)`).join('; ') || none}${s.droppedFacts ? ` · ${s.droppedFacts} dropped (quote failed)` : ''}`);
     }
     out.push('');
   }

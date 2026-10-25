@@ -2,6 +2,7 @@ import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { parse } from 'yaml';
 import { z } from 'zod';
+import type { DocType } from '../sources/types.ts';
 import type { MetricName } from '../xbrl/parse.ts';
 import { outputZod } from './prompt.ts';
 import type { PromptSpec } from './types.ts';
@@ -23,6 +24,8 @@ export const FIGURE_METRICS = ['nii', 'pat_owners', 'interest_earned', 'interest
 /** The inputs a client prompt gets: the core prompt's inputs minus metrics, plus the core output and the questions. */
 export const CLIENT_INPUTS = ['stock.name', 'stock.nse_symbol', 'doc.text', 'core.output', 'questions'] as const;
 const PLACEHOLDER = /\{\{\s*([\w.]+)\s*(\|\s*json\s*)?\}\}/g;
+/** D66: the most pages a client prompt may send (the core prompt's max_input_pages is not changed by it). */
+export const CLIENT_MAX_INPUT_PAGES = 85;
 const CORE_ONLY = 'qual_signals is core-only: a client prompt cannot create or delete core signals (spec §8)';
 
 const Question = z.strictObject({
@@ -36,6 +39,9 @@ const ClientFile = z.strictObject({
   extends: z.string().min(1),
   version: z.number().int().positive(),
   max_output_tokens: z.number().int().positive().max(16000).optional(),
+  max_input_pages: z.number().int().positive().max(CLIENT_MAX_INPUT_PAGES).optional(),
+  // D66: per stock and quarter, the first of these doc types that exists is the one document the prompt reads
+  source_docs: z.array(z.enum(['RESULTS', 'ANNUAL_REPORT', 'TRANSCRIPT', 'INVESTOR_PPT'])).min(1).optional(),
   questions: z.array(Question).min(1),
   output_sections: z.array(z.enum(CLIENT_SECTIONS)).min(1),
   system: z.string().min(1),
@@ -48,7 +54,10 @@ export interface ClientPromptSpec {
   extends: string;
   questions: z.infer<typeof Question>[];
   sections: ClientSection[];
-  /** What the LLM client runs: tier, applies_to and max_input_pages of the core prompt; schema built from the questions. */
+  /** D66: doc types in order of preference, one document per stock and quarter (see chooseClientDocs); null = every applies_to doc. */
+  sourceDocs: DocType[] | null;
+  /** What the LLM client runs: the core prompt's tier; its applies_to and max_input_pages unless the file sets source_docs /
+   * max_input_pages (D66); schema built from the questions. */
   prompt: PromptSpec;
 }
 
@@ -103,16 +112,16 @@ export function parseClientPrompt(text: string, cores: PromptSpec[]): ClientProm
   const prompt: PromptSpec = {
     id: f.id,
     version: f.version,
-    appliesTo: core.appliesTo,
+    appliesTo: f.source_docs ?? core.appliesTo,
     modelTier: core.modelTier,
-    maxInputPages: core.maxInputPages,
+    maxInputPages: f.max_input_pages ?? core.maxInputPages,
     ...(f.max_output_tokens === undefined ? {} : { maxOutputTokens: f.max_output_tokens }),
     system: f.system,
     user: f.user,
     outputSchema: { type: 'object', additionalProperties: false, required: sections, properties: Object.fromEntries(sections.map((s) => [s, all[s]])) },
   };
   outputZod(prompt); // the built schema must convert
-  return { id: f.id, version: f.version, extends: f.extends, questions: f.questions, sections, prompt };
+  return { id: f.id, version: f.version, extends: f.extends, questions: f.questions, sections, sourceDocs: f.source_docs ?? null, prompt };
 }
 
 export const loadClientPrompt = (path: string, cores: PromptSpec[]) => {

@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { loadSourcesConfig, parseSourcesConfig } from '../src/config/sources.ts';
-import { PoliteClient, SourceBlockedError, SourceCoolingError } from '../src/sources/http.ts';
+import { BlockStop, noCooldown, PoliteClient, SourceBlockedError, SourceCoolingError } from '../src/sources/http.ts';
 
 const AKAMAI_403 = (ref: string) =>
   `<HTML><HEAD><TITLE>Access Denied</TITLE></HEAD><BODY>Reference&#32;&#35;${ref.replaceAll('.', '&#46;')}</BODY></HTML>`;
@@ -134,5 +134,29 @@ describe('config/sources.yaml cool-down', () => {
   it('defaults to 15 min and cap 2 when omitted', () => {
     const cfg = parseSourcesConfig('bse: {rps: 0.5, user_agent: ua}');
     expect(cfg.bse.cooldown).toEqual({ hosts: [], minutes: 15, max_per_run: 2 });
+  });
+});
+
+describe('--no-cooldown: the first 403 stops the run (D66)', () => {
+  it('a 403 is thrown at once (0 retries, no cool-down), and every later request of any client sharing the stop is not sent', async () => {
+    const stop = new BlockStop();
+    const calls: string[] = [];
+    const make = (answer: () => Response) =>
+      new PoliteClient({
+        userAgent: 'coverage-engine/test', minIntervalMs: 0, retries: 3, backoffMs: 1000, sleep: async () => undefined,
+        ...noCooldown(stop),
+        fetch: async (input) => (calls.push(String(input)), answer()),
+      });
+    const bse = make(() => new Response(AKAMAI_403('18.abc'), { status: 403 }));
+    const nse = make(() => new Response('ok'));
+    const err = await bse.get(API).catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(SourceBlockedError);
+    expect(calls).toEqual([API]);
+    expect(stop.blocked?.ref).toBe('18.abc');
+    expect(await bse.get(WWW).catch((e: unknown) => e)).toBeInstanceOf(SourceCoolingError);
+    const other = await nse.get('https://nsearchives.nseindia.com/x.pdf').catch((e: unknown) => e);
+    expect(other).toBeInstanceOf(SourceCoolingError);
+    expect((other as Error).message).toMatch(/run stopped after the first 403.*18\.abc.*not sent/);
+    expect(calls).toEqual([API]);
   });
 });

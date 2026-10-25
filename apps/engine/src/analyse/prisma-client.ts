@@ -35,7 +35,7 @@ export class PrismaClientDocRepo implements ClientDocRepo {
       if (seen.has(`${d.sha256}|${d.stockId}`)) continue;
       seen.add(`${d.sha256}|${d.stockId}`);
       this.textRefs.set(d.id, d.extraction!.textRef);
-      out.push({ id: d.id, stockId: d.stockId, sha256: d.sha256!, docType: d.docType, url: d.url, filedAt: d.filedAt, stock: { name: d.stock.name, nseSymbol: d.stock.nseSymbol, symbol: d.stock.nseSymbol ?? d.stock.bseCode ?? d.stock.isin } });
+      out.push({ id: d.id, stockId: d.stockId, sha256: d.sha256!, docType: d.docType, url: d.url, filedAt: d.filedAt, pages: d.pages, stock: { name: d.stock.name, nseSymbol: d.stock.nseSymbol, symbol: d.stock.nseSymbol ?? d.stock.bseCode ?? d.stock.isin } });
     }
     return out;
   }
