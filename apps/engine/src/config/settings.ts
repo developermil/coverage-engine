@@ -13,8 +13,18 @@ const LlmSettings = z.object({
   usd_inr: z.number().positive(),
   gst_factor: z.number().min(1),
   budget_inr_daily: z.number().positive(),
+  budget_inr_backfill: z.number().positive(), // the daily cap for a `--backfill` run (B-14)
 });
 export type LlmSettings = z.infer<typeof LlmSettings>;
+
+/** The cap for today's (IST) spend: the backfill override for a backfill run, the daily cap otherwise. */
+export const budgetFor = (s: LlmSettings, backfill: boolean) => (backfill ? s.budget_inr_backfill : s.budget_inr_daily);
+
+const DigestSettings = z.object({
+  max_cards: z.number().int().positive(),
+  card_threshold: z.number().positive(),
+  stale_days: z.number().int().positive(),
+});
 
 const Settings = z.object({ llm: LlmSettings });
 
@@ -27,4 +37,12 @@ export function loadLlmSettings(path: URL | string = DEFAULT_PATH): LlmSettings 
     if (!r.data.llm.prices_usd_per_mtok[m]) throw new Error(`config/settings.yaml: no price for model ${m}`);
   }
   return r.data.llm;
+}
+
+/** spec §6–§7: digest settings in config/settings.yaml. */
+export function loadDigestSettings(path: URL | string = DEFAULT_PATH): { maxCards: number; cardThreshold: number; staleDays: number } {
+  const r = z.object({ digest: DigestSettings }).safeParse(parse(readFileSync(path, 'utf8')));
+  if (!r.success) throw new Error(`config/settings.yaml: ${z.prettifyError(r.error)}`);
+  const d = r.data.digest;
+  return { maxCards: d.max_cards, cardThreshold: d.card_threshold, staleDays: d.stale_days };
 }

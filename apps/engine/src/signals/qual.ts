@@ -19,26 +19,157 @@ export const CoreSignalsSchema = z.array(
 );
 export type QualSignal = z.infer<typeof CoreSignalsSchema>[number];
 
-/** Compare text as it reads, not as the PDF lays it out: case, Unicode forms, quote/dash variants and whitespace are ignored. */
-export const normaliseForMatch = (s: string) =>
-  s
-    .normalize('NFKC')
-    .toLowerCase()
-    .replace(/[‘’`´]/g, "'")
-    .replace(/[“”]/g, '"')
-    .replace(/[‐‑‒–—―−]/g, '-')
-    .replace(/\s+/g, '');
+/** B-12: a quote that is not character-exact must still be this similar to one passage of the page (1 − edits / length). */
+export const MIN_MATCH_RATIO = 0.9;
+/** Words this long may differ by one edit (favorably / favourably); shorter words, every number and every negation must be exact. */
+const FUZZY_WORD_LEN = 6;
+/** D38: a quote this short says too little to be evidence unless it carries a number. */
+const MIN_QUOTE_WORDS = 6;
 
-/** spec §5: a qual signal stays only if its quote is in the extracted text of its page; the rest are dropped and counted. */
-export function verifyQuotes(signals: QualSignal[], textByPage: string[]): { kept: QualSignal[]; dropped: { signal: QualSignal; reason: string }[] } {
-  const kept: QualSignal[] = [];
+const normaliseChar = (c: string) =>
+  /\s/.test(c)
+    ? ''
+    : c
+        .normalize('NFKC')
+        .toLowerCase()
+        .replace(/[‘’`´]/g, "'")
+        .replace(/[“”]/g, '"')
+        .replace(/[‐‑‒–—―−]/g, '-');
+
+/** Compare text as it reads, not as the PDF lays it out: case, Unicode forms, quote/dash variants and whitespace are ignored. */
+export const normaliseForMatch = (s: string) => Array.from(s, normaliseChar).join('');
+
+/** The normalised text plus, for each of its characters, the index of the original character it came from. */
+function normaliseWithMap(s: string): { text: string; from: number[] } {
+  let text = '';
+  const from: number[] = [];
+  let i = 0;
+  for (const c of s) {
+    const n = normaliseChar(c);
+    text += n;
+    for (let k = 0; k < n.length; k++) from.push(i);
+    i += c.length;
+  }
+  return { text, from };
+}
+
+const NEGATIONS = new Set(['not', 'no', 'nor', 'never', 'neither', 'none', 'nil', 'without', 'cannot']);
+/** Words as read, hyphenated ones joined (re-estimation = reestimation). */
+const words = (s: string) => s.normalize('NFKC').toLowerCase().replace(/(\p{L})[-‐‑‒–—―−](\p{L})/gu, '$1$2').split(/[^\p{L}\p{N}]+/u).filter(Boolean);
+const numbers = (s: string) => normaliseForMatch(s).match(/\d+/g) ?? [];
+
+/** Fewest edits that turn `quote` into some passage of `text`, and where that passage starts and ends (Sellers 1980). */
+function bestPassage(quote: string, text: string): { edits: number; start: number; end: number } {
+  const m = quote.length;
+  let cost = Int32Array.from({ length: m + 1 }, (_, i) => i);
+  let from = new Int32Array(m + 1);
+  let best = { edits: m, start: 0, end: 0 };
+  for (let j = 1; j <= text.length; j++) {
+    const c2 = new Int32Array(m + 1);
+    const f2 = new Int32Array(m + 1);
+    f2[0] = j;
+    for (let i = 1; i <= m; i++) {
+      const sub = cost[i - 1]! + (quote[i - 1] === text[j - 1] ? 0 : 1);
+      const skipQuote = c2[i - 1]! + 1;
+      const skipText = cost[i]! + 1;
+      if (sub <= skipQuote && sub <= skipText) [c2[i], f2[i]] = [sub, from[i - 1]!];
+      else if (skipQuote <= skipText) [c2[i], f2[i]] = [skipQuote, f2[i - 1]!];
+      else [c2[i], f2[i]] = [skipText, from[i]!];
+    }
+    if (c2[m]! < best.edits) best = { edits: c2[m]!, start: f2[m]!, end: j };
+    cost = c2;
+    from = f2;
+  }
+  return best;
+}
+
+function withinOneEdit(a: string, b: string): boolean {
+  if (Math.abs(a.length - b.length) > 1) return false;
+  let i = 0;
+  let j = 0;
+  let edits = 0;
+  while (i < a.length && j < b.length) {
+    if (a[i] === b[j]) [i, j] = [i + 1, j + 1];
+    else {
+      if (++edits > 1) return false;
+      if (a.length > b.length) i++;
+      else if (b.length > a.length) j++;
+      else [i, j] = [i + 1, j + 1];
+    }
+  }
+  return edits + (a.length - i) + (b.length - j) <= 1;
+}
+
+/** Why a near passage still is not the quote: a number, a negation or a short word differs, or a long word by more than one edit. */
+function wordProblem(quote: string, passage: string): string | null {
+  if (numbers(quote).join(',') !== numbers(passage).join(',')) return `numbers differ (${numbers(quote).join(' ')} vs ${numbers(passage).join(' ')})`;
+  const negs = (t: string) => words(t).filter((w) => NEGATIONS.has(w)).join(' ');
+  if (negs(quote) !== negs(passage)) return `negation differs ("${negs(quote)}" vs "${negs(passage)}")`;
+  const tokens = new Set(words(passage));
+  for (const w of words(quote)) {
+    if (tokens.has(w)) continue;
+    if (w.length >= FUZZY_WORD_LEN && !/\d/.test(w) && [...tokens].some((t) => withinOneEdit(w, t))) continue;
+    return `word "${w}" not in the passage`;
+  }
+  return null;
+}
+
+export interface EvidenceMatch {
+  page: number; // where the quote was found; differs from the cited page by at most 1
+  ratio: number; // 1 = exact after normalisation
+}
+/** `model_quote`: the model's own words, kept on a fuzzy or ±1-page match for audit (D38); the digest shows only evidence_quote. */
+export type VerifiedSignal = QualSignal & { match: EvidenceMatch; model_quote?: string };
+
+/**
+ * spec §5 / I3 (B-12): a qual signal stays only if its quote is in the extracted text of its cited page or the page
+ * before or after it, exactly after normalisation or at ≥ MIN_MATCH_RATIO with every number, negation and short word
+ * exact. A kept signal carries the page it was found on and, for a fuzzy match, the page's own text as its quote
+ * (the model's quote moves to model_quote, as on a ±1-page match). Quotes under 6 words without a number are dropped (D38).
+ * The rest are dropped with a reason, for the count in the digest footer.
+ */
+export function verifyQuotes(signals: QualSignal[], textByPage: string[]): { kept: VerifiedSignal[]; dropped: { signal: QualSignal; reason: string }[] } {
+  const kept: VerifiedSignal[] = [];
   const dropped: { signal: QualSignal; reason: string }[] = [];
   for (const signal of signals) {
-    const page = textByPage[signal.evidence_page - 1];
-    const quote = normaliseForMatch(signal.evidence_quote.trim().replace(/^(\.\.\.|…)|(\.\.\.|…)$/g, ''));
-    if (page === undefined) dropped.push({ signal, reason: `page ${signal.evidence_page} not in document (${textByPage.length} pages)` });
-    else if (!quote || !normaliseForMatch(page).includes(quote)) dropped.push({ signal, reason: `quote not found on page ${signal.evidence_page}` });
-    else kept.push(signal);
+    const cited = signal.evidence_page;
+    const raw = signal.evidence_quote.trim().replace(/^(\.\.\.|…)|(\.\.\.|…)$/g, '').trim();
+    const quote = normaliseForMatch(raw);
+    const pages = [cited, cited - 1, cited + 1].filter((p) => p >= 1 && p <= textByPage.length);
+    if (!pages.length) {
+      dropped.push({ signal, reason: `page ${cited} not in document (${textByPage.length} pages)` });
+      continue;
+    }
+    if (!quote) {
+      dropped.push({ signal, reason: 'empty quote' });
+      continue;
+    }
+    const nWords = raw.split(/\s+/).length;
+    if (nWords < MIN_QUOTE_WORDS && !/\d/.test(raw)) {
+      dropped.push({ signal, reason: `quote has ${nWords} words (< ${MIN_QUOTE_WORDS}) and no number` });
+      continue;
+    }
+    const exact = pages.find((p) => normaliseForMatch(textByPage[p - 1]!).includes(quote));
+    if (exact !== undefined) {
+      kept.push({ ...signal, evidence_page: exact, match: { page: exact, ratio: 1 }, ...(exact !== cited && { model_quote: signal.evidence_quote }) });
+      continue;
+    }
+    let best: { page: number; ratio: number; passage: string; problem: string | null } | null = null;
+    for (const p of pages) {
+      const page = textByPage[p - 1]!;
+      const { text, from } = normaliseWithMap(page);
+      const b = bestPassage(quote, text);
+      const ratio = 1 - b.edits / quote.length;
+      if (best && ratio <= best.ratio) continue;
+      const passage = b.end > b.start ? page.slice(from[b.start], from[b.end - 1]! + 1).replace(/\s+/g, ' ').trim() : '';
+      best = { page: p, ratio, passage, problem: wordProblem(raw, passage) };
+    }
+    if (best && best.ratio >= MIN_MATCH_RATIO && !best.problem) {
+      kept.push({ ...signal, evidence_page: best.page, evidence_quote: best.passage, match: { page: best.page, ratio: best.ratio }, model_quote: signal.evidence_quote });
+    } else {
+      const why = !best || best.ratio < MIN_MATCH_RATIO ? `best ratio ${(best?.ratio ?? 0).toFixed(2)} < ${MIN_MATCH_RATIO}` : best.problem;
+      dropped.push({ signal, reason: `quote not found on page ${pages.join('/')}: ${why}` });
+    }
   }
   return { kept, dropped };
 }

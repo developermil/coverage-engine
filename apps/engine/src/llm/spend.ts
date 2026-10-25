@@ -18,6 +18,18 @@ export function costInr(settings: LlmSettings, model: string, inputTokens: numbe
   return { inr: ((inputTokens * p.input + outputTokens * p.output) / 1e6) * settings.usd_inr * settings.gst_factor, priced };
 }
 
+/** Text sent to the model rarely tokenises at under 2 bytes a token (English ≈ 4, number-heavy filings ≈ 2.5–3). */
+const BYTES_PER_TOKEN_FLOOR = 2;
+
+/**
+ * I4 (B-14): the most the next call can cost: its input at ≤ 1 token per 2 bytes, plus max_output_tokens, which the API
+ * never exceeds. A call is sent only if today's spend plus this stays within the cap. D40: `maxOutputTokens` is the
+ * prompt's own cap when it has one.
+ */
+export function worstCaseInr(settings: LlmSettings, model: string, inputBytes: number, maxOutputTokens = settings.max_output_tokens): number {
+  return costInr(settings, model, Math.ceil(inputBytes / BYTES_PER_TOKEN_FLOOR), maxOutputTokens).inr;
+}
+
 export class MemorySpendRepo implements SpendRepo {
   readonly days = new Map<string, number>();
 

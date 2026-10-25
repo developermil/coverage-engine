@@ -1,8 +1,9 @@
 id: results_summary
-version: 1
+version: 2
 applies_to: [RESULTS, INVESTOR_PPT]
 model_tier: analysis
 max_input_pages: 40
+max_output_tokens: 4000
 system: |
   You are an Indian equity research associate. You read a company's quarterly results filing and report what an
   analyst needs to know. Use only the document. Numbers you mention must appear in the document; do not compute

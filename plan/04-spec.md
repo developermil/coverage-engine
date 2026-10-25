@@ -73,7 +73,7 @@ Defined in `packages/db/prisma/schema.prisma`; window and time-series queries us
 | `metric` | stock_id, period_end, metric_name, value, unit, source_doc_id, method (`xbrl/llm/computed`) — UNIQUE(stock_id, period_end, metric_name) |
 | `price_daily` | stock_id, date, close, volume |
 | `analysis` | id, document_id, doc_sha256, prompt_id, prompt_version, model, layer (`core/client`), scope (`'core'` or tenant id, NOT NULL), output JSONB, tokens_in, tokens_out, cost_inr — UNIQUE(doc_sha256, prompt_id, prompt_version, model, scope) |
-| `signal` | id, stock_id, rule_id, kind (`quant/qual`), severity 1–5, score, payload JSONB, evidence JSONB (doc_id, page, quote≤40 words), detected_at, digest_id |
+| `signal` | id, stock_id, rule_id, kind (`quant/qual`), severity 1–5, score, payload JSONB, evidence JSONB (doc_id, page, quote≤40 words), detected_at, digest_id, dedupe_key UNIQUE (D43) |
 | `digest` | id, for_date UNIQUE, html_ref, sent_email_at, sent_slack_at, n_cards, footer JSONB |
 | `job_run` | id, stage, started_at, ended_at, ok, n_in, n_out, error |
 | `llm_spend_daily` | date, cost_inr |
@@ -91,6 +91,7 @@ version: 3
 applies_to: [RESULTS, INVESTOR_PPT]
 model_tier: analysis          # analysis | triage
 max_input_pages: 40
+max_output_tokens: 4000       # optional, ≤ 16000; default llm.max_output_tokens (D40)
 system: |
   You are an Indian equity research associate...
 user: |
@@ -158,6 +159,7 @@ All YAML is parsed with `yaml` and validated with zod at load; a bad file fails 
 | `pnpm typecheck` | `tsc --noEmit` across the workspace |
 | `pnpm test` | vitest, offline (live project excluded) |
 | `pnpm test:live [filter]` | vitest project `live` (`*.live.test.ts`, needs network) |
+| `pnpm test:db` | vitest project `db` (`*.db.test.ts`) on database `ce_test` in the docker Postgres; not in `check` (D40) |
 | `pnpm db:up` / `pnpm db:down` | `docker compose up -d` / `docker compose down` |
 | `pnpm db:migrate` | `prisma migrate deploy` |
 | `pnpm ce <cmd>` | the CLI |

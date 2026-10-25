@@ -1,31 +1,34 @@
 // B-09 walking skeleton: `pnpm demo --stock <NSE symbol>`.
 // One stock end to end: 5 quarters of results XBRL → discover + fetch + extract the latest results PDF → results_summary
-// (cached by doc_sha256) → pat_surprise + quote-checked qual signals → plain HTML email to SMTP_USER.
-import { createHash } from 'node:crypto';
+// (cached by doc_sha256) → signals stage (pat_surprise + quote-checked qual signals) → HTML email to SMTP_USER.
 import { readFileSync } from 'node:fs';
 import { parseArgs } from 'node:util';
 import { createDb } from '@ce/db';
-import { analyseResults, type AnalyseOutcome } from './analyse/analyse.ts';
+import { analyseDocument, type AnalyseOutcome } from './analyse/analyse.ts';
 import { PrismaAnalysisRepo } from './analyse/prisma-repo.ts';
 import { LocalBlobStore } from './blob/local.ts';
 import { loadLlmSettings } from './config/settings.ts';
-import { renderDigestHtml, sendEmail, smtpFromEnv, type DigestSignal } from './digest/email.ts';
-import { extractPdf, type Extraction } from './extract/pdf.ts';
+import { buildDigest, type SignalRow } from './digest/build.ts';
+import { renderEmailHtml, sendEmail, smtpFromEnv } from './digest/email.ts';
+import { PdfExtractor } from './extract/pdf.ts';
 import { AnthropicLLMClient } from './llm/anthropic.ts';
 import { loadPrompt } from './llm/prompt.ts';
 import { istDate, PrismaSpendRepo } from './llm/spend.ts';
 import { ingestXbrl } from './metrics/ingest.ts';
 import { PrismaMetricRepo } from './metrics/prisma-repo.ts';
-import { loadSignalsConfig, PatSurpriseRule } from './signals/pat-surprise.ts';
-import { verifyQuotes } from './signals/qual.ts';
+import { loadSignalsConfig } from './signals/pat-surprise.ts';
 import { BseSource } from './sources/bse.ts';
 import { runDiscover } from './stages/discover.ts';
+import { runExtract } from './stages/extract.ts';
 import { runFetch } from './stages/fetch.ts';
 import { stopMessage, trapBlocks } from './stop.ts';
 import { PrismaLockRepo } from './stages/prisma-lock-repo.ts';
 import { acquireRunLock, type RunLock, staleNote } from './stages/run-lock.ts';
 import { PrismaDiscoverRepo } from './stages/prisma-discover-repo.ts';
+import { PrismaExtractRepo } from './stages/prisma-extract-repo.ts';
 import { PrismaFetchRepo } from './stages/prisma-fetch-repo.ts';
+import { PrismaSignalsRepo } from './stages/prisma-signals-repo.ts';
+import { runSignals } from './stages/signals.ts';
 import { parseWatchlistCsv } from './watchlist/csv.ts';
 import { PrismaStockRepo } from './watchlist/prisma-repo.ts';
 import { Watchlist } from './watchlist/watchlist.ts';
@@ -82,20 +85,21 @@ async function main(argv: string[]): Promise<number> {
     trap.rethrow();
     log(`fetch: ${fetched.nOut}/${fetched.nIn} fetched${fetched.error ? `, ${fetched.error}` : ''}`);
 
-    // 4. Extract every fetched results PDF (once per sha256); pick the one that goes with the latest XBRL filing.
-    const docs = await db.document.findMany({ where: { stockId: stock.id, docType: 'RESULTS', filedAt: { gte: since }, sha256: { not: null }, dupOfId: null }, orderBy: { filedAt: 'desc' } });
-    const bySha = new Map<string, Extraction>();
+    // 4. Extract the seed's fetched results PDFs through the extract stage (B-16b); read each sha256's pages once.
+    const seedDocs = { stockId: stock.id, docType: 'RESULTS', filedAt: { gte: since }, sha256: { not: null }, dupOfId: null } as const;
+    const seedIds = new Set((await db.document.findMany({ where: seedDocs, select: { id: true } })).map((d) => d.id));
+    const extractRepo = new PrismaExtractRepo(db);
+    const onlySeedExtract = Object.assign(Object.create(extractRepo) as PrismaExtractRepo, {
+      listToExtract: async () => (await extractRepo.listToExtract()).filter((d) => seedIds.has(d.id)),
+    });
+    const extracted = await runExtract({ repo: onlySeedExtract, extractor: new PdfExtractor(blobs), blobs, log });
+    log(`extract: ${extracted.nOut}/${extracted.nIn} extracted, ${extracted.needsOcr} need OCR${extracted.error ? `, ${extracted.error}` : ''}`);
+    const docs = await db.document.findMany({ where: { ...seedDocs, extraction: { isNot: null } }, include: { extraction: true }, orderBy: { filedAt: 'desc' } });
+    const bySha = new Map<string, { textByPage: string[]; needsOcr: boolean }>();
     for (const d of docs) {
-      let ex = bySha.get(d.sha256!);
-      if (!ex) {
-        ex = await extractPdf(await blobs.get(d.blobPath!), 'RESULTS');
-        bySha.set(d.sha256!, ex);
-      }
-      const json = Buffer.from(JSON.stringify(ex.textByPage));
-      const text = await blobs.put(createHash('sha256').update(json).digest('hex'), json);
-      const row = { textRef: text.path, needsOcr: ex.needsOcr, ocrUsed: false, confidence: ex.confidence };
-      await db.extraction.upsert({ where: { documentId: d.id }, create: { documentId: d.id, ...row }, update: row });
-      await db.document.update({ where: { id: d.id }, data: { pages: ex.textByPage.length, ...(d.status === 'fetched' ? { status: 'extracted' } : {}) } });
+      if (bySha.has(d.sha256!)) continue;
+      const textByPage = JSON.parse(Buffer.from(await blobs.get(d.extraction!.textRef)).toString('utf8')) as string[];
+      bySha.set(d.sha256!, { textByPage, needsOcr: d.extraction!.needsOcr });
     }
     const near = (d: (typeof docs)[number]) => Math.abs(d.filedAt.getTime() - latest.filedAt.getTime()) <= 2 * DAY;
     const usable = docs.filter((d) => !bySha.get(d.sha256!)!.needsOcr);
@@ -114,7 +118,7 @@ async function main(argv: string[]): Promise<number> {
     const failed: { url: string; error: string }[] = [];
     if (chosen) {
       log(`analyse: doc ${chosen.id} filed ${chosen.filedAt.toISOString()} (${bySha.get(chosen.sha256!)!.textByPage.length} pages) ${chosen.url}`);
-      outcome = await analyseResults({ llm, prompt, repo: new PrismaAnalysisRepo(db), doc: { id: chosen.id, sha256: chosen.sha256! }, stock, textByPage: bySha.get(chosen.sha256!)!.textByPage, prevMetrics: { period_end: prevEnd, ...prevMetrics }, log });
+      outcome = await analyseDocument({ llm, prompt, repo: new PrismaAnalysisRepo(db), doc: { id: chosen.id, sha256: chosen.sha256! }, stock, textByPage: bySha.get(chosen.sha256!)!.textByPage, prevMetrics: { period_end: prevEnd, ...prevMetrics }, log });
       const same = { stockId: stock.id, sha256: chosen.sha256 }; // D21: every row with these bytes shares the analysis
       if (outcome.kind === 'failed') {
         await db.document.updateMany({ where: same, data: { status: 'failed', error: outcome.error } });
@@ -126,38 +130,32 @@ async function main(argv: string[]): Promise<number> {
       failed.push({ url: d.url, error: d.error ?? 'failed' });
     }
 
-    // 6. Signals: pat_surprise from XBRL + qual signals whose quote is on their page.
-    const signals: DigestSignal[] = [];
-    const link = chosen?.url ?? latest.url;
-    const pat = new PatSurpriseRule(loadSignalsConfig().pat_surprise).evaluate(stock, metrics);
-    if (pat) {
-      const p = pat.payload;
-      signals.push({ stock: stock.nseSymbol, ruleId: pat.ruleId, kind: 'quant', severity: pat.severity, link, page: null, text: `PAT (owners) ${(p.growth * 100).toFixed(1)} % YoY: ₹${(p.current / 1e7).toFixed(0)} cr in the quarter to ${p.periodEnd} vs ₹${(p.previous / 1e7).toFixed(0)} cr to ${p.prevPeriodEnd} (XBRL)` });
-    }
-    log(`pat_surprise: ${pat ? `fired, ${(pat.payload.growth * 100).toFixed(1)} % YoY` : 'no signal'}`);
-    let dropped = 0;
-    if (outcome && outcome.kind !== 'failed' && chosen) {
-      const v = verifyQuotes(outcome.output.qual_signals, bySha.get(chosen.sha256!)!.textByPage);
-      dropped = v.dropped.length;
-      for (const d of v.dropped) log(`qual signal dropped: ${d.signal.type} p.${d.signal.evidence_page}: ${d.reason}`);
-      for (const s of v.kept) signals.push({ stock: stock.nseSymbol, ruleId: s.type, kind: 'qual', severity: s.severity, link, page: s.evidence_page, text: `${s.direction}: ${s.summary}`, quote: s.evidence_quote });
-    }
+    // 6. Signals through the signals stage (B-16c): pat_surprise from XBRL + qual signals whose quote is on their page.
+    const signalsRepo = new PrismaSignalsRepo(db, blobs);
+    const onlySeedSignals = Object.assign(Object.create(signalsRepo) as PrismaSignalsRepo, {
+      listAnalyses: async () => (chosen && outcome && outcome.kind !== 'failed' ? signalsRepo.listAnalyses({ stockIds: [stock.id], docSha256: chosen.sha256! }) : []),
+      listStocks: () => signalsRepo.listStocks({ stockIds: [stock.id] }),
+    });
+    const sig = await runSignals({ repo: onlySeedSignals, config: loadSignalsConfig(), log });
+    const signals = sig.rows.map((s) => ({ ruleId: s.ruleId, kind: s.kind, severity: s.severity, text: String(s.payload.text), link: s.evidence.url || latest.url, page: s.evidence.page, quote: s.evidence.quote }));
+    const dropped = sig.droppedQual;
+    log(`signals: ${sig.inserted} new of ${sig.nIn} (quant ${sig.quant}, qual ${sig.qual}; qual dropped ${dropped})`);
 
-    // 7. Digest row + signals, then the email.
+    // 7. Digest row (signals of this run attached to it), then the email.
     const forDate = istDate(new Date());
     const digest = await db.digest.upsert({ where: { forDate: new Date(`${forDate}T00:00:00Z`) }, create: { forDate: new Date(`${forDate}T00:00:00Z`) }, update: {} });
-    await db.signal.deleteMany({ where: { stockId: stock.id, digestId: digest.id } }); // a re-run replaces today's rows
-    await db.signal.createMany({
-      data: signals.map((s) => ({
-        stockId: stock.id, ruleId: s.ruleId, kind: s.kind, severity: s.severity, score: s.severity, digestId: digest.id,
-        payload: s.kind === 'quant' ? (pat?.payload ?? {}) : { text: s.text },
-        evidence: { doc_id: chosen?.id ?? null, url: s.link, page: s.page, quote: s.quote ?? null },
-      })),
-    });
+    await db.signal.updateMany({ where: { dedupeKey: { in: sig.rows.map((s) => s.dedupeKey) } }, data: { digestId: digest.id } });
     const newCalls = outcome?.calls ?? 0;
     const spentInr = await spend.spentInr(forDate);
-    const footer = { analysed: outcome && outcome.kind !== 'failed' ? 1 : 0, failed, needsOcr, spendInr: spentInr, capInr: settings.budget_inr_daily, droppedSignals: dropped, newLlmCalls: newCalls };
-    const html = renderDigestHtml({ forDate, signals, footer });
+    const footer = {
+      discovered: docs.length, analysed: outcome && outcome.kind !== 'failed' ? 1 : 0, failed: failed.map((x) => ({ label: `${stock.nseSymbol} RESULTS`, ...x })),
+      needsOcr: needsOcr.map((url) => ({ label: `${stock.nseSymbol} RESULTS`, url })), sourcesUnreachable: [], spendInr: spentInr, capInr: settings.budget_inr_daily,
+      staleDays: 100, staleStocks: [], backlog: 0, skippedPrompts: [], droppedSignals: dropped,
+    };
+    // D16: one DigestJSON → HTML; the demo always shows its one stock as a card (threshold 0)
+    const now = new Date();
+    const rows = signals.map((s): SignalRow => ({ ...s, stock: { symbol: stock.nseSymbol, name: stock.name }, detectedAt: now }));
+    const html = await renderEmailHtml(buildDigest({ forDate, now, signals: rows, footer, maxCards: 1, cardThreshold: 0 }));
     const sent = await sendEmail(smtp, `Coverage digest ${forDate}: ${stock.nseSymbol}, ${signals.length} signal(s)`, html);
     await db.digest.update({ where: { id: digest.id }, data: { sentEmailAt: new Date(), nCards: signals.length ? 1 : 0, footer } });
 

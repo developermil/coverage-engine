@@ -1,0 +1,74 @@
+import type { PrismaClient } from '@ce/db';
+import { SCORE_WINDOW_DAYS } from '../signals/score.ts';
+import type { SignalRow } from './build.ts';
+import type { DigestFooter } from './digest-json.ts';
+
+type Db = Pick<PrismaClient, 'signal' | 'document' | 'analysis' | 'jobRun' | 'stock' | 'metric' | 'llmSpendDaily'>;
+const DAY = 86_400_000;
+const ymd = (d: Date) => d.toISOString().slice(0, 10);
+const docLabel = (d: { docType: string; filedAt: Date; stock: { nseSymbol: string | null; bseCode: string | null } }) =>
+  `${d.stock.nseSymbol ?? d.stock.bseCode} ${d.docType} filed ${ymd(d.filedAt)}`;
+
+/**
+ * B-16: the digest's inputs from Postgres. Signals of the last 7 days (spec §5 window); footer lists are complete (every
+ * failed document, every needs_ocr document), counts are of the last 24 h before `now`.
+ */
+export async function loadDigestData(
+  db: Db,
+  o: { forDate: string; now: Date; capInr: number; skippedPrompts: string[]; staleDays: number },
+): Promise<{ signals: SignalRow[]; footer: DigestFooter }> {
+  const dayAgo = new Date(o.now.getTime() - DAY);
+  const rows = await db.signal.findMany({
+    where: { detectedAt: { gte: new Date(o.now.getTime() - SCORE_WINDOW_DAYS * DAY), lte: o.now } },
+    include: { stock: true },
+    orderBy: { id: 'asc' },
+  });
+  const signals = rows.map((s): SignalRow => {
+    const payload = (s.payload ?? {}) as Record<string, unknown>;
+    const ev = (s.evidence ?? {}) as Record<string, unknown>; // evidence.model_quote is never read (D38)
+    return {
+      stock: { symbol: s.stock.nseSymbol ?? s.stock.bseCode ?? s.stock.isin, name: s.stock.name },
+      ruleId: s.ruleId,
+      kind: s.kind,
+      severity: s.severity,
+      text: typeof payload.text === 'string' ? payload.text : s.ruleId,
+      link: typeof ev.url === 'string' ? ev.url : '',
+      page: typeof ev.page === 'number' ? ev.page : null,
+      quote: typeof ev.quote === 'string' ? ev.quote : null,
+      detectedAt: s.detectedAt,
+    };
+  });
+
+  const docInclude = { stock: { select: { nseSymbol: true, bseCode: true } } } as const;
+  const failed = await db.document.findMany({ where: { status: 'failed' }, include: docInclude, orderBy: { id: 'asc' } });
+  const ocr = await db.document.findMany({ where: { extraction: { needsOcr: true } }, include: docInclude, orderBy: { id: 'asc' } });
+  const discovered = await db.document.count({ where: { discoveredAt: { gte: dayAgo, lte: o.now } } });
+  const analysed = (await db.analysis.findMany({ where: { createdAt: { gte: dayAgo, lte: o.now } }, distinct: ['documentId'], select: { documentId: true } })).length;
+  const backlog = await db.document.count({ where: { status: 'extracted', extraction: { needsOcr: false } } });
+  const jobs = await db.jobRun.findMany({ where: { ok: false, startedAt: { gte: dayAgo, lte: o.now } }, orderBy: { id: 'asc' } });
+  const spend = await db.llmSpendDaily.findUnique({ where: { date: new Date(`${o.forDate}T00:00:00Z`) } });
+
+  const staleBefore = new Date(new Date(`${o.forDate}T00:00:00Z`).getTime() - o.staleDays * DAY);
+  const staleStocks: DigestFooter['staleStocks'] = [];
+  for (const s of await db.stock.findMany({ where: { active: true }, orderBy: { id: 'asc' } })) {
+    const last = await db.metric.findFirst({ where: { stockId: s.id, method: 'xbrl' }, orderBy: { periodEnd: 'desc' }, select: { periodEnd: true } });
+    if (!last || last.periodEnd < staleBefore) staleStocks.push({ symbol: s.nseSymbol ?? s.bseCode ?? s.isin, lastPeriodEnd: last ? ymd(last.periodEnd) : null });
+  }
+
+  return {
+    signals,
+    footer: {
+      discovered,
+      analysed,
+      failed: failed.map((d) => ({ label: docLabel(d), url: d.url, error: d.error ?? 'failed' })),
+      needsOcr: ocr.map((d) => ({ label: docLabel(d), url: d.url })),
+      sourcesUnreachable: jobs.map((j) => `${j.stage}: ${j.error ?? 'failed'}`),
+      spendInr: spend ? Number(spend.costInr) : 0,
+      capInr: o.capInr,
+      staleDays: o.staleDays,
+      staleStocks,
+      backlog,
+      skippedPrompts: o.skippedPrompts,
+    },
+  };
+}

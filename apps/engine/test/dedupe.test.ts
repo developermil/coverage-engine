@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { analyseResults, MemoryAnalysisRepo } from '../src/analyse/analyse.ts';
+import { analyseDocument, MemoryAnalysisRepo } from '../src/analyse/analyse.ts';
 import { FakeLLMClient } from '../src/llm/fake.ts';
 import { loadPrompt } from '../src/llm/prompt.ts';
 import { type DedupeDoc, duplicateAnalyses, linkDuplicates, runDedupe, toAnalyse } from '../src/stages/dedupe.ts';
@@ -73,7 +73,7 @@ describe('cross-source dedupe (B-19, D21, F8)', () => {
     const llm = new FakeLLMClient(Array.from({ length: 20 }, () => out));
     const analyses = new MemoryAnalysisRepo();
     for (const d of toAnalyse(repo.docs)) {
-      await analyseResults({ llm, prompt, repo: analyses, doc: { id: d.id, sha256: d.sha256! }, stock: { name: 'X', nseSymbol: 'X' }, textByPage: ['p'], prevMetrics: {}, log: () => {} });
+      await analyseDocument({ llm, prompt, repo: analyses, doc: { id: d.id, sha256: d.sha256! }, stock: { name: 'X', nseSymbol: 'X' }, textByPage: ['p'], prevMetrics: {}, log: () => {} });
     }
     expect(llm.calls).toBe(4); // r1, r2, t1, nse-only
     expect(duplicateAnalyses(repo.docs, analyses.rows)).toEqual([]);

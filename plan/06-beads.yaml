@@ -109,7 +109,7 @@
   deliverable: LLMClient (one provider) with zod validation; `results_summary` v1; `pat_surprise` rule; minimal HTML email via SMTP (nodemailer); `pnpm demo --stock X`
   done_when: "From fresh clone `pnpm demo --stock <seed>` backfills 5 quarters for that stock (needed for YoY) and delivers an email in ≤ 10 min containing ≥ 1 signal with a working source link; spend logged > 0"
   if_fails: split into B-09a (LLM+schema) and B-09b (email)
-  depends: [B-06, B-08]
+  depends: [B-05, B-06]
   gate_after: G1
 
 - id: B-10
@@ -188,7 +188,41 @@
   done_when: "Backfill 20 stocks × 2 quarters completes; digest renders with ≤ 20 cards, footer lists every failed doc (count equals SQL count); every document with needs_ocr=true appears in the digest footer (count equals SQL count); email HTML passes a 600 px width check"
   if_fails: plain-text digest
   depends: [B-14, B-15]
+  depends_on: [B-16a, B-16b, B-16c]   # D42: split; this full done_when is unchanged and closes only when all three are done and the live backfill runs
   gate_after: G2
+
+- id: B-16a
+  title: Digest renderer + footer (offline)
+  tier: P0   # D42: split from B-16
+  est_min: 60
+  req: [R8, R9, R11, R12]
+  spec: "§6"
+  deliverable: DigestJSON → react-email HTML cards, footer with failed docs/needs_ocr docs/sources/spend/stale; `pnpm ce digest`
+  done_when: "digest renders with ≤ 20 cards, footer lists every failed doc (count equals SQL count); every document with needs_ocr=true appears in the digest footer (count equals SQL count); email HTML passes a 600 px width check"
+  if_fails: plain-text digest
+  depends: [B-14]
+
+- id: B-16b
+  title: ce run extract stage
+  tier: P0   # D42: split from B-16
+  est_min: 45
+  req: [R4, R12]
+  spec: "§2, D22"
+  deliverable: apps/engine/src/stages/extract.ts + `pnpm ce run extract` (lifted out of demo.ts)
+  done_when: "fetched docs → extracted via the B-06 extractor, run twice is idempotent with counts asserted, needs_ocr flag set per D22, failures marked failed with error; offline fixtures"
+  if_fails: keep extraction inside demo.ts, backfill stays unwired
+  depends: [B-05, B-06]
+
+- id: B-16c
+  title: ce run signals stage
+  tier: P0   # D42: split from B-16
+  est_min: 60
+  req: [R6, R7]
+  spec: "§5, D5, D37, D38"
+  deliverable: apps/engine/src/stages/signals.ts + `pnpm ce run signals` (lifted out of demo.ts), unique key against duplicate signals
+  done_when: "analyses → qual signals only through the D37/D38 evidence matcher, quant signals only from XBRL/computed values per D5, re-run inserts 0 duplicate signals with count asserted, one test proves an LLM-supplied number never creates a quant signal"
+  if_fails: keep signal writing inside demo.ts, backfill stays unwired
+  depends: [B-12, B-16b]
 
 - id: B-17
   title: Scheduler + daily cycle + idempotent digest send

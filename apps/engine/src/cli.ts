@@ -1,8 +1,19 @@
 import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { dirname } from 'node:path';
 import { parseArgs } from 'node:util';
 import { createDb } from '@ce/db';
+import { runBackfill } from './backfill.ts';
+import { PrismaAnalysisRepo } from './analyse/prisma-repo.ts';
 import { LocalBlobStore } from './blob/local.ts';
+import { budgetFor, loadDigestSettings, loadLlmSettings } from './config/settings.ts';
+import { buildDigest } from './digest/build.ts';
+import { renderEmailHtml, widthProblems } from './digest/email.ts';
+import { loadDigestData } from './digest/prisma-repo.ts';
+import { PdfExtractor } from './extract/pdf.ts';
 import { g0LogRow, runG0 } from './gates/g0.ts';
+import { AnthropicLLMClient } from './llm/anthropic.ts';
+import { loadPromptRegistry } from './llm/prompt.ts';
+import { istDate, PrismaSpendRepo } from './llm/spend.ts';
 import { ingestXbrl } from './metrics/ingest.ts';
 import { PrismaMetricRepo } from './metrics/prisma-repo.ts';
 import { ingestPrices } from './prices/ingest.ts';
@@ -11,15 +22,22 @@ import { loadSourcesConfig } from './config/sources.ts';
 import { BseSource, bseClient, istDay, istDayStart, verifyWithLookback } from './sources/bse.ts';
 import { NseRefusedError, type NseRow, NseSource, nseClient } from './sources/nse.ts';
 import type { FilingSource } from './sources/types.ts';
+import { runAnalyse } from './stages/analyse.ts';
 import { duplicateAnalyses, runDedupe, toAnalyse } from './stages/dedupe.ts';
 import { runDiscover, runMarketDiscover, unionCoverage } from './stages/discover.ts';
+import { runExtract } from './stages/extract.ts';
 import { PrismaDedupeRepo } from './stages/prisma-dedupe-repo.ts';
 import { runFetch } from './stages/fetch.ts';
+import { PrismaAnalyseStageRepo } from './stages/prisma-analyse-repo.ts';
 import { PrismaLockRepo } from './stages/prisma-lock-repo.ts';
 import { acquireRunLock, exchangeJob, staleNote } from './stages/run-lock.ts';
 import { stopMessage } from './stop.ts';
 import { PrismaDiscoverRepo } from './stages/prisma-discover-repo.ts';
+import { PrismaExtractRepo } from './stages/prisma-extract-repo.ts';
 import { PrismaFetchRepo } from './stages/prisma-fetch-repo.ts';
+import { PrismaSignalsRepo } from './stages/prisma-signals-repo.ts';
+import { runSignals } from './stages/signals.ts';
+import { loadSignalsConfig } from './signals/pat-surprise.ts';
 import { parseAnalystCsv, parseWatchlistCsv } from './watchlist/csv.ts';
 import { PrismaStockRepo } from './watchlist/prisma-repo.ts';
 import { runValuation } from './valuation/valuation.ts';
@@ -51,9 +69,16 @@ const USAGE = `usage:
                                                        set and its duplicate count)
   ce run fetch [--first <N>] [--include-linked]       (non-OTHER docs not linked to another copy; --first: only the first
                                                        N by id; --include-linked: linked copies too, to verify links)
+  ce run extract                                      (fetched docs → text pages + needs_ocr; each sha256 parsed once)
+  ce run analyse [--backfill]                         (every prompts/**/*.yaml on the extracted docs it applies to; LLM calls;
+                                                       RESULTS > TRANSCRIPT > AR > other until the cap; --backfill: budget_inr_backfill)
+  ce run signals                                      (analyses → quote-checked qual signals; XBRL → quant; a re-run adds no duplicate)
   ce run xbrl <file.xml>...                          (results XBRL → metric; stock matched by scrip code)
   ce run prices [--date <YYYY-MM-DD>]                 (BSE bhavcopy of that IST day or the last trading day before)
   ce run valuation --date <YYYY-MM-DD>                (pe_ttm + market_cap from price_daily and metric)
+  ce digest [--date <YYYY-MM-DD>] [--out <file.html>]  (DigestJSON → HTML file, no send; default today IST, data/digests/<date>.html)
+  ce backfill --quarters <N>                          (discover from today − (N × 92 + 30) days → fetch → extract → analyse --backfill
+                                                       → signals → digest; stops at the first stage that is not ok)
   ce g0 --run <N>                                     (appends to handoffs/G0-runs.md)
   ce nse probe --date <YYYY-MM-DD>                    (B-19: homepage warm-up, then ≤ 3 all-company announcement calls:
                                                        that day, the day + the one before, and one symbol; prints the shape)`;
@@ -73,13 +98,16 @@ const OPTIONS = {
   nse: { type: 'string' }, bse: { type: 'string' }, isin: { type: 'string' }, name: { type: 'string' },
   since: { type: 'string' }, compare: { type: 'string' }, run: { type: 'string' }, first: { type: 'string' }, date: { type: 'string' },
   until: { type: 'string' }, save: { type: 'string' }, from: { type: 'string' }, source: { type: 'string' }, 'include-linked': { type: 'boolean' },
+  backfill: { type: 'boolean' }, out: { type: 'string' }, quarters: { type: 'string' },
 } as const;
 
 async function main(argv: string[]): Promise<number> {
   const { positionals, values } = parseArgs({ args: argv, allowPositionals: true, options: OPTIONS });
   const [group, cmd, arg] = positionals;
   if (group === 'nse' && cmd === 'probe') return nseProbe(values.date);
-  if (!['watchlist', 'run', 'g0', 'discover', 'nse', 'dedupe'].includes(group ?? '') || (!['g0', 'discover', 'dedupe'].includes(group!) && !cmd)) {
+  const groups = ['watchlist', 'run', 'g0', 'discover', 'nse', 'dedupe', 'digest', 'backfill'];
+  const noCmd = ['g0', 'discover', 'dedupe', 'digest', 'backfill'];
+  if (!groups.includes(group ?? '') || (!noCmd.includes(group!) && !cmd)) {
     console.error(USAGE);
     return 2;
   }
@@ -87,12 +115,89 @@ async function main(argv: string[]): Promise<number> {
   const db = createDb();
   const wl = new Watchlist(new PrismaStockRepo(db));
   try {
+    const blobs = new LocalBlobStore(process.env.BLOB_DIR || 'data/blobs');
+    // One function per stage, shared by `ce run <stage>`, `ce digest` and `ce backfill`; each returns ok.
+    const stage = {
+      discover: async (since: Date) => {
+        const r = await runDiscover({ source: new BseSource(), stocks: await wl.list(), repo: new PrismaDiscoverRepo(db), since });
+        console.error(`discover: job_run ${r.jobRunId} ok=${r.ok} listed=${r.nIn} inserted=${r.nOut} reclassified=${r.reclassified}${r.error ? ` error=${r.error}` : ''}`);
+        return r.ok;
+      },
+      fetch: async (first?: number, includeLinked?: boolean) => {
+        const bseHttp = bseClient();
+        const nseHttp = loadSourcesConfig().nse?.enabled ? nseClient() : null;
+        const sources: Record<string, FilingSource> = { bse: new BseSource(bseHttp), ...(nseHttp ? { nse: new NseSource(nseHttp) } : {}) };
+        const r = await runFetch({ repo: new PrismaFetchRepo(db), sources, blobs, first, includeLinked });
+        console.error(
+          `fetch: job_run ${r.jobRunId} ok=${r.ok} to_fetch=${r.nIn} fetched=${r.nOut} failed=${r.failed} ` +
+            `bytes_downloaded=${r.bytesDownloaded} bytes_written=${r.bytesWritten}${r.error ? ` error=${r.error}` : ''}`,
+        );
+        const hosts = [['www.bseindia.com', bseHttp], ['api.bseindia.com', bseHttp], ...NSE_HOSTS.map((h) => [h, nseHttp] as const)] as const;
+        console.log(hosts.map(([h, c]) => `${h} requests: ${c?.requests(h) ?? 0}`).join('; '));
+        await dedupe(db); // sha256 links need the bytes
+        return r.ok;
+      },
+      extract: async () => {
+        const r = await runExtract({ repo: new PrismaExtractRepo(db), extractor: new PdfExtractor(blobs), blobs });
+        console.error(`extract: job_run ${r.jobRunId} ok=${r.ok} to_extract=${r.nIn} extracted=${r.nOut} failed=${r.failed} needs_ocr=${r.needsOcr}`);
+        return r.ok;
+      },
+      analyse: async (backfill: boolean) => {
+        // Read on every run: a new or bumped YAML needs no code change (B-10); an invalid one is skipped and listed (D38).
+        const { prompts, skipped } = loadPromptRegistry();
+        const settings = loadLlmSettings();
+        const cap = budgetFor(settings, backfill); // B-14: both caps live in config/settings.yaml
+        const llm = new AnthropicLLMClient({ settings: { ...settings, budget_inr_daily: cap }, spend: new PrismaSpendRepo(db) });
+        const r = await runAnalyse({ prompts, skippedPrompts: skipped, llm, repo: new PrismaAnalyseStageRepo(db, blobs), analyses: new PrismaAnalysisRepo(db) });
+        console.error(`analyse: job_run ${r.jobRunId} ok=${r.ok} docs=${r.nIn} analysed=${r.nOut} llm_calls=${r.llmCalls}${r.error ? ` error=${r.error}` : ''}`);
+        for (const [p, c] of Object.entries(r.byPrompt)) console.error(`  ${p}: new=${c.new} cached=${c.cached} failed=${c.failed}`);
+        console.error(`  prompt files skipped: ${r.skippedPrompts.length}`);
+        console.error(`  cap ₹${cap}${backfill ? ' (backfill)' : ''}; backlog (deferred, budget): ${r.backlog}`);
+        for (const x of r.skippedPrompts) console.error(`    WARNING: ${x}`);
+        return r.ok;
+      },
+      signals: async () => {
+        const r = await runSignals({ repo: new PrismaSignalsRepo(db, blobs), config: loadSignalsConfig() });
+        console.error(`signals: job_run ${r.jobRunId} ok=${r.ok} candidates=${r.nIn} inserted=${r.inserted} qual=${r.qual} quant=${r.quant} qual_dropped=${r.droppedQual}${r.error ? ` error=${r.error}` : ''}`);
+        return r.ok;
+      },
+      digest: async (date?: string, outFile?: string) => {
+        // B-16: one DigestJSON (D16) → react-email HTML; written to a file, never sent here (B-17 sends)
+        const forDate = date ?? istDate(new Date());
+        const now = date ? new Date(`${forDate}T07:30:00+05:30`) : new Date();
+        const ds = loadDigestSettings();
+        const { signals, footer } = await loadDigestData(db, { forDate, now, capInr: loadLlmSettings().budget_inr_daily, skippedPrompts: loadPromptRegistry().skipped, staleDays: ds.staleDays });
+        const digest = buildDigest({ forDate, now, signals, footer, ...ds });
+        const html = await renderEmailHtml(digest);
+        const out = outFile ?? `data/digests/${forDate}.html`;
+        mkdirSync(dirname(out), { recursive: true });
+        writeFileSync(out, html);
+        const width = widthProblems(html);
+        console.error(`digest ${forDate}: cards=${digest.cards.length} overflow=${digest.overflow.length} failed=${footer.failed.length} needs_ocr=${footer.needsOcr.length} backlog=${footer.backlog} width_problems=${width.length} -> ${out}`);
+        for (const w of width) console.error(`  WARNING width: ${w}`);
+        return width.length === 0;
+      },
+    };
+    const exit = (ok: boolean) => (ok ? 0 : 1);
+
     if (group === 'run' && cmd === 'discover') {
       if (!/^\d{4}-\d{2}-\d{2}$/.test(values.since ?? '')) throw new WatchlistError('--since YYYY-MM-DD is required');
-      const since = new Date(`${values.since}T00:00:00+05:30`);
-      const r = await runDiscover({ source: new BseSource(), stocks: await wl.list(), repo: new PrismaDiscoverRepo(db), since });
-      console.error(`discover: job_run ${r.jobRunId} ok=${r.ok} listed=${r.nIn} inserted=${r.nOut} reclassified=${r.reclassified}${r.error ? ` error=${r.error}` : ''}`);
-      return r.ok ? 0 : 1;
+      return exit(await stage.discover(new Date(`${values.since}T00:00:00+05:30`)));
+    }
+    if (group === 'digest') {
+      if (values.date !== undefined && !/^\d{4}-\d{2}-\d{2}$/.test(values.date)) throw new WatchlistError('--date must be YYYY-MM-DD');
+      return exit(await stage.digest(values.date, values.out));
+    }
+    if (group === 'backfill') {
+      // D41 (6) / D42: discover → fetch → extract → analyse (backfill cap) → signals → digest; stops at the first stage not ok.
+      const quarters = Number(values.quarters);
+      if (!(Number.isInteger(quarters) && quarters > 0)) throw new WatchlistError('--quarters <N> is required');
+      return exit(
+        await runBackfill({
+          quarters, now: new Date(), discover: stage.discover, fetch: () => stage.fetch(), extract: stage.extract,
+          analyse: () => stage.analyse(true), signals: stage.signals, digest: () => stage.digest(),
+        }),
+      );
     }
     if (group === 'discover') {
       if (values.since !== undefined && !/^\d{4}-\d{2}-\d{2}$/.test(values.since)) throw new WatchlistError('--since must be YYYY-MM-DD');
@@ -132,20 +237,11 @@ async function main(argv: string[]): Promise<number> {
     if (group === 'run' && cmd === 'fetch') {
       const first = values.first === undefined ? undefined : Number(values.first);
       if (first !== undefined && !(Number.isInteger(first) && first > 0)) throw new WatchlistError('--first must be a positive integer');
-      const blobs = new LocalBlobStore(process.env.BLOB_DIR || 'data/blobs');
-      const bseHttp = bseClient();
-      const nseHttp = loadSourcesConfig().nse?.enabled ? nseClient() : null;
-      const sources: Record<string, FilingSource> = { bse: new BseSource(bseHttp), ...(nseHttp ? { nse: new NseSource(nseHttp) } : {}) };
-      const r = await runFetch({ repo: new PrismaFetchRepo(db), sources, blobs, first, includeLinked: values['include-linked'] });
-      console.error(
-        `fetch: job_run ${r.jobRunId} ok=${r.ok} to_fetch=${r.nIn} fetched=${r.nOut} failed=${r.failed} ` +
-          `bytes_downloaded=${r.bytesDownloaded} bytes_written=${r.bytesWritten}${r.error ? ` error=${r.error}` : ''}`,
-      );
-      const hosts = [['www.bseindia.com', bseHttp], ['api.bseindia.com', bseHttp], ...NSE_HOSTS.map((h) => [h, nseHttp] as const)] as const;
-      console.log(hosts.map(([h, c]) => `${h} requests: ${c?.requests(h) ?? 0}`).join('; '));
-      await dedupe(db); // sha256 links need the bytes
-      return r.ok ? 0 : 1;
+      return exit(await stage.fetch(first, values['include-linked']));
     }
+    if (group === 'run' && cmd === 'extract') return exit(await stage.extract());
+    if (group === 'run' && cmd === 'analyse') return exit(await stage.analyse(values.backfill === true));
+    if (group === 'run' && cmd === 'signals') return exit(await stage.signals());
     if (group === 'run' && cmd === 'xbrl') {
       const files = positionals.slice(2);
       if (files.length === 0) throw new WatchlistError('ce run xbrl <file.xml>...');
@@ -232,6 +328,11 @@ async function main(argv: string[]): Promise<number> {
     console.error(USAGE);
     return 2;
   } catch (err) {
+    const stop = stopMessage(err); // billing/auth/budget: one line, no retry
+    if (stop) {
+      console.error(stop);
+      return 1;
+    }
     if (err instanceof WatchlistError || (err instanceof Error && err.message.startsWith('watchlist CSV'))) {
       console.error(`error: ${err.message}`);
       return 1;

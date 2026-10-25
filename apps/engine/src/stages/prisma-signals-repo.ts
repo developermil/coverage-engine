@@ -1,0 +1,79 @@
+import type { PrismaClient } from '@ce/db';
+import type { BlobStore } from '../blob/types.ts';
+import type { MetricRow, StoredMetricName } from '../metrics/repo.ts';
+import type { NewSignal, SignalAnalysis, SignalsRepo } from './signals.ts';
+import { PrismaJobLog } from './prisma-job-log.ts';
+
+type Db = Pick<PrismaClient, 'jobRun' | 'analysis' | 'document' | 'stock' | 'metric' | 'signal'>;
+const DAY = 86_400_000;
+/** SEBI LODR: results within 45 days of the quarter end, Q4 within 60. */
+const REPORTED_WITHIN_DAYS = 60;
+
+export class PrismaSignalsRepo extends PrismaJobLog implements SignalsRepo {
+  protected declare readonly db: Db;
+  private readonly blobs: BlobStore;
+  private readonly textRefs = new Map<number, string>();
+
+  constructor(db: Db, blobs: BlobStore) {
+    super(db);
+    this.blobs = blobs;
+  }
+
+  /** Per (doc bytes, prompt) the highest version (latest row on a tie), once per stock holding those bytes (D21). */
+  async listAnalyses(opts: { stockIds?: number[]; docSha256?: string } = {}): Promise<SignalAnalysis[]> {
+    const rows = await this.db.analysis.findMany({
+      where: { scope: 'core', ...(opts.docSha256 && { docSha256: opts.docSha256 }) },
+      orderBy: [{ promptVersion: 'desc' }, { id: 'desc' }],
+    });
+    const latest = new Map<string, (typeof rows)[number]>();
+    for (const a of rows) if (!latest.has(`${a.docSha256}|${a.promptId}`)) latest.set(`${a.docSha256}|${a.promptId}`, a);
+    const out: SignalAnalysis[] = [];
+    for (const a of [...latest.values()].sort((x, y) => x.id - y.id)) {
+      const docs = await this.db.document.findMany({
+        where: { sha256: a.docSha256, extraction: { isNot: null }, ...(opts.stockIds && { stockId: { in: opts.stockIds } }) },
+        include: { extraction: true },
+        orderBy: { id: 'asc' },
+      });
+      const seen = new Set<number>();
+      for (const d of docs) {
+        if (seen.has(d.stockId)) continue;
+        seen.add(d.stockId);
+        this.textRefs.set(d.id, d.extraction!.textRef);
+        out.push({ analysisId: a.id, stockId: d.stockId, docId: d.id, url: d.url, output: a.output });
+      }
+    }
+    return out;
+  }
+
+  async textByPage(a: SignalAnalysis): Promise<string[]> {
+    return JSON.parse(Buffer.from(await this.blobs.get(this.textRefs.get(a.docId)!)).toString('utf8')) as string[];
+  }
+
+  async listStocks(opts: { stockIds?: number[] } = {}): Promise<{ id: number; label: string }[]> {
+    const rows = await this.db.stock.findMany({ where: { active: true, ...(opts.stockIds && { id: { in: opts.stockIds } }) }, orderBy: { id: 'asc' } });
+    return rows.map((s) => ({ id: s.id, label: s.nseSymbol ?? s.bseCode ?? s.isin }));
+  }
+
+  async listMetrics(stockId: number): Promise<MetricRow[]> {
+    const rows = await this.db.metric.findMany({ where: { stockId, metricName: 'pat_owners' } });
+    return rows.map((r) => ({ stockId: r.stockId, periodEnd: r.periodEnd, metricName: r.metricName as StoredMetricName, value: Number(r.value), unit: r.unit, sourceDocId: r.sourceDocId, method: r.method }));
+  }
+
+  async resultsLink(stockId: number, periodEnd: string): Promise<{ docId: number; url: string } | null> {
+    const end = new Date(`${periodEnd}T00:00:00+05:30`);
+    const d = await this.db.document.findFirst({
+      where: { stockId, docType: 'RESULTS', filedAt: { gt: end, lte: new Date(end.getTime() + (REPORTED_WITHIN_DAYS + 1) * DAY) } },
+      orderBy: { filedAt: 'asc' },
+    });
+    return d ? { docId: d.id, url: d.url } : null;
+  }
+
+  async insertSignals(rows: NewSignal[]): Promise<number> {
+    if (!rows.length) return 0;
+    const { count } = await this.db.signal.createMany({
+      data: rows.map((r) => ({ dedupeKey: r.dedupeKey, stockId: r.stockId, ruleId: r.ruleId, kind: r.kind, severity: r.severity, score: r.score, payload: r.payload as object, evidence: r.evidence })),
+      skipDuplicates: true, // UNIQUE(dedupe_key)
+    });
+    return count;
+  }
+}

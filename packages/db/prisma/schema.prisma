@@ -167,6 +167,7 @@ model Signal {
   evidence   Json?
   detectedAt DateTime   @default(now()) @map("detected_at") @db.Timestamptz
   digestId   Int?       @map("digest_id")
+  dedupeKey  String?    @unique @map("dedupe_key") // B-16c: a re-run of the signals stage inserts no duplicate (NULL on rows written before it)
 
   stock  Stock   @relation(fields: [stockId], references: [id])
   digest Digest? @relation(fields: [digestId], references: [id])
