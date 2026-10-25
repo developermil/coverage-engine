@@ -1,0 +1,143 @@
+import { createHash } from 'node:crypto';
+import type { BlobStore } from '../blob/types.ts';
+import { linkLetter } from '../extract/link-letter.ts';
+import { HttpError, PoliteClient, SourceBlockedError, SourceCoolingError, type PoliteClientOptions } from '../sources/http.ts';
+import type { JobLog, StageReport } from './job-log.ts';
+
+/** A BSE TRANSCRIPT filing with a text layer, whose link outcome is not known yet (or failed). */
+export interface LinkLetterDoc {
+  id: number;
+  stockId: number;
+  source: string;
+  sourceId: string;
+  filedAt: Date;
+  textRef: string;
+}
+
+/** transcript = the filing is the transcript itself; fetched = its linked PDF is stored; link_only = listed in the footer. */
+export type LinkStatus = 'transcript' | 'fetched' | 'link_only' | 'failed';
+
+export interface LinkFetchRepo extends JobLog {
+  /** `extracted`/`analysed` BSE TRANSCRIPT documents (not needs_ocr) whose link_status is null or failed, by id. */
+  listLinkPending(): Promise<LinkLetterDoc[]>;
+  markLink(id: number, status: LinkStatus, error: string | null): Promise<void>;
+  /**
+   * The fetched transcript as its own document (upsert on source + source_id): source 'link', source_id
+   * `<letter source>:<letter source_id>`, same stock and filed_at, status fetched, link_of_id = the letter (D23).
+   */
+  addLinked(letter: LinkLetterDoc, d: { url: string; sha256: string; blobPath: string }): Promise<void>;
+}
+
+/** GETs a company's URL. One PoliteClient per host (D23); `requests` counts sends by host. */
+export interface LinkFetcher {
+  get(url: string): Promise<Uint8Array>;
+  requests(): Record<string, number>;
+}
+
+export const companyHost = (url: string) => new URL(url).host;
+
+/** The digest footer's reason for a letter whose transcript is not stored ("link only", D23); null = nothing to list. */
+export function linkOnlyReason(status: string | null, error: string | null): string | null {
+  if (status === 'link_only') return error ?? 'link only';
+  if (status === 'failed') return `failed, retried next run: ${error ?? 'failed'}`;
+  return null;
+}
+
+/** D23: one PoliteClient per company host, each ≤ 0.5 req/s with the configured honest UA; no cool-down (a 403 stops the run). */
+export class PoliteLinkFetcher implements LinkFetcher {
+  private readonly clients = new Map<string, PoliteClient>();
+  private readonly opts: PoliteClientOptions;
+
+  constructor(opts: PoliteClientOptions) {
+    this.opts = opts;
+  }
+
+  get(url: string): Promise<Uint8Array> {
+    const host = companyHost(url);
+    const client = this.clients.get(host) ?? new PoliteClient(this.opts);
+    this.clients.set(host, client);
+    return client.get(url, { Accept: 'application/pdf' });
+  }
+
+  requests(): Record<string, number> {
+    return Object.fromEntries([...this.clients].map(([h, c]) => [h, c.requests(h)]));
+  }
+}
+
+export interface LinkFetchReport extends StageReport {
+  transcripts: number;
+  linkOnly: number;
+  failed: number;
+  requests: Record<string, number>; // by company host
+}
+
+const isStop = (err: unknown) => err instanceof SourceBlockedError || err instanceof SourceCoolingError;
+const message = (err: unknown) => (err instanceof Error ? err.message : String(err));
+/** A definite answer from the company's server (404, 410, …): the link is dead, so "link only". 5xx/network = failed, retried. */
+const isDeadLink = (err: unknown) => err instanceof HttpError && err.status >= 400 && err.status < 500;
+
+/**
+ * B-11b (D23): each BSE TRANSCRIPT filing's extracted text is read once. A link letter's one printed PDF URL (linkLetter) is
+ * fetched once, no other link followed; a PDF is stored by sha256 as its own TRANSCRIPT document (the extract stage takes it
+ * from there) and the letter is marked fetched, so analyse reads the transcript, not the letter. No URL, several, a dead link
+ * or a non-PDF answer: link_only with the reason (digest footer). A 5xx or network error is failed (retried next run, listed).
+ * A 403 stops the run: the job is logged, then the error is thrown.
+ */
+export async function runLinkFetch(opts: { repo: LinkFetchRepo; blobs: BlobStore; fetcher: LinkFetcher; log?: (m: string) => void }): Promise<LinkFetchReport> {
+  const { repo, blobs, fetcher, log = console.warn } = opts;
+  const jobRunId = await repo.startJob('links');
+  const docs = await repo.listLinkPending();
+  let nOut = 0;
+  let transcripts = 0;
+  let linkOnly = 0;
+  const failures: string[] = [];
+  let stop: unknown;
+  for (const doc of docs) {
+    try {
+      const pages = JSON.parse(Buffer.from(await blobs.get(doc.textRef)).toString('utf8')) as string[];
+      const ll = linkLetter(pages);
+      if (ll.kind === 'transcript') {
+        await repo.markLink(doc.id, 'transcript', null);
+        transcripts++;
+        continue;
+      }
+      if (ll.kind === 'link_only') {
+        await repo.markLink(doc.id, 'link_only', ll.urls.length ? `${ll.reason}: ${ll.urls.join(', ')}` : ll.reason);
+        linkOnly++;
+        continue;
+      }
+      let bytes: Uint8Array;
+      try {
+        bytes = await fetcher.get(ll.url);
+      } catch (err) {
+        if (!isDeadLink(err) || isStop(err)) throw err;
+        await repo.markLink(doc.id, 'link_only', message(err));
+        linkOnly++;
+        continue;
+      }
+      const head = Buffer.from(bytes.subarray(0, 12)).toString('latin1');
+      if (!head.startsWith('%PDF-')) {
+        await repo.markLink(doc.id, 'link_only', `not a PDF (starts ${JSON.stringify(head)}): ${ll.url}`);
+        linkOnly++;
+        continue;
+      }
+      const sha256 = createHash('sha256').update(bytes).digest('hex');
+      const { path } = await blobs.put(sha256, bytes);
+      await repo.addLinked(doc, { url: ll.url, sha256, blobPath: path });
+      await repo.markLink(doc.id, 'fetched', null);
+      nOut++;
+    } catch (err) {
+      await repo.markLink(doc.id, 'failed', message(err));
+      failures.push(`#${doc.id}: ${message(err)}`);
+      log(`links: #${doc.id} failed: ${message(err)}`);
+      if (isStop(err)) {
+        stop = err;
+        break;
+      }
+    }
+  }
+  const result = { ok: failures.length === 0, nIn: docs.length, nOut, error: failures.length ? `${failures.length} failed: ${failures.join('; ')}` : null };
+  await repo.finishJob(jobRunId, result);
+  if (stop) throw stop;
+  return { jobRunId, ...result, transcripts, linkOnly, failed: failures.length, requests: fetcher.requests() };
+}

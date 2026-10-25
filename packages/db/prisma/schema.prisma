@@ -80,10 +80,15 @@ model Document {
   dupOfId      Int?      @map("dup_of_id") // B-19: the copy of this filing that is analysed (same sha256, or a near-dup on the other exchange)
   xbrlStatus   String?   @map("xbrl_status") // B-07b (RESULTS only): ingested | skipped | failed; null = not fetched yet
   xbrlError    String?   @map("xbrl_error")
+  linkStatus   String?   @map("link_status") // B-11b (BSE TRANSCRIPT only, D23): transcript | fetched | link_only | failed; null = not read yet
+  linkError    String?   @map("link_error")
+  linkOfId     Int?      @map("link_of_id") // B-11b: on a source 'link' document, the BSE link letter that printed its URL
 
   stock      Stock       @relation(fields: [stockId], references: [id])
   dupOf      Document?   @relation("DupOf", fields: [dupOfId], references: [id])
   dups       Document[]  @relation("DupOf")
+  linkOf     Document?   @relation("LinkOf", fields: [linkOfId], references: [id])
+  linked     Document[]  @relation("LinkOf")
   extraction Extraction?
   analyses   Analysis[]
   metrics    Metric[]
@@ -92,6 +97,7 @@ model Document {
   @@index([status])
   @@index([sha256])
   @@index([dupOfId])
+  @@index([linkOfId])
   @@map("document")
 }
 

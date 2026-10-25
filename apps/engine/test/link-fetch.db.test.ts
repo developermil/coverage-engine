@@ -1,0 +1,80 @@
+import { mkdtempSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { createHash } from 'node:crypto';
+import { createDb, type PrismaClient } from '@ce/db';
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { LocalBlobStore } from '../src/blob/local.ts';
+import { loadDigestData } from '../src/digest/prisma-repo.ts';
+import { HttpError } from '../src/sources/http.ts';
+import { runLinkFetch, type LinkFetcher } from '../src/stages/link-fetch.ts';
+import { PrismaAnalyseStageRepo } from '../src/stages/prisma-analyse-repo.ts';
+import { PrismaLinkFetchRepo } from '../src/stages/prisma-link-fetch-repo.ts';
+
+// `pnpm test:db` only: real Postgres, database ce_test, migrated by scripts/test-db.ts.
+let db: PrismaClient;
+
+beforeAll(async () => {
+  const url = new URL(process.env.DATABASE_URL ?? '');
+  if (url.pathname !== '/ce_test') throw new Error(`db tests truncate tables; refusing to run on ${url.pathname.slice(1) || '(none)'}, only ce_test`);
+  db = createDb();
+  await db.$executeRawUnsafe('TRUNCATE stock, document, extraction, job_run RESTART IDENTITY CASCADE');
+});
+afterAll(async () => {
+  await db?.$disconnect();
+});
+
+const HP_URL = 'https://www.hindustanpetroleum.com/documents/pdf/Post-Earning-Concall-Transcript-Q1FY2627.pdf';
+const PDF = new TextEncoder().encode('%PDF-1.7 the transcript');
+
+describe('link-letter fetch on Postgres (B-11b)', () => {
+  it('stores the linked transcript as a fetched doc whose link_of_id is the BSE letter; analyse skips the letter; link only is in the footer; a re-run fetches 0', async () => {
+    const blobs = new LocalBlobStore(mkdtempSync(join(tmpdir(), 'ce-links-')));
+    const stock = await db.stock.create({ data: { isin: 'INE094A01015', name: 'Hindustan Petroleum Corporation Limited', nseSymbol: 'HINDPETRO', bseCode: '500104' } });
+    const filedAt = new Date('2026-07-29T18:00:00+05:30');
+    const letter = async (sourceId: string, text: string, source = 'bse') => {
+      const json = Buffer.from(JSON.stringify([text]));
+      const { path } = await blobs.put(createHash('sha256').update(json).digest('hex'), json);
+      const sha = createHash('sha256').update(sourceId).digest('hex');
+      return db.document.create({
+        data: { stockId: stock.id, source, sourceId, docType: 'TRANSCRIPT', url: `https://www.bseindia.com/${sourceId}.pdf`, filedAt, sha256: sha, status: 'extracted', extraction: { create: { textRef: path } } },
+      });
+    };
+    const hp = await letter('hp-1', `Sub: Transcript of the earnings call\n${HP_URL}\nKindly take the same on record.`);
+    const lt = await letter('lt-1', 'Sub: Transcript\navailable at https://investors.larsentoubro.com/Transcripts-Archives.aspx');
+    await letter('nse-1', `Sub: Transcript\n${HP_URL}`, 'nse'); // D23: BSE letters only
+
+    const sent: string[] = [];
+    const fetcher: LinkFetcher = {
+      async get(url) {
+        sent.push(url);
+        if (url !== HP_URL) throw new HttpError(404, url, `HTTP 404 from ${url}`);
+        return PDF;
+      },
+      requests: () => ({ 'www.hindustanpetroleum.com': sent.length }),
+    };
+    const repo = new PrismaLinkFetchRepo(db);
+    const r = await runLinkFetch({ repo, blobs, fetcher });
+    expect(r).toMatchObject({ ok: true, nIn: 2, nOut: 1, linkOnly: 1 });
+    expect(sent).toEqual([HP_URL]);
+
+    const sha = createHash('sha256').update(PDF).digest('hex');
+    const linked = await db.document.findMany({ where: { source: 'link' } });
+    expect(linked).toMatchObject([{ stockId: stock.id, sourceId: 'bse:hp-1', docType: 'TRANSCRIPT', url: HP_URL, sha256: sha, status: 'fetched', linkOfId: hp.id, filedAt }]);
+    expect(await blobs.exists(sha)).toBe(true);
+    expect((await db.document.findUniqueOrThrow({ where: { id: hp.id } })).linkStatus).toBe('fetched');
+
+    // analyse reads the transcript (once extracted), not the letter it came from
+    const toAnalyse = await new PrismaAnalyseStageRepo(db, blobs).listToAnalyse(['TRANSCRIPT']);
+    expect(toAnalyse.map((d) => d.id)).not.toContain(hp.id);
+    expect(toAnalyse.map((d) => d.id)).toContain(lt.id);
+
+    const { footer } = await loadDigestData(db, { forDate: '2026-07-30', now: new Date('2026-07-30T07:30:00+05:30'), capInr: 100, skippedPrompts: [], staleDays: 120 });
+    expect(footer.linkOnly).toEqual([{ label: expect.stringContaining('HINDPETRO'), url: lt.url, reason: 'no PDF URL on the company domain: https://investors.larsentoubro.com/Transcripts-Archives.aspx' }]);
+
+    const again = await runLinkFetch({ repo, blobs, fetcher });
+    expect(again).toMatchObject({ nIn: 0, nOut: 0 });
+    expect(sent).toHaveLength(1);
+    expect(await db.document.count({ where: { source: 'link' } })).toBe(1);
+  });
+});

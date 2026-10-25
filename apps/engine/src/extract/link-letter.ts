@@ -19,8 +19,12 @@ const NOT_COMPANY = /(^|\.)(bseindia\.com|nseindia\.com|sebi\.gov\.in|nsdl\.co\.
 export function linkLetter(pages: string[]): LinkLetter {
   const text = pages.join('\n');
   if (pages.length > MAX_PAGES && text.length >= MAX_CHARS) return { kind: 'transcript' };
-  // A URL the PDF layout wrapped after a '/' continues on the next line.
-  const joined = text.replace(/(https?:\/\/\S*\/)[ \t]*\r?\n[ \t]*(?=\S)/g, '$1');
+  // A URL the PDF layout wrapped continues on the next line: after a '/', before a '/', or mid-word when the next line is one
+  // token ending in .pdf (B-11b: ADANIPORTS and COFORGE letters).
+  const joined = text
+    .replace(/(https?:\/\/\S*\/)[ \t]*\r?\n[ \t]*(?=\S)/g, '$1')
+    .replace(/(https?:\/\/\S+)[ \t]*\r?\n[ \t]*(?=\/\S)/g, '$1')
+    .replace(/(https?:\/\/\S+)(?<!\.pdf)[ \t]*\r?\n[ \t]*(\S+\.pdf)[ \t]*(?=\r?\n|$)/gi, '$1$2');
   const urls = [...new Set([...joined.matchAll(/(?:https?:\/\/|www\.)[^\s<>"')\]]+/gi)].map((m) => m[0].replace(/[.,;:]+$/, '')))];
   const company = urls.filter((u) => {
     try {

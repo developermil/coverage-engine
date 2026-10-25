@@ -23,6 +23,7 @@ export async function runBackfill(o: {
   discover: (since: Date) => Promise<boolean>;
   fetch: () => Promise<boolean>;
   extract: () => Promise<boolean>;
+  links: () => Promise<boolean>; // B-11b: after extract, so a fetched transcript is extracted before analyse
   analyse: () => Promise<boolean>;
   signals: () => Promise<boolean>;
   digest: () => Promise<boolean>;
@@ -32,7 +33,7 @@ export async function runBackfill(o: {
   const since = backfillSince(o.now, o.quarters);
   log(`backfill: ${o.quarters} quarter(s), discover since ${istDate(since)} (IST)`);
   const withFailures: string[] = [];
-  for (const [name, run] of [['discover', () => o.discover(since)], ['fetch', o.fetch], ['extract', o.extract], ['analyse', o.analyse], ['signals', o.signals]] as const) {
+  for (const [name, run] of [['discover', () => o.discover(since)], ['fetch', o.fetch], ['extract', o.extract], ['links', o.links], ['analyse', o.analyse], ['signals', o.signals]] as const) {
     try {
       if (!(await run())) withFailures.push(name);
     } catch (err) {

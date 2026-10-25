@@ -73,6 +73,12 @@ describe('ce doctor (B-18, invariants I1–I7)', () => {
     expect((await doctor(data)).checks.find((c) => c.id === 'I1')).toMatchObject({ ok: true });
   });
 
+  it('I1 leaves out a link letter whose transcript was fetched (B-11b): its transcript is analysed instead', async () => {
+    const data = clean();
+    data.documents.push({ id: 12, docType: 'TRANSCRIPT', status: 'extracted', discoveredAt: new Date(NOW.getTime() - 48 * H), needsOcr: false, linkStatus: 'fetched' });
+    expect((await doctor(data)).checks.find((c) => c.id === 'I1')).toMatchObject({ ok: true });
+  });
+
   it('reports keys as set / not set without printing them, and today\'s spend vs the cap', async () => {
     const r = await runDoctor({ repo: new MemoryDoctorRepo(clean(), new Map([[1, PAGES]])), now: NOW, caps, env: { ANTHROPIC_API_KEY: 'sk-ant-secret', SMTP_USER: '' } });
     expect(r.lines).toContain('keys: ANTHROPIC_API_KEY set; SMTP_USER not set; SMTP_PASS not set');

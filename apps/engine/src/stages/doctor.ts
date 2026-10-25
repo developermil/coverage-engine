@@ -3,7 +3,7 @@ import { normaliseForMatch } from '../signals/qual.ts';
 
 /** The rows `ce doctor` reads (projections; all of them, which is fine at pilot scale). */
 export interface DoctorData {
-  documents: { id: number; docType: string; status: string; discoveredAt: Date; needsOcr: boolean; dupOfId?: number | null }[];
+  documents: { id: number; docType: string; status: string; discoveredAt: Date; needsOcr: boolean; dupOfId?: number | null; linkStatus?: string | null }[];
   analyses: { id: number; docSha256: string; promptId: string | null; promptVersion: number | null; model: string | null; scope: string }[];
   signals: { id: number; stockId: number; kind: string; severity: number; payload: unknown; evidence: unknown }[];
   metrics: { stockId: number; periodEnd: Date; method: string }[];
@@ -51,9 +51,9 @@ export async function runDoctor(opts: {
   const check = (id: string, problems: string[]): DoctorCheck => ({ id, ok: problems.length === 0, problems });
 
   // I1: every document reaches analysed or failed within 24 h. Not counted: OTHER (never fetched), needs_ocr (extracted and
-  // listed in the footer, D22), a linked copy (dup_of_id set, B-19: fetch skips it), a type no shipped prompt applies to (D48, e.g. CONCALL_AUDIO before B-22). A backlog left by the budget (D39) older than 24 h is a violation, as it should be.
+  // listed in the footer, D22), a linked copy (dup_of_id set, B-19: fetch skips it), a link letter whose transcript was fetched (B-11b: analyse reads the transcript), a type no shipped prompt applies to (D48, e.g. CONCALL_AUDIO before B-22). A backlog left by the budget (D39) older than 24 h is a violation, as it should be.
   const i1 = d.documents
-    .filter((x) => !TERMINAL.has(x.status) && x.docType !== 'OTHER' && (!analysedDocTypes || analysedDocTypes.has(x.docType)) && !x.needsOcr && x.dupOfId == null && x.discoveredAt.getTime() < now.getTime() - DAY)
+    .filter((x) => !TERMINAL.has(x.status) && x.docType !== 'OTHER' && (!analysedDocTypes || analysedDocTypes.has(x.docType)) && !x.needsOcr && x.dupOfId == null && x.linkStatus !== 'fetched' && x.discoveredAt.getTime() < now.getTime() - DAY)
     .map((x) => `document ${x.id} (${x.docType}) ${x.status} since ${x.discoveredAt.toISOString()}`);
 
   // I2: every analysis has prompt_id, prompt_version and model.

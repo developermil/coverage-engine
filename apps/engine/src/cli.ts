@@ -19,7 +19,7 @@ import { ingestXbrl } from './metrics/ingest.ts';
 import { PrismaMetricRepo } from './metrics/prisma-repo.ts';
 import { ingestPrices } from './prices/ingest.ts';
 import { PrismaPriceRepo } from './prices/prisma-repo.ts';
-import { loadSourcesConfig } from './config/sources.ts';
+import { intervalMs, loadSourcesConfig } from './config/sources.ts';
 import { BseSource, bseClient, istDay, istDayStart, verifyWithLookback } from './sources/bse.ts';
 import { NseRefusedError, type NseRow, NseSource, nseClient, nseSession } from './sources/nse.ts';
 import type { FilingSource } from './sources/types.ts';
@@ -30,6 +30,8 @@ import { runExtract } from './stages/extract.ts';
 import { PrismaDedupeRepo } from './stages/prisma-dedupe-repo.ts';
 import { runFetch } from './stages/fetch.ts';
 import { runXbrlFetch } from './stages/xbrl-fetch.ts';
+import { PoliteLinkFetcher, runLinkFetch } from './stages/link-fetch.ts';
+import { PrismaLinkFetchRepo } from './stages/prisma-link-fetch-repo.ts';
 import { PrismaAnalyseStageRepo } from './stages/prisma-analyse-repo.ts';
 import { PrismaLockRepo } from './stages/prisma-lock-repo.ts';
 import { acquireRunLock, exchangeJob, staleNote } from './stages/run-lock.ts';
@@ -81,6 +83,9 @@ const USAGE = `usage:
   ce run fetch [--first <N>] [--include-linked]       (non-OTHER docs not linked to another copy; --first: only the first
                                                        N by id; --include-linked: linked copies too, to verify links)
   ce run extract                                      (fetched docs → text pages + needs_ocr; each sha256 parsed once)
+  ce run links                                        (B-11b, D23: each extracted BSE TRANSCRIPT that is a link letter → the one PDF URL
+                                                       it prints, fetched once (0.5 req/s per company host, no other link followed),
+                                                       stored and extracted; no/several URLs or a dead link: footer 'link only')
   ce run analyse [--backfill]                         (every prompts/**/*.yaml on the extracted docs it applies to; LLM calls;
                                                        RESULTS > TRANSCRIPT > AR > other until the cap; --backfill: budget_inr_backfill)
   ce run signals                                      (analyses → quote-checked qual signals; XBRL → quant; a re-run adds no duplicate)
@@ -101,8 +106,8 @@ const USAGE = `usage:
   ce doctor                                           (B-18: invariants I1–I7 PASS/FAIL, keys set or not, today's spend; exit 1 on a FAIL;
                                                        no exchange or LLM request)
   ce serve                                            (B-17: node-cron (Asia/Kolkata) → pg-boss jobs: sweep 05:30 = discover → fetch
-                                                       → xbrl → extract → analyse → signals; discover 12:30 and 18:30 = discover
-                                                       → fetch → xbrl → extract; bhavcopy 07:30 = prices, then the digest, sent once per date;
+                                                       → xbrl → extract → links → analyse → signals; discover 12:30 and 18:30 = discover
+                                                       → fetch → xbrl → extract → links; bhavcopy 07:30 = prices, then the digest, sent once per date;
                                                        every exchange job under the run lock; runs until Ctrl+C)`;
 
 const G0_LOG = 'handoffs/G0-runs.md';
@@ -176,6 +181,16 @@ async function main(argv: string[]): Promise<number> {
         const r = await runExtract({ repo: new PrismaExtractRepo(db), extractor: new PdfExtractor(blobs), blobs });
         console.error(`extract: job_run ${r.jobRunId} ok=${r.ok} to_extract=${r.nIn} extracted=${r.nOut} failed=${r.failed} needs_ocr=${r.needsOcr}`);
         return r.ok;
+      },
+      /** B-11b (D23): each BSE transcript link letter's one printed PDF, fetched once (own PoliteClient per company host), then extracted. */
+      links: async () => {
+        const cfg = loadSourcesConfig().bse;
+        const fetcher = new PoliteLinkFetcher({ userAgent: cfg.user_agent, minIntervalMs: intervalMs(0.5), retries: 2, backoffMs: 2000 });
+        // a 403 is thrown by the stage after its job_run is written (STOPPED)
+        const r = await runLinkFetch({ repo: new PrismaLinkFetchRepo(db), blobs, fetcher });
+        console.error(`links: job_run ${r.jobRunId} ok=${r.ok} letters_read=${r.nIn} fetched=${r.nOut} link_only=${r.linkOnly} transcripts=${r.transcripts} failed=${r.failed}${r.error ? ` error=${r.error}` : ''}`);
+        console.log(`company requests: ${Object.entries(r.requests).map(([h, n]) => `${h} ${n}`).join(', ') || '0'}`);
+        return (r.nOut ? await stage.extract() : true) && r.ok;
       },
       analyse: async (backfill: boolean) => {
         // Read on every run: a new or bumped YAML needs no code change (B-10); an invalid one is skipped and listed (D38).
@@ -253,6 +268,7 @@ async function main(argv: string[]): Promise<number> {
         fetch: () => stage.fetch(),
         xbrl: stage.xbrl,
         extract: stage.extract,
+        links: stage.links,
         analyse: () => stage.analyse(false),
         signals: stage.signals,
         prices: () => stage.prices(),
@@ -295,7 +311,7 @@ async function main(argv: string[]): Promise<number> {
       if (!(Number.isInteger(quarters) && quarters > 0)) throw new WatchlistError('--quarters <N> is required');
       return exit(
         await runBackfill({
-          quarters, now: new Date(), discover: stage.discover, fetch: () => stage.fetch(), extract: stage.extract,
+          quarters, now: new Date(), discover: stage.discover, fetch: () => stage.fetch(), extract: stage.extract, links: stage.links,
           analyse: () => stage.analyse(true), signals: stage.signals, digest: () => stage.digest(),
         }),
       );
@@ -340,6 +356,7 @@ async function main(argv: string[]): Promise<number> {
     }
     if (group === 'run' && cmd === 'xbrl-fetch') return exit(await stage.xbrl());
     if (group === 'run' && cmd === 'extract') return exit(await stage.extract());
+    if (group === 'run' && cmd === 'links') return exit(await stage.links());
     if (group === 'run' && cmd === 'analyse') return exit(await stage.analyse(values.backfill === true));
     if (group === 'run' && cmd === 'signals') return exit(await stage.signals());
     if (group === 'run' && cmd === 'xbrl') {

@@ -112,22 +112,30 @@ describe('email HTML from DigestJSON (B-16, react-email)', () => {
     expect(html).toMatch(/₹46\.52 of ₹200\.00/);
     expect(html).toContain('Not investment advice');
   });
+  it('footer lists each transcript link letter that is "link only", with the reason (B-11b, D23)', async () => {
+    const linkOnly = [{ label: 'LT TRANSCRIPT 2026-08-03', url: PDF, reason: 'no PDF URL on the company domain: https://investors.larsentoubro.com/Transcripts-Archives.aspx' }];
+    const d = buildDigest({ forDate: '2026-10-24', now: NOW, signals: [], footer: footer({ linkOnly }), maxCards: 20, cardThreshold: 4 });
+    const out = await renderEmailHtml(DigestJSON.parse(d));
+    expect(out).toMatch(/Transcript link only: 1\b/);
+    expect(out.match(/data-link-only="/g)).toHaveLength(1);
+    expect(out).toContain('LT TRANSCRIPT 2026-08-03</a>: no PDF URL on the company domain');
+  });
 });
 
 describe('ce backfill --quarters N (B-16)', () => {
   it('since = today (IST) − (N × 92 + 30) days, so the oldest quarter\'s results filing window is covered', () => {
     expect(backfillSince(NOW, 2).toISOString()).toBe('2026-03-23T18:30:00.000Z'); // 2026-03-24 00:00 IST
   });
-  it('runs discover → fetch → extract → analyse → signals → digest, in order', async () => {
+  it('runs discover → fetch → extract → links → analyse → signals → digest, in order', async () => {
     const calls: string[] = [];
     const ok = async (name: string) => (calls.push(name), true);
     const r = await runBackfill({
       quarters: 2, now: NOW, log: () => {},
       discover: async (since) => (calls.push(`discover ${since.toISOString().slice(0, 10)}`), true),
-      fetch: () => ok('fetch'), extract: () => ok('extract'), analyse: () => ok('analyse'), signals: () => ok('signals'), digest: () => ok('digest'),
+      fetch: () => ok('fetch'), extract: () => ok('extract'), links: () => ok('links'), analyse: () => ok('analyse'), signals: () => ok('signals'), digest: () => ok('digest'),
     });
     expect(r).toBe(true);
-    expect(calls).toEqual(['discover 2026-03-23', 'fetch', 'extract', 'analyse', 'signals', 'digest']);
+    expect(calls).toEqual(['discover 2026-03-23', 'fetch', 'extract', 'links', 'analyse', 'signals', 'digest']);
   });
   // B-16d (D44): a stage that returns false had per-document failures (listed in the digest footer, R12); the backfill goes on.
   it('per-document failures do not stop the backfill; the stages that had them are named at the end', async () => {
@@ -136,10 +144,10 @@ describe('ce backfill --quarters N (B-16)', () => {
     const step = (name: string, ok: boolean) => async () => (calls.push(name), ok);
     const r = await runBackfill({
       quarters: 2, now: NOW, log: (m) => logs.push(m), discover: step('discover', true),
-      fetch: step('fetch', false), extract: step('extract', false), analyse: step('analyse', true), signals: step('signals', true), digest: step('digest', true),
+      fetch: step('fetch', false), extract: step('extract', false), links: step('links', true), analyse: step('analyse', true), signals: step('signals', true), digest: step('digest', true),
     });
     expect(r).toBe(true);
-    expect(calls).toEqual(['discover', 'fetch', 'extract', 'analyse', 'signals', 'digest']);
+    expect(calls).toEqual(['discover', 'fetch', 'extract', 'links', 'analyse', 'signals', 'digest']);
     expect(logs.at(-1)).toBe('backfill: done; per-document failures in fetch, extract (listed in the digest footer)');
   });
   // B-16d (D44): stage-level errors are thrown (source blocked via trapBlocks, billing/auth/budget STOP); they end the backfill.
@@ -152,17 +160,17 @@ describe('ce backfill --quarters N (B-16)', () => {
       runBackfill({
         quarters: 2, now: NOW, log: (m) => logs.push(m), discover: () => ok('discover'),
         fetch: async () => { calls.push('fetch'); throw blocked; },
-        extract: () => ok('extract'), analyse: () => ok('analyse'), signals: () => ok('signals'), digest: () => ok('digest'),
+        extract: () => ok('extract'), links: () => ok('links'), analyse: () => ok('analyse'), signals: () => ok('signals'), digest: () => ok('digest'),
       }),
     ).rejects.toBe(blocked);
     expect(calls).toEqual(['discover', 'fetch']);
     expect(logs.at(-1)).toBe('backfill: stopped at fetch: Access Denied');
     const fatal = new LlmFatalError('credit balance is too low');
-    await expect(runBackfill({ quarters: 2, now: NOW, log: () => {}, discover: async () => true, fetch: async () => true, extract: async () => true, analyse: async () => { throw fatal; }, signals: () => ok('signals!'), digest: () => ok('digest!') })).rejects.toBe(fatal);
+    await expect(runBackfill({ quarters: 2, now: NOW, log: () => {}, discover: async () => true, fetch: async () => true, extract: async () => true, links: async () => true, analyse: async () => { throw fatal; }, signals: () => ok('signals!'), digest: () => ok('digest!') })).rejects.toBe(fatal);
     expect(calls).not.toContain('signals!');
   });
   it('a digest that fails its width check makes the backfill return false', async () => {
     const t = async () => true;
-    expect(await runBackfill({ quarters: 1, now: NOW, log: () => {}, discover: t, fetch: t, extract: t, analyse: t, signals: t, digest: async () => false })).toBe(false);
+    expect(await runBackfill({ quarters: 1, now: NOW, log: () => {}, discover: t, fetch: t, extract: t, links: t, analyse: t, signals: t, digest: async () => false })).toBe(false);
   });
 });

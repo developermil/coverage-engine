@@ -40,10 +40,12 @@ function footer(f: DigestFooter) {
     h(Text, { style: small },
       `Discovered (24 h): ${f.discovered} · Analysed (24 h): ${f.analysed} · Failed: ${f.failed.length} · Scanned, needs OCR (not analysed): ${f.needsOcr.length} · ` +
         `Sources unreachable: ${f.sourcesUnreachable.length} · Stale data > ${f.staleDays} days: ${f.staleStocks.length} · Prompt files skipped: ${f.skippedPrompts.length}` +
-        (f.droppedSignals === undefined ? '' : ` · Qual signals dropped (quote not on page): ${f.droppedSignals}`)),
+        (f.droppedSignals === undefined ? '' : ` · Qual signals dropped (quote not on page): ${f.droppedSignals}`) +
+        (f.linkOnly === undefined ? '' : ` · Transcript link only: ${f.linkOnly.length}`)),
     h(Text, { style: small }, `LLM spend today: ${inr(f.spendInr)} of ${inr(f.capInr)} · Deferred to next run (budget): ${f.backlog}`),
     ...list('Failed:', f.failed.map((x, i) => h('li', { key: i, 'data-failed': i } as Record<string, unknown>, h(Link, { href: x.url }, x.label), `: ${x.error}`))),
     ...list('Needs OCR:', f.needsOcr.map((x, i) => h('li', { key: i, 'data-ocr': i } as Record<string, unknown>, h(Link, { href: x.url }, x.label)))),
+    ...list('Transcript link only (not fetched):', (f.linkOnly ?? []).map((x, i) => h('li', { key: i, 'data-link-only': i } as Record<string, unknown>, h(Link, { href: x.url }, x.label), `: ${x.reason}`))),
     ...list('Sources unreachable:', f.sourcesUnreachable.map((x, i) => h('li', { key: i }, x))),
     ...list(`Stale data (latest XBRL quarter > ${f.staleDays} days old):`, f.staleStocks.map((x, i) => h('li', { key: i }, `${x.symbol}: ${x.lastPeriodEnd ? `last XBRL quarter ${x.lastPeriodEnd}` : 'no XBRL quarter'}`))),
     ...list('Prompt files skipped (invalid):', f.skippedPrompts.map((x, i) => h('li', { key: i }, x))),

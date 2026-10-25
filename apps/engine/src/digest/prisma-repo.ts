@@ -1,5 +1,6 @@
 import type { PrismaClient } from '@ce/db';
 import { SCORE_WINDOW_DAYS } from '../signals/score.ts';
+import { linkOnlyReason } from '../stages/link-fetch.ts';
 import type { SignalRow } from './build.ts';
 import type { DigestFooter } from './digest-json.ts';
 
@@ -43,10 +44,12 @@ export async function loadDigestData(
   const failed = await db.document.findMany({ where: { status: 'failed' }, include: docInclude, orderBy: { id: 'asc' } });
   // B-07b: a RESULTS filing whose XBRL fetch failed is listed too (retried by the next run)
   const xbrlFailed = await db.document.findMany({ where: { xbrlStatus: 'failed' }, include: docInclude, orderBy: { id: 'asc' } });
+  // B-11b: transcript link letters whose transcript is not stored (link only, or failed and retried next run)
+  const letters = await db.document.findMany({ where: { linkStatus: { in: ['link_only', 'failed'] } }, include: docInclude, orderBy: { id: 'asc' } });
   const ocr = await db.document.findMany({ where: { extraction: { needsOcr: true } }, include: docInclude, orderBy: { id: 'asc' } });
   const discovered = await db.document.count({ where: { discoveredAt: { gte: dayAgo, lte: o.now } } });
   const analysed = (await db.analysis.findMany({ where: { createdAt: { gte: dayAgo, lte: o.now } }, distinct: ['documentId'], select: { documentId: true } })).length;
-  const backlog = await db.document.count({ where: { status: 'extracted', extraction: { needsOcr: false } } });
+  const backlog = await db.document.count({ where: { status: 'extracted', extraction: { needsOcr: false }, OR: [{ linkStatus: null }, { linkStatus: { not: 'fetched' } }] } });
   const jobs = await db.jobRun.findMany({ where: { ok: false, startedAt: { gte: dayAgo, lte: o.now } }, orderBy: { id: 'asc' } });
   const spend = await db.llmSpendDaily.findUnique({ where: { date: new Date(`${o.forDate}T00:00:00Z`) } });
 
@@ -67,6 +70,7 @@ export async function loadDigestData(
         ...xbrlFailed.map((d) => ({ label: `${docLabel(d)} (XBRL)`, url: d.url, error: `XBRL: ${d.xbrlError ?? 'failed'}` })),
       ],
       needsOcr: ocr.map((d) => ({ label: docLabel(d), url: d.url })),
+      linkOnly: letters.map((d) => ({ label: docLabel(d), url: d.url, reason: linkOnlyReason(d.linkStatus, d.linkError) ?? 'link only' })),
       sourcesUnreachable: jobs.map((j) => `${j.stage}: ${j.error ?? 'failed'}`),
       spendInr: spend ? Number(spend.costInr) : 0,
       capInr: o.capInr,
