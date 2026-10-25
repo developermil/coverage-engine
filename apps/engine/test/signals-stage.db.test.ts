@@ -5,6 +5,7 @@ import { join } from 'node:path';
 import { createDb, type PrismaClient } from '@ce/db';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { LocalBlobStore } from '../src/blob/local.ts';
+import { loadSignalsConfig } from '../src/signals/pat-surprise.ts';
 import { runSignals } from '../src/stages/signals.ts';
 import { PrismaSignalsRepo } from '../src/stages/prisma-signals-repo.ts';
 
@@ -50,9 +51,9 @@ describe('signals stage on Postgres (B-16c done_when)', () => {
     await metric('2025-12-31', 9000e7, 'llm'); // an LLM number that would be +800 %: must not fire
 
     const repo = new PrismaSignalsRepo(db, blobs);
-    const r1 = await runSignals({ repo, config: { pat_surprise: { up: 0.25, down: -0.2 } }, log: () => {} });
+    const r1 = await runSignals({ repo, config: loadSignalsConfig(), log: () => {} });
     const n1 = await db.signal.count();
-    const r2 = await runSignals({ repo, config: { pat_surprise: { up: 0.25, down: -0.2 } }, log: () => {} });
+    const r2 = await runSignals({ repo, config: loadSignalsConfig(), log: () => {} });
     const n2 = await db.signal.count();
     console.log(`B-16c run1: candidates=${r1.nIn} inserted=${r1.inserted} qual=${r1.qual} quant=${r1.quant} dropped_qual=${r1.droppedQual} | SQL signal rows ${n1}`);
     console.log(`B-16c run2: candidates=${r2.nIn} inserted=${r2.inserted} | SQL signal rows ${n2} (duplicates inserted: ${n2 - n1})`);
@@ -65,8 +66,8 @@ describe('signals stage on Postgres (B-16c done_when)', () => {
 
     // XBRL that does cross the threshold fires exactly once, also on a re-run.
     await db.metric.updateMany({ where: { periodEnd: new Date('2026-09-30T00:00:00Z'), method: 'xbrl' }, data: { value: 1500e7 } });
-    const r3 = await runSignals({ repo, config: { pat_surprise: { up: 0.25, down: -0.2 } }, log: () => {} });
-    const r4 = await runSignals({ repo, config: { pat_surprise: { up: 0.25, down: -0.2 } }, log: () => {} });
+    const r3 = await runSignals({ repo, config: loadSignalsConfig(), log: () => {} });
+    const r4 = await runSignals({ repo, config: loadSignalsConfig(), log: () => {} });
     console.log(`B-16c run3 (XBRL +50 %): inserted=${r3.inserted}; run4: inserted=${r4.inserted} | SQL quant rows ${await db.signal.count({ where: { kind: 'quant' } })}`);
     expect([r3.quant, r3.inserted, r4.inserted]).toEqual([1, 1, 0]);
     expect(await db.signal.findFirst({ where: { kind: 'quant' } })).toMatchObject({ ruleId: 'pat_surprise', evidence: { doc_id: d1.id } });

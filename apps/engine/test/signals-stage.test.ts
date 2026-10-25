@@ -1,9 +1,10 @@
 import { describe, expect, it } from 'vitest';
 import type { MetricRow } from '../src/metrics/repo.ts';
+import { loadSignalsConfig } from '../src/signals/pat-surprise.ts';
 import { runSignals } from '../src/stages/signals.ts';
 import { MemorySignalsRepo } from '../src/stages/memory-signals-repo.ts';
 
-const cfg = { pat_surprise: { up: 0.25, down: -0.2 } };
+const cfg = loadSignalsConfig(); // pat_surprise +25 % / −20 %
 const PAGES = [
   'Hindustan Unilever Limited\nOutcome of Board Meeting',
   'Underlying volume growth of 4%.\nWe expect demand   to recover gradually in rural markets,\nsupported by good monsoon.',

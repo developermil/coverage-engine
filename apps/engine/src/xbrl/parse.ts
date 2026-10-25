@@ -12,6 +12,7 @@ export type MetricName =
   | 'pat_owners'
   | 'eps_diluted'
   | 'total_borrowings'
+  | 'equity_owners' // D45: equity attributable to owners, balance-sheet quarters only (debt/equity)
   // B-08 valuation inputs
   | 'eps_diluted_fy' // fiscal-year figure, only when the quarter ends the fiscal year (a 4-quarter context ends with it)
   | 'paid_up_equity_capital'
@@ -135,6 +136,8 @@ export function parseResultsXbrl(xml: string): XbrlResults | XbrlSkipped {
   const nonCurrent = num('BorrowingsNoncurrent', atEnd);
   const current = num('BorrowingsCurrent', atEnd);
   if (nonCurrent !== undefined || current !== undefined) metrics.total_borrowings = { value: (nonCurrent ?? 0) + (current ?? 0), unit: 'INR', method: 'xbrl' };
+  const equity = num('EquityAttributableToOwnersOfParent', atEnd);
+  if (equity !== undefined) metrics.equity_owners = { value: equity, unit: 'INR', method: 'xbrl' };
 
   const { revenue_from_operations: rev, total_expenses: exp, finance_costs: fin, depreciation_amortisation: da } = metrics;
   if (rev && exp && fin && da) metrics.ebitda = { value: rev.value - exp.value + fin.value + da.value, unit: 'INR', method: 'computed' };
