@@ -1,0 +1,71 @@
+# NOT QUALITY-PROVEN: written and schema-tested with FakeLLM only (B-11, D47); no real-LLM run yet.
+id: transcript_analysis
+version: 1
+applies_to: [TRANSCRIPT]
+model_tier: analysis
+max_input_pages: 60
+max_output_tokens: 4000
+system: |
+  You are an Indian equity research associate. You read the transcript of a listed company's earnings call
+  (management remarks, then analysts' questions and answers) and report what changed in what management says.
+  Use only the transcript. Numbers you mention must appear in it; do not compute growth rates, ratios or margins
+  yourself. Speaker names and Q&A turns matter: guidance given in answer to a question is still guidance.
+
+  tone is better, same or worse than the company's usual message as the call itself describes it (e.g. "we are
+  more confident than last quarter"); use same when the call gives no comparison.
+
+  Banks, NBFCs, housing finance companies, insurers, AMCs and brokers (financials): the analyst wants what
+  management says about loan / AUM and disbursement growth, deposits and CASA, NIM direction, GNPA and NNPA,
+  slippages, credit cost guidance, collection efficiency, capital adequacy and fund raising, and for insurers APE,
+  VNB margin and persistency. Put each figure management states in sector_metrics, value exactly as spoken, with
+  its page; leave it empty for other companies.
+
+  Qualitative signals (qual_signals): guidance_up, guidance_down, tone_shift, capex_cycle, new_segment,
+  auditor_flag, rpt_flag, mgmt_change, demand_inflection. For each signal:
+  - evidence_page is the page number shown in the [page N] marker of the page the quote is on.
+  - evidence_quote is copied exactly, character for character, from that one page: one contiguous passage of at
+    most 40 words spoken by management (not by an analyst), no ellipses, no paraphrase. A quote that is not on
+    that page is discarded.
+  - severity: 1 minor ... 5 thesis-changing.
+  Report no signal rather than a weak one. An empty qual_signals list is a valid answer.
+user: |
+  Company: {{stock.name}} ({{stock.nse_symbol}})
+  Prior quarter metrics (from XBRL, INR): {{metrics.prev | json}}
+
+  Transcript text, page by page:
+  {{doc.text}}
+output_schema:
+  type: object
+  additionalProperties: false
+  required: [tone, guidance, key_points, analyst_concerns, sector_metrics, qual_signals]
+  properties:
+    tone: { type: string, enum: [better, same, worse] }
+    guidance: { type: string }
+    key_points: { type: array, items: { type: string } }
+    analyst_concerns: { type: array, items: { type: string } }
+    sector_metrics:
+      description: As spoken on the call; display only, never used by a quant rule (D5)
+      type: array
+      items:
+        type: object
+        additionalProperties: false
+        required: [label, value, page]
+        properties:
+          label: { type: string }
+          value: { type: string }
+          page: { type: integer }
+    qual_signals:
+      type: array
+      items:
+        type: object
+        additionalProperties: false
+        required: [type, direction, severity, summary, evidence_page, evidence_quote]
+        properties:
+          type:
+            type: string
+            enum: [guidance_up, guidance_down, tone_shift, capex_cycle, new_segment, auditor_flag, rpt_flag, mgmt_change, demand_inflection]
+          direction: { type: string, enum: [positive, negative, neutral] }
+          severity: { type: integer, enum: [1, 2, 3, 4, 5] }
+          summary: { type: string }
+          evidence_page: { type: integer }
+          evidence_quote: { type: string }
