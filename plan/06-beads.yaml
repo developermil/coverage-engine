@@ -88,6 +88,30 @@
   done_when: "For 5 stocks × 2 quarters (1 quarter in the pre-Mar-2025 Reg 33 format, 1 in Integrated Filing format), 8 metrics each: ≥ 76/80 match hand-checked values within 0.5 %; consolidated chosen when both exist (test); banks/NBFC/insurers detected and skipped with reason logged"
   if_fails: F2 cascade (LLM table extraction, B-07a)
   depends: [B-05]
+  # D49: "banks/NBFC/insurers detected and skipped" now means "routed to the BFSI parser" (B-07c); the proven done_when above stays as history.
+
+- id: B-07c
+  title: Bank/NBFC/insurer XBRL metrics
+  tier: P0   # D49: BFSI coverage is P0 for the pilot (supersedes A10 for the pilot)
+  est_min: 120
+  req: [R6]
+  spec: "§3 metric, D5, D45, D49"
+  deliverable: apps/engine/src/xbrl/bfsi.ts (B-07 detector routes bank/NBFC/insurer XBRL here) → pat_owners, nii (computed), gnpa_pct, nnpa_pct, insurer premium metrics; method=xbrl/computed
+  done_when: "For 6 real BFSI results filings (2 banks, 2 NBFCs incl. 1 HFC, 1 insurer, 1 capital-markets/fintech), the parser returns pat_owners for all 6; nii, gnpa_pct and nnpa_pct for the banks and NBFCs; for the insurer every BFSI metric its XBRL taxonomy carries (listed); every parsed value equals the figure printed in the filing (n/n match, table pasted); an unsupported format returns skipped with a reason, never a wrong number; nii_shift and asset_quality_shift each fire once on a synthetic two-quarter series built from those parsed values; and across the 50 stocks in config/watchlists/analyst-bfsi-01-top50.csv, ≥ 45/50 get parsed metrics (pat_owners at least) for the latest quarter, the rest listed with named skip reasons (parsed/skipped counts and every reason reported)."
+  # The top-50 clause may be proven in a separate coverage run after B-31 run 3 (PoliteClient only, ≤ 0.2 req/s, prefer NSE archives, stop on the first 403/block and report the count reached) or in the B-16 live backfill, whichever comes first.
+  if_fails: split the bead; BFSI metrics stay P0
+  depends: [B-07]
+
+- id: B-07b
+  title: Fetch XBRL for new results filings
+  tier: P0   # D49
+  est_min: 60
+  req: [R6]
+  spec: "§1, §3 metric, D30, D35, D49"
+  deliverable: discover/fetch step that fetches each new RESULTS filing's XBRL once and ingests it (general or BFSI parser)
+  done_when: "For each new RESULTS filing in a discover run, its XBRL is fetched once and parsed into metric rows with method xbrl (count asserted); a re-run fetches 0 and inserts 0; a failed fetch is retryable and named in the footer; requests stay within D35/D30 per-host caps (count pasted)."
+  if_fails: split the bead; stays P0
+  depends: [B-07c, B-31]
 
 - id: B-08
   title: Bhavcopy prices + P/E, market cap computation
@@ -165,7 +189,7 @@
   spec: "§5 table, I6, D45"
   deliverable: rules in apps/engine/src/signals/rules/*.ts (pat_surprise, margin_shift, debt_change, pe_rerating, nii_shift, asset_quality_shift), thresholds from signals.yaml, wired into the signals stage
   done_when: "Each of the 6 rules has ≥ 2 firing and ≥ 2 non-firing synthetic tests (≥ 24 tests pass); LLM-method metrics never yield severity ≥ 4 (6/6 tests); a rule with insufficient history returns None, never fires (6/6 tests)"   # B-13's clauses per rule, for the 6 rules of D45
-  if_fails: ship the 4 core rules, BFSI rules to P1
+  if_fails: ship the 4 core rules; split the bead; BFSI rules stay P0   # D49 (was: "BFSI rules to P1")
   depends: [B-08]
 
 - id: B-14
@@ -201,6 +225,7 @@
   if_fails: plain-text digest
   depends: [B-14, B-15]
   depends_on: [B-16a, B-16b, B-16c]   # D42: split; this full done_when is unchanged and closes only when all three are done and the live backfill runs
+  # D49: the live backfill can also prove B-07c's top-50 clause (≥ 45/50 BFSI stocks with parsed metrics for the latest quarter).
   gate_after: G2
 
 - id: B-16a

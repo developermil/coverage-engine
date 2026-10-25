@@ -44,7 +44,7 @@ Logged: 2026-10-03
 | A7 | Universe size at launch | 200 stocks (Nifty 200-like list supplied by analyst) |
 | A8 | Hosting | Single VM / laptop via Docker; Postgres + local object store |
 | A9 | Budget | LLM spend cap **₹500/day** (~$6) at P0, configurable |
-| A10 | Banks / NBFCs / insurers (different statements; EBITDA meaningless) | P0: qualitative signals only for financials; quant rules for them are P1 |
+| A10 | Banks / NBFCs / insurers (different statements; EBITDA meaningless) | P0: qualitative signals only for financials; quant rules for them are P1. **Superseded for the pilot by D49: BFSI coverage (XBRL metrics + BFSI quant rules) is P0.** |
 | A11 | Consolidated vs standalone | Consolidated when filed, else standalone; card states which |
 | A12 | Rules need history (YoY, 3-yr P/E band) | Rule returns nothing until enough history exists; P/E band uses available history ≥ 1 yr |
 

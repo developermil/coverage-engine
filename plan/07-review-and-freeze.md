@@ -7,7 +7,7 @@
 | 2 | Rules compare against history, but only 2 quarters are backfilled before G2 — `rev_accel`, YoY and P/E band would be silent or wrong | high | B-20 backfills 8 quarters; B-13 requires "insufficient history ⇒ no fire"; A12 |
 | 3 | Walking skeleton uses `pat_surprise` (YoY) with no prior-year data | medium | B-09 backfills 5 quarters for demo stock |
 | 4 | XBRL format changed around quarter ended Mar 2025 (Integrated Filing) — parser tested on one format only | medium | B-07 tests both formats |
-| 5 | Banks/NBFCs break EBITDA/debt rules | medium | A10; B-07 detects and skips |
+| 5 | Banks/NBFCs break EBITDA/debt rules | medium | A10; B-07 detects and routes to the BFSI parser; BFSI is P0 for the pilot (D49, B-07c/B-07b) |
 | 6 | Consolidated vs standalone undefined → mixed metric series | medium | A11; B-07 test |
 | 7 | Critical-path figure counted off-path beads | low | 05-plan recomputed: 18.8 h path, 29 h solo with overrun |
 
