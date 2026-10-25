@@ -1,6 +1,10 @@
 import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 import { MemoryMetricRepo } from '../src/metrics/memory-repo.ts';
+import type { MetricRow } from '../src/metrics/repo.ts';
+import { loadSignalsConfig } from '../src/signals/pat-surprise.ts';
+import { AssetQualityShiftRule } from '../src/signals/rules/asset-quality-shift.ts';
+import { NiiShiftRule } from '../src/signals/rules/nii-shift.ts';
 import { ingestXbrl } from '../src/metrics/ingest.ts';
 import { parseResultsXbrl, type XbrlResults } from '../src/xbrl/parse.ts';
 
@@ -77,5 +81,39 @@ describe('BFSI XBRL on real NSE filings (B-07c)', () => {
     expect(r).toMatchObject({ kind: 'written', basis: 'consolidated' });
     const got = Object.fromEntries(repo.rows.map((x) => [x.metricName, x.value]));
     expect(got).toMatchObject({ pat_owners: 176566100000, gnpa_pct: 0.0142, nnpa_pct: 0.0046 });
+  });
+});
+
+describe('BFSI signals on parsed values (B-07c)', () => {
+  // The latest quarter is the real parsed filing (ICICIBANK Q3 FY25); earlier quarters are synthetic, scaled from it.
+  const cfg = loadSignalsConfig();
+  const quarters = ['2023-09-30', '2023-12-31', '2024-03-31', '2024-06-30', '2024-09-30']; // q−5 … q−1
+  const row = (metricName: MetricRow['metricName'], periodEnd: string, value: number): MetricRow => ({
+    stockId: 1, periodEnd: new Date(`${periodEnd}T00:00:00Z`), metricName, value, unit: 'INR', sourceDocId: null, method: 'computed',
+  });
+  async function parsedQuarter() {
+    const repo = new MemoryMetricRepo();
+    await ingestXbrl({ repo, stockId: 1, sourceDocId: 1, xmls: [load('icicibank-2024-12-31-consolidated.xml')], log: () => {} });
+    return repo.rows;
+  }
+
+  it('nii_shift fires once: parsed NII 24,403.71 cr is +18 % YoY vs +10 % YoY a quarter earlier', async () => {
+    const real = await parsedQuarter();
+    const nii = real.find((r) => r.metricName === 'nii')!.value;
+    const [q5, q4, , , q1] = quarters;
+    const synthetic = [row('nii', q5!, (nii / 1.18) * (1.0 / 1.1)), row('nii', q4!, nii / 1.18), row('nii', q1!, (nii / 1.18) * 1.0)];
+    const rule = new NiiShiftRule(cfg.nii_shift);
+    const fired = [rule.evaluate({ id: 1 }, [...real, ...synthetic])].filter((s) => s !== null);
+    expect(fired).toHaveLength(1);
+    expect(fired[0]!.text).toMatch(/^NII \+18\.0 % YoY in the quarter to 2024-12-31, vs \+10\.0 % YoY/);
+  });
+
+  it('asset_quality_shift fires once: parsed GNPA 1.96 % vs a synthetic 1.66 % a quarter earlier (+30 bps)', async () => {
+    const real = await parsedQuarter();
+    const synthetic = [row('gnpa_pct', '2024-09-30', 0.0166), row('nnpa_pct', '2024-09-30', 0.0046)];
+    const rule = new AssetQualityShiftRule(cfg.asset_quality_shift);
+    const fired = [rule.evaluate({ id: 1 }, [...real, ...synthetic])].filter((s) => s !== null);
+    expect(fired).toHaveLength(1);
+    expect(fired[0]!.text).toMatch(/^GNPA 1\.96 % \(\+30 bps QoQ\), NNPA 0\.46 % \(\+?0 bps QoQ\) in the quarter to 2024-12-31/);
   });
 });

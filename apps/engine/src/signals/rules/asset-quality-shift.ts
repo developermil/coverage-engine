@@ -4,7 +4,7 @@ import type { QuantRule, QuantSignal } from './types.ts';
 
 /**
  * D45 `asset_quality_shift` (BFSI): gross NPA ratio moves ≥ `gnpa_bps` QoQ, or net NPA ratio ≥ `nnpa_bps` QoQ (up = worse).
- * Reads metrics `gnpa_pct` / `nnpa_pct` (fractions, XBRL); nothing writes them yet (the B-07 parser skips bank XBRL).
+ * Reads metrics `gnpa_pct` / `nnpa_pct` (fractions as filed in XBRL, B-07c / D51).
  */
 export class AssetQualityShiftRule implements QuantRule {
   readonly id = 'asset_quality_shift';

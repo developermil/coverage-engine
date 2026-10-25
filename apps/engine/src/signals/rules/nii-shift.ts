@@ -4,8 +4,7 @@ import type { QuantRule, QuantSignal } from './types.ts';
 
 /**
  * D45 `nii_shift` (BFSI): net interest income's YoY growth this quarter differs from last quarter's YoY growth by ≥ `shift_pp`.
- * Needs 6 quarters (q, q−1, q−4, q−5). Reads metric `nii` (XBRL or computed); nothing writes it yet (the B-07 parser skips
- * bank/NBFC/insurer XBRL), so it stays silent until that ingest exists.
+ * Needs 6 quarters (q, q−1, q−4, q−5). Reads metric `nii` (computed by the B-07c BFSI parser, D51).
  */
 export class NiiShiftRule implements QuantRule {
   readonly id = 'nii_shift';
