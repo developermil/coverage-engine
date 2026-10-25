@@ -1,11 +1,12 @@
 import { type Classifier, RuleClassifier } from '../classify/rules.ts';
 import { intervalMs, loadSourcesConfig, type SourcesConfig } from '../config/sources.ts';
 import type { DayListing, DayPlan, MarketListing, RowMark } from './bse.ts';
-import { HttpError, PoliteClient, SourceBlockedError } from './http.ts';
+import { HttpError, PoliteClient, type PoliteClientOptions, SourceBlockedError } from './http.ts';
 import type { FilingRef, FilingSource, Stock } from './types.ts';
 
 const HOME = 'https://www.nseindia.com/';
 const API = 'https://www.nseindia.com/api/corporate-announcements';
+const RESULTS_API = 'https://www.nseindia.com/api/corporates-financial-results';
 // The User-Agent stays the configured honest one (D1, D25); these only say what we accept and where the session came from.
 const API_HEADERS = { Accept: 'application/json', Referer: HOME };
 
@@ -13,7 +14,7 @@ const API_HEADERS = { Accept: 'application/json', Referer: HOME };
 export class NseRefusedError extends Error {}
 
 /** One host queue per NSE host, 0.2 req/s each (config/sources.yaml), cool-down after a 403, cookies from the homepage only. */
-export function nseClient(cfg: SourcesConfig['nse'] = loadSourcesConfig().nse): PoliteClient {
+export function nseClient(cfg: SourcesConfig['nse'] = loadSourcesConfig().nse, over: Partial<PoliteClientOptions> = {}): PoliteClient {
   if (!cfg) throw new Error('config/sources.yaml: no `nse:` section (NSE is off)');
   return new PoliteClient({
     userAgent: cfg.user_agent,
@@ -23,6 +24,7 @@ export function nseClient(cfg: SourcesConfig['nse'] = loadSourcesConfig().nse): 
     backoffMs: 2000,
     cookies: true,
     cooldown: { hosts: cfg.cooldown.hosts, ms: cfg.cooldown.minutes * 60_000, maxPerRun: cfg.cooldown.max_per_run },
+    ...over,
   });
 }
 
@@ -37,6 +39,15 @@ export interface NseRow {
   an_dt?: string | null; // "23-Oct-2026 18:01:05", IST
   sort_date?: string | null; // "2026-10-23 18:01:05", IST
   seq_id?: string | number | null;
+}
+
+/** A results XBRL on nsearchives, from api/corporates-financial-results (B-07c). */
+export interface NseResultsXbrl {
+  symbol: string;
+  consolidated: boolean;
+  periodEnd: string; // YYYY-MM-DD
+  filedAt: Date | null;
+  xbrlUrl: string;
 }
 
 const MONTHS: Record<string, string> = { jan: '01', feb: '02', mar: '03', apr: '04', may: '05', jun: '06', jul: '07', aug: '08', sep: '09', oct: '10', nov: '11', dec: '12' };
@@ -100,6 +111,46 @@ export class NseSource implements FilingSource {
     const rows = Array.isArray(data) ? data : (data as { data?: unknown }).data;
     if (!Array.isArray(rows)) throw new Error(`NSE announcements: unexpected shape for ${symbol || 'all companies'}: ${body.slice(0, 120)}`);
     return rows as NseRow[];
+  }
+
+  /** All companies' latest quarterly results (one request after the warm-up), kept to rows with an nsearchives XBRL link. */
+  async financialResults(onBody?: (body: string) => void): Promise<NseResultsXbrl[]> {
+    await this.warmUp();
+    const q = new URLSearchParams({ index: 'equities', period: 'Quarterly' });
+    const body = decode(await this.http.get(`${RESULTS_API}?${q}`, API_HEADERS));
+    onBody?.(body);
+    let data: unknown;
+    try {
+      data = JSON.parse(body);
+    } catch {
+      throw new Error(`NSE financial results: non-JSON response: ${body.slice(0, 120)}`);
+    }
+    const rows = Array.isArray(data) ? data : (data as { data?: unknown }).data;
+    if (!Array.isArray(rows)) throw new Error(`NSE financial results: unexpected shape: ${body.slice(0, 120)}`);
+    return (rows as Record<string, unknown>[]).flatMap((r) => {
+      const xbrlUrl = String(r.xbrl ?? '').trim();
+      const end = /^(\d{2})-([A-Za-z]{3})-(\d{4})$/.exec(String(r.toDate ?? '').trim());
+      const mm = end && MONTHS[end[2]!.toLowerCase()];
+      if (!NSEARCHIVES.test(xbrlUrl) || !end || !mm) return [];
+      const filed = /^(\d{2})-([A-Za-z]{3})-(\d{4}) (\d{2}:\d{2})(:\d{2})?/.exec(String(r.filingDate ?? '').trim());
+      const fm = filed && MONTHS[filed[2]!.toLowerCase()];
+      return [{
+        symbol: String(r.symbol ?? '').trim(),
+        consolidated: /^consolidated$/i.test(String(r.consolidated ?? '').trim()),
+        periodEnd: `${end[3]}-${mm}-${end[1]}`,
+        filedAt: filed && fm ? new Date(`${filed[3]}-${fm}-${filed[1]}T${filed[4]}${filed[5] ?? ':00'}+05:30`) : null,
+        xbrlUrl,
+      }];
+    });
+  }
+
+  /** One results XBRL instance from nsearchives (B-07c). Any other host is refused without a request. */
+  async downloadXbrl(url: string): Promise<string> {
+    if (!NSEARCHIVES.test(url)) throw new Error(`NSE XBRL ${url}: not an nsearchives URL`);
+    await this.warmUp();
+    const text = decode(await this.http.get(url, { Accept: 'application/xml', Referer: HOME }));
+    if (!/<(\w+:)?xbrl[\s>]/.test(text.slice(0, 5000))) throw new Error(`NSE XBRL ${url}: not an XBRL instance`);
+    return text;
   }
 
   async listFilings(stock: Stock, since: Date, until: Date = new Date()): Promise<FilingRef[]> {
@@ -179,4 +230,5 @@ function rowId(r: NseRow): string {
   return (r.attchmntFile ?? '').split('/').pop() ?? '';
 }
 
+const NSEARCHIVES = /^https:\/\/nsearchives\.nseindia\.com\//i;
 const refused = (err: unknown) => err instanceof SourceBlockedError || (err instanceof HttpError && err.status === 401);
