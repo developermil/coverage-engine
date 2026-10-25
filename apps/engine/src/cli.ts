@@ -20,7 +20,7 @@ import { ingestPrices } from './prices/ingest.ts';
 import { PrismaPriceRepo } from './prices/prisma-repo.ts';
 import { loadSourcesConfig } from './config/sources.ts';
 import { BseSource, bseClient, istDay, istDayStart, verifyWithLookback } from './sources/bse.ts';
-import { NseRefusedError, type NseRow, NseSource, nseClient } from './sources/nse.ts';
+import { NseRefusedError, type NseRow, NseSource, nseClient, nseSession } from './sources/nse.ts';
 import type { FilingSource } from './sources/types.ts';
 import { runAnalyse } from './stages/analyse.ts';
 import { duplicateAnalyses, runDedupe, toAnalyse } from './stages/dedupe.ts';
@@ -138,7 +138,7 @@ async function main(argv: string[]): Promise<number> {
       fetch: async (first?: number, includeLinked?: boolean) => {
         const bseHttp = bseClient();
         const nseHttp = loadSourcesConfig().nse?.enabled ? nseClient() : null;
-        const traps = [trapBlocks(new BseSource(bseHttp)), ...(nseHttp ? [trapBlocks(new NseSource(nseHttp))] : [])];
+        const traps = [trapBlocks(new BseSource(bseHttp)), ...(nseHttp ? [trapBlocks(new NseSource(nseHttp, undefined, { session: nseSession() }))] : [])];
         const sources: Record<string, FilingSource> = { bse: traps[0]!.source, ...(traps[1] ? { nse: traps[1].source } : {}) };
         const r = await runFetch({ repo: new PrismaFetchRepo(db), sources, blobs, first, includeLinked });
         console.error(
@@ -471,11 +471,11 @@ async function nseProbe(date: string | undefined): Promise<number> {
   const day = date!.replaceAll('-', '');
   const prev = istDay(new Date(istDayStart(day).getTime() - 12 * 3600_000));
   const http = nseClient();
-  const nse = new NseSource(http);
+  const nse = new NseSource(http, undefined, { session: nseSession() });
   const counts = () => `requests www.nseindia.com=${http.requests('www.nseindia.com')} nsearchives.nseindia.com=${http.requests('nsearchives.nseindia.com')}`;
   try {
     await nse.warmUp();
-    console.error(`warm-up ok; cookies set: ${http.cookieNames().join(', ') || 'none'}`);
+    console.error(`warm-up ok (${nse.sessionReused() ? 'stored session reused, 0 requests' : 'homepage'}); cookies set: ${http.cookieNames().join(', ') || 'none'}`);
     const one = await nse.announcements('', day, day);
     const days = (rows: { sort_date?: string | null; an_dt?: string | null }[]) =>
       [...new Set(rows.map((r) => (r.sort_date ?? r.an_dt ?? '').slice(0, 10)))].sort().join(',');
@@ -500,13 +500,14 @@ async function discoverNse(db: Db, stocks: StockRow[], since: string | undefined
   const cfg = loadSourcesConfig().nse;
   if (!cfg?.enabled) throw new WatchlistError('NSE is off in config/sources.yaml');
   const http = nseClient(cfg);
-  const r = await runMarketDiscover({ source: new NseSource(http), stocks, repo: new PrismaDiscoverRepo(db), now: new Date(), since, maxPages: cfg.market_list_max_requests, overlapMs: 0 });
+  const nse = new NseSource(http, undefined, { session: nseSession() });
+  const r = await runMarketDiscover({ source: nse, stocks, repo: new PrismaDiscoverRepo(db), now: new Date(), since, maxPages: cfg.market_list_max_requests, overlapMs: 0 });
   console.error(
     `discover nse: job_run ${r.jobRunId} ok=${r.ok} stocks=${stocks.length} requests=${r.pages} rows_all_companies=${r.rowsSeen} ` +
       `listed=${r.nIn} inserted=${r.nOut} reclassified=${r.reclassified}${r.error ? ` note=${r.error}` : ''}`,
   );
   for (const d of r.days) console.error(`  ${d.day}: rows=${d.rowCount} complete=${d.complete}`);
-  console.log(NSE_HOSTS.map((h) => `${h} requests: ${http.requests(h)}`).join('; '));
+  console.log(`${NSE_HOSTS.map((h) => `${h} requests: ${http.requests(h)}`).join('; ')}; session ${nse.sessionReused() ? 'reused' : 'warmed up'}`);
   return r.ok;
 }
 
@@ -518,7 +519,7 @@ async function nseList(db: Db, stocks: StockRow[], v: { since?: string; until?: 
   const until = v.until ? new Date(`${v.until}T23:59:59+05:30`) : new Date();
   const saved: Record<string, NseRow[]> = v.from ? (JSON.parse(readFileSync(v.from, 'utf8')) as Record<string, NseRow[]>) : {};
   const http = nseClient();
-  const nse = new NseSource(http);
+  const nse = new NseSource(http, undefined, { session: nseSession() });
   let refused: Error | undefined;
   const source: FilingSource = {
     name: 'nse',

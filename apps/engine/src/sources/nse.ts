@@ -1,3 +1,5 @@
+import { mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { dirname } from 'node:path';
 import { type Classifier, RuleClassifier } from '../classify/rules.ts';
 import { intervalMs, loadSourcesConfig, type SourcesConfig } from '../config/sources.ts';
 import type { DayListing, DayPlan, MarketListing, RowMark } from './bse.ts';
@@ -12,6 +14,55 @@ const API_HEADERS = { Accept: 'application/json', Referer: HOME };
 
 /** D25 stop condition: NSE refused the honest User-Agent on warm-up or on the first API call. Not retried, not worked around. */
 export class NseRefusedError extends Error {}
+
+/** The NSE session cookies kept between runs (D54): name → value, and when the earliest of them expires (epoch ms). */
+export interface StoredSession {
+  cookies: Record<string, string>;
+  expiresAt: number;
+}
+
+export interface NseSessionStore {
+  load(): StoredSession | null;
+  save(s: StoredSession): void;
+  clear(): void;
+}
+
+// A stored session this close to its expiry is treated as expired; one without any Max-Age/Expires is kept this long.
+const SESSION_MARGIN_MS = 5 * 60_000;
+const DEFAULT_SESSION_MS = 30 * 60_000;
+
+/** The session in a JSON file under data/ (gitignored). The values are never logged; a missing or corrupt file = no session. */
+export class FileNseSession implements NseSessionStore {
+  private readonly path: string;
+
+  constructor(path: string) {
+    this.path = path;
+  }
+
+  load(): StoredSession | null {
+    let s: unknown;
+    try {
+      s = JSON.parse(readFileSync(this.path, 'utf8'));
+    } catch {
+      return null;
+    }
+    const { cookies, expiresAt } = (s ?? {}) as Partial<StoredSession>;
+    if (typeof expiresAt !== 'number' || !cookies || typeof cookies !== 'object') return null;
+    if (!Object.values(cookies).every((v) => typeof v === 'string')) return null;
+    return { cookies, expiresAt };
+  }
+
+  save(s: StoredSession): void {
+    mkdirSync(dirname(this.path), { recursive: true });
+    writeFileSync(this.path, JSON.stringify(s));
+  }
+
+  clear(): void {
+    rmSync(this.path, { force: true });
+  }
+}
+
+export const nseSession = () => new FileNseSession(process.env.NSE_SESSION_FILE || 'data/nse-session.json');
 
 /** One host queue per NSE host, 0.2 req/s each (config/sources.yaml), cool-down after a 403, cookies from the homepage only. */
 export function nseClient(cfg: SourcesConfig['nse'] = loadSourcesConfig().nse, over: Partial<PoliteClientOptions> = {}): PoliteClient {
@@ -70,17 +121,35 @@ export class NseSource implements FilingSource {
   readonly name = 'nse';
   private readonly http: PoliteClient;
   private readonly classifier: Classifier;
+  private readonly session: NseSessionStore | undefined;
+  private readonly now: () => number;
   private warmed = false;
+  private reused = false; // the cookies came from the session store, not from this run's warm-up
   private apiCalls = 0;
 
-  constructor(http: PoliteClient = nseClient(), classifier: Classifier = new RuleClassifier()) {
+  constructor(
+    http: PoliteClient = nseClient(),
+    classifier: Classifier = new RuleClassifier(),
+    opts: { session?: NseSessionStore; now?: () => number } = {},
+  ) {
     this.http = http;
     this.classifier = classifier;
+    this.session = opts.session;
+    this.now = opts.now ?? (() => Date.now());
   }
 
-  /** One request to the public homepage for its session cookies (D25). A 401/403 here is the stop condition. */
+  /**
+   * One request to the public homepage for its session cookies (D25). A 401/403 here is the stop condition. With a session
+   * store (D54) a stored, unexpired session is used instead and no request is sent.
+   */
   async warmUp(): Promise<void> {
     if (this.warmed) return;
+    const stored = this.session?.load();
+    if (stored && stored.expiresAt - this.now() > SESSION_MARGIN_MS) {
+      this.http.setCookies(stored.cookies, stored.expiresAt);
+      this.warmed = this.reused = true;
+      return;
+    }
     try {
       await this.http.get(HOME, { Accept: 'text/html' }, { cooldown: false });
     } catch (err) {
@@ -88,20 +157,48 @@ export class NseSource implements FilingSource {
       throw err;
     }
     this.warmed = true;
+    this.saveSession();
+  }
+
+  /** True when this run's cookies came from the session store (no warm-up request was sent). */
+  sessionReused(): boolean {
+    return this.reused;
+  }
+
+  private saveSession() {
+    if (!this.session) return;
+    const { cookies, expiresAt } = this.http.cookieState();
+    if (Object.keys(cookies).length) this.session.save({ cookies, expiresAt: expiresAt ?? this.now() + DEFAULT_SESSION_MS });
+  }
+
+  /**
+   * An NSE API GET. A 401/403 on the run's first API call is the D25 stop, except when the cookies were reused from the store:
+   * then the session is dropped, the homepage warmed up once and the call retried once under the same rule (D54).
+   */
+  private async apiGet(url: string): Promise<string> {
+    const first = this.apiCalls++ === 0;
+    let body: string;
+    try {
+      body = decode(await this.http.get(url, API_HEADERS, { cooldown: !first }));
+    } catch (err) {
+      if (!(first && refused(err))) throw err;
+      this.session?.clear();
+      if (!this.reused) throw new NseRefusedError(`NSE refused the honest User-Agent on the first API call (${(err as Error).message}); stop and ask (D25)`);
+      this.http.setCookies({});
+      this.warmed = this.reused = false;
+      this.apiCalls = 0;
+      await this.warmUp();
+      return this.apiGet(url);
+    }
+    this.saveSession(); // NSE may refresh its cookies on API answers
+    return body;
   }
 
   /** api/corporate-announcements for one symbol (or all companies, when `symbol` is empty) and an IST day window. */
   async announcements(symbol: string, fromDay: string, toDay: string): Promise<NseRow[]> {
     await this.warmUp();
-    const first = this.apiCalls++ === 0;
     const q = new URLSearchParams({ index: 'equities', ...(symbol ? { symbol } : {}), from_date: nseDate(fromDay), to_date: nseDate(toDay) });
-    let body: string;
-    try {
-      body = decode(await this.http.get(`${API}?${q}`, API_HEADERS, { cooldown: !first }));
-    } catch (err) {
-      if (first && refused(err)) throw new NseRefusedError(`NSE refused the honest User-Agent on the first API call (${(err as Error).message}); stop and ask (D25)`);
-      throw err;
-    }
+    const body = await this.apiGet(`${API}?${q}`);
     let data: unknown;
     try {
       data = JSON.parse(body);
@@ -117,7 +214,7 @@ export class NseSource implements FilingSource {
   async financialResults(onBody?: (body: string) => void): Promise<NseResultsXbrl[]> {
     await this.warmUp();
     const q = new URLSearchParams({ index: 'equities', period: 'Quarterly' });
-    const body = decode(await this.http.get(`${RESULTS_API}?${q}`, API_HEADERS));
+    const body = await this.apiGet(`${RESULTS_API}?${q}`);
     onBody?.(body);
     let data: unknown;
     try {
