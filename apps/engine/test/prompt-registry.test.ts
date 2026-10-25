@@ -13,7 +13,7 @@ import { MemoryAnalyseStageRepo } from '../src/stages/memory-analyse-repo.ts';
 const TRANSCRIPT_YAML = fileURLToPath(new URL('./fixtures/prompts/transcript_analysis.yaml', import.meta.url));
 const stock = { name: 'Hindustan Unilever Limited', nseSymbol: 'HINDUNILVR' };
 const answer = (p: PromptSpec) =>
-  p.id === 'results_summary' ? { headline: 'h', drivers: [], guidance: 'g', red_flags: [], qual_signals: [] } : { tone: 'same', qual_signals: [] };
+  p.id === 'results_summary' ? { headline: 'h', drivers: [], guidance: 'g', red_flags: [], sector_metrics: [], qual_signals: [] } : { tone: 'same', qual_signals: [] };
 
 let dir: string;
 beforeEach(() => {
@@ -35,7 +35,7 @@ function docs() {
 
 describe('prompt registry (B-10)', () => {
   it('loads the shipped prompts/', () => {
-    expect(loadPrompts().map((p) => `${p.id}@${p.version}`)).toEqual(['results_summary@2']);
+    expect(loadPrompts().map((p) => `${p.id}@${p.version}`).sort()).toEqual(['investor_ppt@1', 'results_summary@3', 'transcript_analysis@1']);
   });
 
   it('a new YAML file is picked up by the next run with 0 code changes', async () => {
@@ -45,12 +45,12 @@ describe('prompt registry (B-10)', () => {
     const run = () => runAnalyse({ prompts: loadPrompts(dir), llm, repo, analyses, log: () => {} });
 
     const r1 = await run();
-    expect(r1.byPrompt).toEqual({ 'results_summary@2': { new: 3, cached: 1, failed: 0 } });
+    expect(r1.byPrompt).toEqual({ 'results_summary@3': { new: 3, cached: 1, failed: 0 } });
     expect(r1.llmCalls).toBe(3);
 
     copyFileSync(TRANSCRIPT_YAML, join(dir, 'core', 'transcript_analysis.yaml'));
     const r2 = await run();
-    expect(r2.byPrompt).toEqual({ 'results_summary@2': { new: 0, cached: 4, failed: 0 }, 'transcript_analysis@1': { new: 2, cached: 0, failed: 0 } });
+    expect(r2.byPrompt).toEqual({ 'results_summary@3': { new: 0, cached: 4, failed: 0 }, 'transcript_analysis@1': { new: 2, cached: 0, failed: 0 } });
     expect(r2.llmCalls).toBe(2);
     expect(llm.calls).toBe(5);
     expect(repo.rows.map((r) => r.status)).toEqual(['analysed', 'analysed', 'analysed', 'analysed', 'analysed', 'analysed', 'extracted', 'extracted']);
@@ -66,13 +66,13 @@ describe('prompt registry (B-10)', () => {
     expect((await run()).llmCalls).toBe(0);
 
     const file = join(dir, 'core', 'results_summary.yaml');
-    writeFileSync(file, readFileSync(file, 'utf8').replace(/^version: 2$/m, 'version: 3'));
+    writeFileSync(file, readFileSync(file, 'utf8').replace(/^version: 3$/m, 'version: 4'));
     const r = await run();
-    expect(r.byPrompt).toEqual({ 'results_summary@3': { new: 3, cached: 1, failed: 0 }, 'transcript_analysis@1': { new: 0, cached: 2, failed: 0 } });
+    expect(r.byPrompt).toEqual({ 'results_summary@4': { new: 3, cached: 1, failed: 0 }, 'transcript_analysis@1': { new: 0, cached: 2, failed: 0 } });
     expect(r.llmCalls).toBe(3);
     expect(analyses.rows.map((x) => `${x.promptId}@${x.promptVersion}`).sort()).toEqual([
-      ...Array(3).fill('results_summary@2'),
       ...Array(3).fill('results_summary@3'),
+      ...Array(3).fill('results_summary@4'),
       ...Array(2).fill('transcript_analysis@1'),
     ]);
   });
@@ -110,7 +110,7 @@ describe('prompt registry (B-10)', () => {
     const logs: string[] = [];
     const r = await runAnalyse({ prompts: reg.prompts, skippedPrompts: reg.skipped, llm: new FakeLLMClient(answer), repo: docs(), analyses: new MemoryAnalysisRepo(), log: (m) => logs.push(m) });
     expect(r.ok).toBe(true);
-    expect(r.byPrompt).toEqual({ 'results_summary@2': { new: 3, cached: 1, failed: 0 } });
+    expect(r.byPrompt).toEqual({ 'results_summary@3': { new: 3, cached: 1, failed: 0 } });
     expect(r.skippedPrompts).toEqual(reg.skipped);
     expect(logs.filter((l) => /^WARNING: prompt file skipped: core\/transcript_analysis\.yaml: YAML: /.test(l))).toHaveLength(1);
   });

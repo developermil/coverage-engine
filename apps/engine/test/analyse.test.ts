@@ -13,6 +13,7 @@ const OUTPUT: ResultsSummary = {
   drivers: ['rural'],
   guidance: 'gradual recovery',
   red_flags: [],
+  sector_metrics: [],
   qual_signals: [
     { type: 'demand_inflection', direction: 'positive', severity: 3, summary: 'rural demand recovering', evidence_page: 2, evidence_quote: 'We expect demand to recover gradually in rural markets, supported by good monsoon.' },
     { type: 'guidance_up', direction: 'positive', severity: 4, summary: 'made up', evidence_page: 2, evidence_quote: 'We raise our margin guidance to 25%.' },
@@ -42,7 +43,7 @@ describe('analyseDocument cache (B-09, D21)', () => {
     expect(second.kind).toBe('cached');
     expect(llm.calls).toBe(1);
     expect(repo.rows).toHaveLength(1);
-    expect(repo.rows[0]).toMatchObject({ promptId: 'results_summary', promptVersion: 2, model: 'claude-sonnet-5-5', scope: 'core' });
+    expect(repo.rows[0]).toMatchObject({ promptId: 'results_summary', promptVersion: 3, model: 'claude-sonnet-5-5', scope: 'core' });
   });
 
   it('stores the model that answered (server-side fallback) in the row and its key', async () => {
@@ -50,7 +51,7 @@ describe('analyseDocument cache (B-09, D21)', () => {
     const r = await analyseDocument({ llm: new FakeLLMClient([OUTPUT], 'claude-opus-4-8'), prompt, repo, doc, stock, textByPage: PAGES, prevMetrics: {}, log: () => {} });
     expect(r.kind).toBe('new');
     expect(repo.rows.map((x) => x.model)).toEqual(['claude-opus-4-8']);
-    expect(await repo.find({ docSha256: doc.sha256, promptId: 'results_summary', promptVersion: 2, model: 'claude-opus-4-8', scope: 'core' })).not.toBeNull();
+    expect(await repo.find({ docSha256: doc.sha256, promptId: 'results_summary', promptVersion: 3, model: 'claude-opus-4-8', scope: 'core' })).not.toBeNull();
   });
 
   it('an LLM schema failure is reported as failed, nothing cached', async () => {
