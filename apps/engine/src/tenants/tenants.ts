@@ -77,7 +77,7 @@ const symbolOf = (s: StockKey) => s.nseSymbol ?? s.bseCode ?? s.isin; // as the 
 
 /** One digest per tenant from the shared signals: only the tenant's stocks, in cards, overflow and the stale-stock footer. */
 export function buildTenantDigests(o: {
-  tenants: ResolvedTenant[];
+  tenants: Pick<ResolvedTenant, 'id' | 'stockIds'>[];
   stocks: StockKey[];
   forDate: string;
   now: Date;

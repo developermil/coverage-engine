@@ -1,4 +1,4 @@
-// 04-spec §3. Tenant tables (§8) arrive with B-26.
+// 04-spec §3; tenant tables (§8) from B-26.
 
 generator client {
   provider            = "prisma-client"
@@ -58,6 +58,7 @@ model Stock {
   metrics   Metric[]
   prices    PriceDaily[]
   signals   Signal[]
+  tenants   TenantWatchlist[]
 
   @@map("stock")
 }
@@ -203,4 +204,42 @@ model LlmSpendDaily {
   costInr Decimal  @default(0) @map("cost_inr")
 
   @@map("llm_spend_daily")
+}
+
+// B-26 (spec §8 Tenancy): loaded from config/tenants.yaml by `ce tenants sync`. Core analyses stay scope 'core' (shared).
+model Tenant {
+  id          String   @id
+  name        String
+  delivery    Json // { email: [], slack_webhook? }; addresses come from .env, never the repo
+  formats     String[]
+  modelPolicy String?  @map("model_policy")
+
+  watchlist TenantWatchlist[]
+  prompts   TenantPrompt[]
+
+  @@map("tenant")
+}
+
+model TenantWatchlist {
+  tenantId String @map("tenant_id")
+  stockId  Int    @map("stock_id")
+
+  tenant Tenant @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  stock  Stock  @relation(fields: [stockId], references: [id])
+
+  @@id([tenantId, stockId])
+  @@map("tenant_watchlist")
+}
+
+model TenantPrompt {
+  tenantId String        @map("tenant_id")
+  promptId String        @map("prompt_id")
+  version  Int
+  layer    AnalysisLayer @default(client)
+  yaml     String
+
+  tenant Tenant @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+
+  @@id([tenantId, promptId, version])
+  @@map("tenant_prompt")
 }

@@ -6,10 +6,11 @@ import { describe, expect, it } from 'vitest';
 const pkgDir = fileURLToPath(new URL('../', import.meta.url));
 const migrationsDir = new URL('../prisma/migrations/', import.meta.url);
 
-// 04-spec §3. Tenant tables arrive with B-26.
+// 04-spec §3, plus the §8 tenant tables (B-26).
 const SPEC_TABLES = [
   'analysis', 'digest', 'document', 'extraction', 'job_run',
   'llm_spend_daily', 'metric', 'price_daily', 'signal', 'stock',
+  'tenant', 'tenant_prompt', 'tenant_watchlist',
 ];
 
 const migrationSql = () =>
@@ -52,7 +53,7 @@ function netStatements(sql: string): string[] {
 }
 
 describe('database schema (B-01)', () => {
-  it('migrations create exactly the 10 §3 tables', () => {
+  it('migrations create exactly the 10 §3 tables + 3 §8 tenant tables', () => {
     const created = [...migrationSql().matchAll(/CREATE TABLE "(\w+)"/g)].map((m) => m[1]);
     expect(created.sort()).toEqual(SPEC_TABLES);
   });
