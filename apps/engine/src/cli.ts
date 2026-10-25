@@ -150,7 +150,8 @@ async function main(argv: string[]): Promise<number> {
       return exit(await stage.discover(new Date(`${values.since}T00:00:00+05:30`)));
     }
     if (group === 'doctor') {
-      const r = await runDoctor({ repo: new PrismaDoctorRepo(db, blobs), now: new Date(), caps: loadLlmSettings() });
+      const analysedDocTypes = new Set(loadPromptRegistry().prompts.flatMap((p) => p.appliesTo));
+      const r = await runDoctor({ repo: new PrismaDoctorRepo(db, blobs), now: new Date(), caps: loadLlmSettings(), analysedDocTypes });
       for (const l of r.lines) console.log(l);
       return r.exitCode;
     }
