@@ -28,7 +28,11 @@ export async function ingestXbrl(opts: {
   // D51: a lender's consolidated file may not report the NPA ratios (HDFCBANK files 0.00); take them from the standalone file.
   const standalone = parsed.find((p): p is XbrlResults => p.kind === 'results' && p.basis === 'standalone' && p.periodEnd === chosen.periodEnd);
   if (chosen.sector && standalone && standalone !== chosen) {
-    for (const name of ['gnpa_pct', 'nnpa_pct'] as const) chosen.metrics[name] ??= standalone.metrics[name];
+    for (const name of ['gnpa_pct', 'nnpa_pct'] as const) {
+      // a standalone file without the ratio too leaves it unset (no undefined row)
+      const m = standalone.metrics[name];
+      if (m) chosen.metrics[name] ??= m;
+    }
   }
   for (const w of chosen.warnings) log(`xbrl: stock ${stockId} doc ${sourceDocId}: warning, ${w}`);
   const periodEnd = new Date(`${chosen.periodEnd}T00:00:00Z`);
