@@ -1,7 +1,7 @@
 import type { MetricName } from '../xbrl/parse.ts';
 
 /** XBRL metrics plus the B-08 daily valuation series (period_end = the price date). */
-export type StoredMetricName = MetricName | 'pe_ttm' | 'market_cap' | 'nii' | 'gnpa_pct' | 'nnpa_pct'; // nii/gnpa/nnpa: BFSI (D45), not ingested yet
+export type StoredMetricName = MetricName | 'pe_ttm' | 'market_cap';
 
 /** One `metric` row (§3); UNIQUE(stock_id, period_end, metric_name). */
 export interface MetricRow {

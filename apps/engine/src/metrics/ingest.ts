@@ -5,20 +5,22 @@ export type IngestResult = { kind: 'written'; basis: XbrlResults['basis']; perio
 
 /**
  * B-07: the results XBRL files of one filing (standalone and/or consolidated) → `metric` rows for the quarter.
- * Consolidated wins when both exist; bank/NBFC/insurer filings are skipped and the reason logged.
+ * Consolidated wins when both exist; bank/NBFC/insurer filings go to the BFSI parser (B-07c; `industry` routes Ind-AS NBFCs).
+ * A skipped file (unsupported format) writes nothing and logs the reason.
  */
 export async function ingestXbrl(opts: {
   repo: MetricRepo;
   stockId: number;
   sourceDocId: number | null;
   xmls: string[];
+  industry?: string;
   log?: (message: string) => void;
 }): Promise<IngestResult> {
   const { repo, stockId, sourceDocId, log = console.warn } = opts;
-  const parsed = opts.xmls.map(parseResultsXbrl);
+  const parsed = opts.xmls.map((x) => parseResultsXbrl(x, { industry: opts.industry }));
   const skipped = parsed.find((p) => p.kind === 'skipped');
   const chosen = chooseFiling(parsed.filter((p) => p.kind === 'results'));
-  if (!chosen || skipped?.reason.startsWith('financial-sector')) {
+  if (!chosen || skipped?.reason.startsWith('unsupported ')) {
     const reason = skipped?.reason ?? 'no XBRL files';
     log(`xbrl: stock ${stockId} doc ${sourceDocId}: skipped, ${reason}`);
     return { kind: 'skipped', reason };
