@@ -406,7 +406,7 @@
   req: [R5]
   spec: "§8 Two-layer prompts"
   deliverable: layer=client prompts with `extends`; client_flags; `pnpm ce prompt test --last-quarter`
-  done_when: "A client prompt adds checklist answers to its tenant's cards only; a client prompt trying to output core `qual_signals` is rejected (test); prompt test runs on 5 past filings without writing to the digest"
+  done_when: "A client prompt adds checklist answers to its tenant's cards only; a client prompt trying to output core `qual_signals` is rejected (test); prompt test runs on 5 past filings without writing to the digest; (D64, added 25 Oct) the 5 are real past BFSI filings (2 bank results PDFs, 1 NBFC results PDF, 2 transcripts); it writes .review/b27-answers.md (per filing the 6 questions with answer / page / quote / XBRL figures, empty 'Milind: right / wrong / missing' column) and >= 80 % are marked right by Milind before 2 Nov"
   if_fails: client questions appended to core prompt (no separate pass)
   depends: [B-26, B-10]
 

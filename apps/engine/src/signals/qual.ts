@@ -119,7 +119,10 @@ export interface EvidenceMatch {
   ratio: number; // 1 = exact after normalisation
 }
 /** `model_quote`: the model's own words, kept on a fuzzy or ±1-page match for audit (D38); the digest shows only evidence_quote. */
-export type VerifiedSignal = QualSignal & { match: EvidenceMatch; model_quote?: string };
+export type VerifiedSignal = Verified<QualSignal>;
+/** Anything that cites a page and a quote: a qual signal, or a client checklist answer (B-27). */
+export type Evidence = { evidence_page: number; evidence_quote: string };
+export type Verified<S extends Evidence> = S & { match: EvidenceMatch; model_quote?: string };
 
 /**
  * spec §5 / I3 (B-12): a qual signal stays only if its quote is in the extracted text of its cited page or the page
@@ -128,9 +131,9 @@ export type VerifiedSignal = QualSignal & { match: EvidenceMatch; model_quote?: 
  * (the model's quote moves to model_quote, as on a ±1-page match). Quotes under 6 words without a number are dropped (D38).
  * The rest are dropped with a reason, for the count in the digest footer.
  */
-export function verifyQuotes(signals: QualSignal[], textByPage: string[]): { kept: VerifiedSignal[]; dropped: { signal: QualSignal; reason: string }[] } {
-  const kept: VerifiedSignal[] = [];
-  const dropped: { signal: QualSignal; reason: string }[] = [];
+export function verifyQuotes<S extends Evidence = QualSignal>(signals: S[], textByPage: string[]): { kept: Verified<S>[]; dropped: { signal: S; reason: string }[] } {
+  const kept: Verified<S>[] = [];
+  const dropped: { signal: S; reason: string }[] = [];
   for (const signal of signals) {
     const cited = signal.evidence_page;
     const raw = signal.evidence_quote.trim().replace(/^(\.\.\.|…)|(\.\.\.|…)$/g, '').trim();

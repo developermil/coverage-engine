@@ -3,6 +3,10 @@ import { dirname } from 'node:path';
 import { parseArgs } from 'node:util';
 import { createDb } from '@ce/db';
 import { runBackfill } from './backfill.ts';
+import { runClientAnalyse } from './analyse/client.ts';
+import { renderAnswersMarkdown } from './analyse/client-report.ts';
+import { PrismaClientDocRepo } from './analyse/prisma-client.ts';
+import { runPromptTest } from './analyse/prompt-test.ts';
 import { PrismaAnalysisRepo } from './analyse/prisma-repo.ts';
 import { LocalBlobStore } from './blob/local.ts';
 import { budgetFor, loadDigestSettings, loadLlmSettings } from './config/settings.ts';
@@ -13,8 +17,9 @@ import { loadDigestData } from './digest/prisma-repo.ts';
 import { PdfExtractor } from './extract/pdf.ts';
 import { g0LogRow, runG0 } from './gates/g0.ts';
 import { AnthropicLLMClient } from './llm/anthropic.ts';
+import { loadClientPrompt, TENANT_PROMPTS_DIR } from './llm/client-prompt.ts';
 import { loadPromptRegistry } from './llm/prompt.ts';
-import { istDate, PrismaSpendRepo } from './llm/spend.ts';
+import { istDate, PrismaSpendRepo, RunSpendRepo } from './llm/spend.ts';
 import { ingestXbrl } from './metrics/ingest.ts';
 import { PrismaMetricRepo } from './metrics/prisma-repo.ts';
 import { ingestPrices } from './prices/ingest.ts';
@@ -53,7 +58,7 @@ import { PrismaStockRepo } from './watchlist/prisma-repo.ts';
 import { runValuation } from './valuation/valuation.ts';
 import { parseResultsXbrl } from './xbrl/parse.ts';
 import { PrismaTenantRepo } from './tenants/prisma-repo.ts';
-import { buildTenantDigests, coreWatchlist, loadTenants, resolveTenants } from './tenants/tenants.ts';
+import { buildTenantDigests, coreWatchlist, loadTenantClients, loadTenants, resolveTenants } from './tenants/tenants.ts';
 import { resolveFromBse } from './watchlist/resolve.ts';
 import { type StockRow, Watchlist, WatchlistError } from './watchlist/watchlist.ts';
 
@@ -96,7 +101,14 @@ const USAGE = `usage:
   ce run valuation --date <YYYY-MM-DD>                (pe_ttm + market_cap from price_daily and metric)
   ce digest [--date <YYYY-MM-DD>] [--out <file.html>]  (DigestJSON → HTML file, no send; default today IST, data/digests/<date>.html;
                                                        after \`ce tenants sync\`: one per tenant, data/digests/<tenant>/<date>.html)
-  ce tenants sync                                     (B-26: config/tenants.yaml → tenant tables; watchlist ISINs with no stock row listed)
+  ce tenants sync                                     (B-26: config/tenants.yaml → tenant tables; watchlist ISINs with no stock row listed;
+                                                       B-27: the tenant's active client prompts → tenant_prompt)
+  ce prompt test --tenant <id> --prompt <id> --last-quarter [--docs <id,..>] [--budget-inr <N>] [--out <file.md>]
+                                                      (B-27: a client prompt (tenants/<id>/prompts/<id>.yaml) on the tenant's past
+                                                       filings it applies to, filed in the last 92 days (or those ids), without
+                                                       activating it: core output from the core cache only, no signal or digest
+                                                       written; worst case printed first, nothing sent over the cap (default:
+                                                       budget_inr_daily, counted for this run only); answers → --out (markdown))
   ce backfill --quarters <N>                          (discover from today − (N × 92 + 30) days → fetch → extract → analyse --backfill
                                                        → signals → digest; per-document failures go on to the footer, D44;
                                                        a source block or billing/auth/budget STOP ends it)
@@ -126,13 +138,14 @@ const OPTIONS = {
   since: { type: 'string' }, compare: { type: 'string' }, run: { type: 'string' }, first: { type: 'string' }, date: { type: 'string' },
   until: { type: 'string' }, save: { type: 'string' }, from: { type: 'string' }, source: { type: 'string' }, 'include-linked': { type: 'boolean' },
   backfill: { type: 'boolean' }, out: { type: 'string' }, quarters: { type: 'string' },
+  tenant: { type: 'string' }, prompt: { type: 'string' }, 'last-quarter': { type: 'boolean' }, docs: { type: 'string' }, 'budget-inr': { type: 'string' },
 } as const;
 
 async function main(argv: string[]): Promise<number> {
   const { positionals, values } = parseArgs({ args: argv, allowPositionals: true, options: OPTIONS });
   const [group, cmd, arg] = positionals;
   if (group === 'nse' && cmd === 'probe') return nseProbe(values.date);
-  const groups = ['watchlist', 'run', 'g0', 'discover', 'nse', 'dedupe', 'digest', 'backfill', 'doctor', 'tenants', 'serve'];
+  const groups = ['watchlist', 'run', 'g0', 'discover', 'nse', 'dedupe', 'digest', 'backfill', 'doctor', 'tenants', 'serve', 'prompt'];
   const noCmd = ['g0', 'discover', 'dedupe', 'digest', 'backfill', 'doctor', 'serve'];
   if (!groups.includes(group ?? '') || (!noCmd.includes(group!) && !cmd)) {
     console.error(USAGE);
@@ -198,8 +211,18 @@ async function main(argv: string[]): Promise<number> {
         const settings = loadLlmSettings();
         const cap = budgetFor(settings, backfill); // B-14: both caps live in config/settings.yaml
         const llm = new AnthropicLLMClient({ settings: { ...settings, budget_inr_daily: cap }, spend: new PrismaSpendRepo(db) });
-        const r = await runAnalyse({ prompts, skippedPrompts: skipped, llm, repo: new PrismaAnalyseStageRepo(db, blobs), analyses: new PrismaAnalysisRepo(db) });
+        const stageRepo = new PrismaAnalyseStageRepo(db, blobs);
+        const analyses = new PrismaAnalysisRepo(db);
+        const r = await runAnalyse({ prompts, skippedPrompts: skipped, llm, repo: stageRepo, analyses });
         console.error(`analyse: job_run ${r.jobRunId} ok=${r.ok} docs=${r.nIn} analysed=${r.nOut} llm_calls=${r.llmCalls}${r.error ? ` error=${r.error}` : ''}`);
+        // B-27: then each tenant's active client prompts on its own stocks' documents (scope = tenant, layer client)
+        const clients = loadTenantClients(loadTenants(), prompts);
+        if ([...clients.values()].some((c) => c.length)) {
+          const tenants = (await new PrismaTenantRepo(db).load()).map((t) => ({ ...t, clients: clients.get(t.id) ?? [] }));
+          const c = await runClientAnalyse({ tenants, cores: prompts, llm, repo: stageRepo, analyses });
+          for (const [t, n] of Object.entries(c.byTenant)) if (clients.get(t)?.length) console.error(`  client ${t}: new=${n.new} cached=${n.cached} failed=${n.failed}`);
+          for (const e of c.errors) console.error(`    WARNING client: ${e}`);
+        }
         for (const [p, c] of Object.entries(r.byPrompt)) console.error(`  ${p}: new=${c.new} cached=${c.cached} failed=${c.failed}`);
         console.error(`  prompt files skipped: ${r.skippedPrompts.length}`);
         console.error(`  cap ₹${cap}${backfill ? ' (backfill)' : ''}; backlog (deferred, budget): ${r.backlog}`);
@@ -221,8 +244,11 @@ async function main(argv: string[]): Promise<number> {
         // B-26: one digest per synced tenant (only its stocks); none synced → the single digest as before
         const tenantRepo = new PrismaTenantRepo(db);
         const tenants = await tenantRepo.load();
+        // B-27: each tenant's client-layer answers (documents of the 7-day signal window) go on its own cards only
+        const clients = loadTenantClients(loadTenants(), loadPromptRegistry().prompts);
+        const client = await new PrismaClientDocRepo(db, blobs).sections(tenants.map((t) => ({ ...t, clients: clients.get(t.id) ?? [] })), new Date(now.getTime() - 7 * 86_400_000));
         const digests = tenants.length
-          ? buildTenantDigests({ tenants, stocks: await tenantRepo.stocks(), forDate, now, signals, footer, ...ds }).map((d) => ({ ...d, out: `data/digests/${d.tenantId}/${forDate}.html` }))
+          ? buildTenantDigests({ tenants, stocks: await tenantRepo.stocks(), forDate, now, signals, footer, ...ds, client }).map((d) => ({ ...d, out: `data/digests/${d.tenantId}/${forDate}.html` }))
           : [{ tenantId: null, digest: buildDigest({ forDate, now, signals, footer, ...ds }), out: outFile ?? `data/digests/${forDate}.html` }];
         let ok = true;
         const emails: { subject: string; html: string }[] = [];
@@ -295,12 +321,14 @@ async function main(argv: string[]): Promise<number> {
     if (group === 'tenants' && cmd === 'sync') {
       const repo = new PrismaTenantRepo(db);
       const { tenants, missing } = resolveTenants(loadTenants(), await repo.stocks());
-      await repo.sync(tenants);
+      const clients = loadTenantClients(tenants, loadPromptRegistry().prompts);
+      await repo.sync(tenants, tenants.flatMap((t) => (clients.get(t.id) ?? []).map((c, i) => ({ tenantId: t.id, promptId: c.id, version: c.version, yaml: readFileSync(t.promptPaths[i]!, 'utf8') }))));
       for (const t of tenants) console.log(`tenant ${t.id}: ${t.stockIds.length} stocks (${t.watchlist})`);
       for (const m of missing) console.log(`  missing: ${m.tenantId} ${m.isin} (no stock row; run ce watchlist import first)`);
       console.log(`core watchlist: ${coreWatchlist(tenants).size} stocks; missing ${missing.length}`);
       return 0;
     }
+    if (group === 'prompt' && cmd === 'test') return await promptTest(db, blobs, values);
     if (group === 'digest') {
       if (values.date !== undefined && !/^\d{4}-\d{2}-\d{2}$/.test(values.date)) throw new WatchlistError('--date must be YYYY-MM-DD');
       return exit(await stage.digest(values.date, values.out));
@@ -668,4 +696,45 @@ async function dedupe(db: Db): Promise<boolean> {
   );
   for (const p of planned.slice(0, 10)) console.log(`  duplicate: #${p.a} #${p.b} (${p.reason})`);
   return r.ok && planned.length === 0 && storedDups === 0;
+}
+
+/**
+ * B-27 `ce prompt test`: a client prompt on the tenant's past filings, not activated. Prints the worst-case reservation
+ * before any call and stops over the cap; counts signal and digest_send rows before and after (both must not change).
+ */
+async function promptTest(db: Db, blobs: LocalBlobStore, v: { tenant?: string; prompt?: string; 'last-quarter'?: boolean; docs?: string; 'budget-inr'?: string; out?: string }): Promise<number> {
+  if (!v.tenant || !v.prompt || !v['last-quarter']) throw new WatchlistError('--tenant, --prompt and --last-quarter are required');
+  const tenant = loadTenants().find((t) => t.id === v.tenant);
+  if (!tenant) throw new WatchlistError(`no tenant "${v.tenant}" in config/tenants.yaml`);
+  const cores = loadPromptRegistry().prompts;
+  const client = loadClientPrompt(`${TENANT_PROMPTS_DIR}/${tenant.id}/prompts/${v.prompt}.yaml`, cores);
+  const { tenants } = resolveTenants([tenant], await new PrismaTenantRepo(db).stocks());
+  const ids = v.docs?.split(',').map(Number);
+  if (ids?.some((n) => !Number.isInteger(n))) throw new WatchlistError('--docs: comma-separated document ids');
+  const repo = new PrismaClientDocRepo(db, blobs);
+  const docs = await repo.list({ stockIds: tenants[0]!.stockIds, docTypes: client.prompt.appliesTo, ...(ids ? { ids } : { since: new Date(Date.now() - 92 * 86_400_000) }) });
+  const settings = loadLlmSettings();
+  const cap = v['budget-inr'] ? Number(v['budget-inr']) : settings.budget_inr_daily;
+  if (!(cap > 0)) throw new WatchlistError('--budget-inr must be a positive number');
+  console.error(`prompt test: ${client.id}@${client.version} (extends ${client.extends}) for ${tenant.id}: ${docs.length} document(s)${ids ? ` of ${ids.length} asked` : ' filed in the last 92 days'}`);
+  const before = { signals: await db.signal.count(), sends: await db.digest.count() };
+  const spend = new RunSpendRepo(new PrismaSpendRepo(db));
+  const llm = new AnthropicLLMClient({ settings: { ...settings, budget_inr_daily: cap }, spend });
+  const r = await runPromptTest({ client, cores, tenantId: tenant.id, docs, repo, llm, analyses: new PrismaAnalysisRepo(db), settings, capInr: cap });
+  console.log(`worst-case reservation: ₹${r.reserveInr.toFixed(2)} for ${docs.length} call(s); cap ₹${cap} (this run)`);
+  if (r.stopped) {
+    console.error(`STOPPED: worst case ₹${r.reserveInr.toFixed(2)} > cap ₹${cap}; no call sent`);
+    return 1;
+  }
+  for (const s of r.sections) console.log(`  ${s.docLabel}: answered ${s.counts.answered}, not addressed ${s.counts.notAddressed}, quote failed ${s.counts.quoteFailed}; display facts ${s.facts.length} (dropped ${s.droppedFacts})`);
+  for (const f of r.failed) console.log(`  ${f.doc}: FAILED ${f.error}`);
+  for (const d of r.coreMissing) console.log(`  ${d}: no cached core output (client prompt ran without it)`);
+  const after = { signals: await db.signal.count(), sends: await db.digest.count() };
+  console.log(`llm calls: ${r.calls}; spent ₹${r.spentInr.toFixed(2)} (this run)`);
+  console.log(`signal rows written: ${after.signals - before.signals}; digest rows written: ${after.sends - before.sends}`);
+  const out = v.out ?? `data/prompt-tests/${tenant.id}-${client.id}.md`;
+  mkdirSync(dirname(out), { recursive: true });
+  writeFileSync(out, renderAnswersMarkdown(r.sections, `# ${client.id}@${client.version} for ${tenant.id} (ce prompt test, ${new Date().toISOString()})`));
+  console.log(`answers -> ${out}`);
+  return r.failed.length ? 1 : 0;
 }

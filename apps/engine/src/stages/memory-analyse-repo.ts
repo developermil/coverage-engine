@@ -8,13 +8,14 @@ type Row = AnalyseDoc & { status: DocStatus; error: string | null; pages: string
 export class MemoryAnalyseStageRepo extends MemoryJobLog implements AnalyseStageRepo {
   readonly rows: Row[] = [];
 
-  add(doc: Omit<AnalyseDoc, 'id'> & { pages: string[]; needsOcr?: boolean }): void {
-    this.rows.push({ needsOcr: false, ...doc, id: this.rows.length + 1, status: 'extracted', error: null });
+  add(doc: Omit<AnalyseDoc, 'id' | 'stockId'> & { stockId?: number; pages: string[]; needsOcr?: boolean }): void {
+    const id = this.rows.length + 1;
+    this.rows.push({ needsOcr: false, stockId: id, ...doc, id, status: 'extracted', error: null });
   }
   async listToAnalyse(docTypes: AnalyseDoc['docType'][]): Promise<AnalyseDoc[]> {
     return this.rows
       .filter((r) => (r.status === 'extracted' || r.status === 'analysed') && !r.needsOcr && docTypes.includes(r.docType))
-      .map(({ id, sha256, docType, stock }) => ({ id, sha256, docType, stock }));
+      .map(({ id, stockId, sha256, docType, stock }) => ({ id, stockId, sha256, docType, stock }));
   }
   async textByPage(doc: AnalyseDoc): Promise<string[]> {
     return this.rows[doc.id - 1]!.pages;

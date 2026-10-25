@@ -4,7 +4,9 @@ import { fileURLToPath } from 'node:url';
 import { parse } from 'yaml';
 import { z } from 'zod';
 import { buildDigest, type SignalRow } from '../digest/build.ts';
-import type { DigestFooter, DigestJSON } from '../digest/digest-json.ts';
+import { type ClientPromptSpec, loadClientPrompt } from '../llm/client-prompt.ts';
+import type { PromptSpec } from '../llm/types.ts';
+import { type ClientCardSection, type DigestFooter, DigestJSON } from '../digest/digest-json.ts';
 
 // B-26 (spec §8 Tenancy, Cache): tenants from config/tenants.yaml. Core analyses are keyed with scope 'core' and shared by
 // every tenant (D10/D16): discovery and analysis run once over the union of the tenants' watchlists; only the digest is
@@ -22,10 +24,12 @@ const TenantSpec = z.strictObject({
   delivery: z.strictObject({ email: z.array(z.email()).default([]), slack_webhook: z.url().optional() }).default({ email: [] }),
   formats: z.array(z.enum(['email_html', 'xlsx', 'markdown', 'pptx', 'slack'])).min(1).default(['email_html']),
   model_policy: z.string().optional(),
+  /** B-27: active client prompt files (tenants/<id>/prompts/*.yaml), relative to the repo root. `ce prompt test` needs none. */
+  prompts: z.array(z.string().min(1)).default([]),
 });
 const TenantsFile = z.strictObject({ tenants: z.array(TenantSpec).min(1) });
 
-export type Tenant = z.infer<typeof TenantSpec> & { watchlistPath: string };
+export type Tenant = z.infer<typeof TenantSpec> & { watchlistPath: string; promptPaths: string[] };
 
 /** config/tenants.yaml (or `path`); watchlist paths resolve against the repo root, or the file's folder for another file. */
 export function loadTenants(path = DEFAULT_PATH): Tenant[] {
@@ -35,7 +39,7 @@ export function loadTenants(path = DEFAULT_PATH): Tenant[] {
   const dup = ids.find((id, i) => ids.indexOf(id) !== i);
   if (dup) throw new Error(`${path}: duplicate tenant id "${dup}"`);
   const base = path === DEFAULT_PATH ? REPO_ROOT : dirname(path);
-  return r.data.tenants.map((t) => ({ ...t, watchlistPath: resolve(base, t.watchlist) }));
+  return r.data.tenants.map((t) => ({ ...t, watchlistPath: resolve(base, t.watchlist), promptPaths: t.prompts.map((p) => resolve(base, p)) }));
 }
 
 /** The ISINs of a watchlist CSV, in file order; either column order (config/watchlist.csv, config/watchlists/*.csv). */
@@ -75,7 +79,10 @@ export const coreWatchlist = (tenants: Pick<ResolvedTenant, 'stockIds'>[]): Set<
 
 const symbolOf = (s: StockKey) => s.nseSymbol ?? s.bseCode ?? s.isin; // as the digest loader labels a stock
 
-/** One digest per tenant from the shared signals: only the tenant's stocks, in cards, overflow and the stale-stock footer. */
+/**
+ * One digest per tenant from the shared signals: only the tenant's stocks, in cards, overflow and the stale-stock footer.
+ * B-27: `client` holds each tenant's client-layer sections by stock symbol; they go on that tenant's cards only.
+ */
 export function buildTenantDigests(o: {
   tenants: Pick<ResolvedTenant, 'id' | 'stockIds'>[];
   stocks: StockKey[];
@@ -85,12 +92,22 @@ export function buildTenantDigests(o: {
   footer: DigestFooter;
   maxCards: number;
   cardThreshold: number;
+  client?: Map<string, Map<string, ClientCardSection[]>>;
 }): { tenantId: string; digest: DigestJSON }[] {
   const byId = new Map(o.stocks.map((s) => [s.id, s]));
   return o.tenants.map((t) => {
     const mine = new Set(t.stockIds.map((id) => symbolOf(byId.get(id)!)));
     const footer = { ...o.footer, staleStocks: o.footer.staleStocks.filter((s) => mine.has(s.symbol)) };
     const signals = o.signals.filter((s) => mine.has(s.stock.symbol));
-    return { tenantId: t.id, digest: buildDigest({ forDate: o.forDate, now: o.now, signals, footer, maxCards: o.maxCards, cardThreshold: o.cardThreshold }) };
+    const digest = buildDigest({ forDate: o.forDate, now: o.now, signals, footer, maxCards: o.maxCards, cardThreshold: o.cardThreshold });
+    const sections = o.client?.get(t.id);
+    if (!sections) return { tenantId: t.id, digest };
+    const cards = digest.cards.map((c) => (sections.get(c.stock.symbol)?.length ? { ...c, client: sections.get(c.stock.symbol)! } : c));
+    return { tenantId: t.id, digest: DigestJSON.parse({ ...digest, cards }) };
   });
+}
+
+/** B-27: each tenant's active client prompts (tenants.yaml `prompts`), checked against the core prompts they extend. */
+export function loadTenantClients(tenants: Pick<Tenant, 'id' | 'promptPaths'>[], cores: PromptSpec[]): Map<string, ClientPromptSpec[]> {
+  return new Map(tenants.map((t) => [t.id, t.promptPaths.map((p) => loadClientPrompt(p, cores))]));
 }

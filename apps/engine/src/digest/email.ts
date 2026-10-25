@@ -1,7 +1,8 @@
 import { Body, Container, Head, Heading, Hr, Html, Link, render, Section, Text } from '@react-email/components';
 import { createTransport } from 'nodemailer';
 import { createElement as h } from 'react';
-import { DISCLAIMER, type DigestCard, type DigestFooter, type DigestJSON } from './digest-json.ts';
+import { STATUS_TEXT } from '../analyse/client-report.ts';
+import { type ClientCardSection, DISCLAIMER, type DigestCard, type DigestFooter, type DigestJSON } from './digest-json.ts';
 
 const WIDTH = 600; // px: the email body and every element in it
 const small = { fontSize: '13px', color: '#555', lineHeight: '1.4' };
@@ -17,6 +18,23 @@ function signalItem(s: DigestCard['signals'][number], i: number) {
   );
 }
 
+/** B-27: the tenant's checklist answers; quotes are filing text, figures are stored XBRL values. */
+function clientSection(s: ClientCardSection, i: number) {
+  return h('div', { key: `client-${i}`, 'data-client': s.promptId, style: { borderTop: '1px solid #eee', paddingTop: '6px', marginTop: '6px' } } as Record<string, unknown>,
+    h(Text, { style: { ...small, margin: '0 0 4px' } }, h('b', null, 'Checklist'), ` · ${s.docLabel} · `, h(Link, { href: s.link }, 'filing')),
+    h('ol', { style: { paddingLeft: '20px', margin: '0', fontSize: '13px' } }, s.answers.map((a, j) => {
+      const figs = s.figures.filter((f) => f.questionId === a.questionId);
+      return h('li', { key: j, style: { marginBottom: '4px' } },
+        h('b', null, a.question), ' ',
+        a.status === 'answered' ? a.answer : h('span', { style: { color: '#777' } }, STATUS_TEXT[a.status]),
+        a.quote ? h('div', { style: { fontStyle: 'italic', color: '#333' } }, `“${a.quote}” `, h(Link, { href: `${s.link}#page=${a.page}` }, `p. ${a.page}`)) : null,
+        figs.length ? h('div', { style: small }, `XBRL: ${figs.map((f) => `${f.metric} ${f.latest} (${f.periodEnd ?? '-'}) vs ${f.yearAgo} (${f.yearAgoEnd ?? '-'})`).join(' · ')}`) : null,
+      );
+    })),
+    s.facts.length ? h(Text, { style: { ...small, margin: '4px 0 0' } }, `From the filing (display only): ${s.facts.map((f) => `${f.label} ${f.value} (p. ${f.page})`).join(' · ')}`) : null,
+  );
+}
+
 function card(c: DigestCard, i: number) {
   const sc = c.scenarios;
   return h(Section, { key: i, 'data-card': c.stock.symbol, style: { border: '1px solid #ddd', borderRadius: '6px', padding: '12px', margin: '12px 0', ...breakable } } as Record<string, unknown>,
@@ -28,6 +46,7 @@ function card(c: DigestCard, i: number) {
           h('tbody', null, (['bull', 'base', 'bear'] as const).map((k) => h('tr', { key: k }, h('td', null, h('b', null, k)), h('td', null, sc[k].drivers), h('td', null, sc[k].multipleBand)))))
       : h(Text, { style: small }, 'Scenarios: not generated yet (why it might be happening, bull/base/bear and what to check next come with the scenario writer, B-15).'),
     c.whatToCheck.length ? h('ul', null, c.whatToCheck.map((x, j) => h('li', { key: j }, x))) : null,
+    ...(c.client ?? []).map(clientSection),
     h(Text, { style: { fontSize: '12px', color: '#777', margin: '4px 0 0' } }, DISCLAIMER),
   );
 }

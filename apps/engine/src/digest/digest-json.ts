@@ -20,6 +20,33 @@ const Signal = z.strictObject({
 /** D9: qualitative bull/base/bear, drivers + multiple band, no point targets. Written by scenario_writer (B-15). */
 const Scenario = z.strictObject({ drivers: z.string(), multipleBand: z.string() });
 
+/** XBRL figures beside an answer (D5: stored values, never the model's numbers). */
+const Figure = z.strictObject({ metric: z.string(), latest: z.string(), yearAgo: z.string(), periodEnd: z.string().nullable(), yearAgoEnd: z.string().nullable() });
+export type Figure = z.infer<typeof Figure>;
+
+/** B-27 (spec §8): one client prompt's output on one filing, on its tenant's card only. Quotes are filing text (D37/D38). */
+export const ClientCardSection = z.strictObject({
+  promptId: z.string(),
+  version: z.number().int(),
+  docLabel: z.string(),
+  link: z.string(),
+  answers: z.array(z.strictObject({
+    questionId: z.string(),
+    question: z.string(),
+    status: z.enum(['answered', 'not_addressed', 'quote_failed']),
+    answer: z.string().nullable(),
+    page: z.number().int().positive().nullable(),
+    quote: z.string().nullable(),
+    reason: z.string().optional(),
+  })),
+  facts: z.array(z.strictObject({ label: z.string(), value: z.string(), page: z.number().int().positive(), quote: z.string() })), // D52: display only
+  flags: z.array(z.strictObject({ flag: z.string(), page: z.number().int().positive(), quote: z.string() })),
+  counts: z.strictObject({ answered: z.number().int(), notAddressed: z.number().int(), quoteFailed: z.number().int() }),
+  droppedFacts: z.number().int().nonnegative(),
+  figures: z.array(Figure.extend({ questionId: z.string() })),
+});
+export type ClientCardSection = z.infer<typeof ClientCardSection>;
+
 const Card = z.strictObject({
   stock: Stock,
   score: z.number(),
@@ -27,6 +54,7 @@ const Card = z.strictObject({
   why: z.array(z.string()).max(3).nullable(), // null until B-15
   scenarios: z.strictObject({ bull: Scenario, base: Scenario, bear: Scenario }).nullable(), // null until B-15
   whatToCheck: z.array(z.string()).max(3),
+  client: z.array(ClientCardSection).optional(), // B-27: the tenant's client layer; absent for tenants without one
 });
 
 const Doc = z.strictObject({ label: z.string(), url: z.string() });
