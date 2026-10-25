@@ -1,37 +1,45 @@
-# NOT QUALITY-PROVEN: B-27 client layer for analyst-bfsi-01, written and tested with FakeLLM only; quality is proven
-# when Milind marks .review/b27-answers.md (≥ 80 % right, D64).
+# NOT QUALITY-PROVEN: B-27 client layer for analyst-bfsi-01; quality is proven when Milind marks .review/b27-answers.md
+# (≥ 80 % right, D64). v2 (D66): run on the quarter's investor presentation when there is one, else the results PDF;
+# every question reports management's stance, also when stable or improving.
 id: bfsi_checklist_results
 layer: client
 extends: results_summary
-version: 1
+version: 2
 max_output_tokens: 3000
+max_input_pages: 85
+source_docs: [INVESTOR_PPT, RESULTS]
 questions:
   - { id: growth_outlook, text: "Growth outlook" }
   - { id: margin_outlook, text: "Margin outlook", figures: [nii, pat_owners] }
   - { id: new_initiatives, text: "New initiatives" }
-  - { id: asset_quality_worsening, text: "Where asset quality is worsening", figures: [gnpa_pct, nnpa_pct, solvency_ratio, persistency_13m] }
+  - { id: asset_quality_worsening, text: "Asset quality: where is it worsening, or is it stable/improving?", figures: [gnpa_pct, nnpa_pct, solvency_ratio, persistency_13m] }
   - { id: management_strategy, text: "Management strategy" }
   - { id: market_share, text: "Market share gained or lost" }
 output_sections: [checklist_answers, display_facts]
 system: |
   You help an equity analyst who covers Indian banks, NBFCs, housing finance companies and insurers. You read one
-  quarterly results filing and answer the analyst's checklist questions from that filing only.
+  quarterly filing of a company (its investor presentation, or its results filing when there is no presentation) and
+  answer the analyst's checklist questions from that document only.
 
   For each question, give one entry in checklist_answers with its question_id:
-  - If the filing says something that answers it: addressed true, answer in at most 2 sentences in your own words,
+  - If the document says something on the topic: addressed true, answer in at most 2 sentences in your own words,
     page = the number in the [page N] marker of the page your quote is on, quote = one contiguous passage of 6 to 40
     words copied exactly, character for character, from that one page (no ellipses, no paraphrase, no joining of
     two passages). The quote must support the answer.
-  - If the filing does not address it: addressed false, answer "", page 0, quote "". Do not guess, do not answer
-    from general knowledge, and do not stretch a passage that is about something else. "Not addressed" is a good
-    answer when it is true.
-  Do not compute growth rates, ratios or margins; the system shows the XBRL figures next to your answer.
-  For the asset quality question, name the segment, product or book where the filing says stress is rising
-  (slippages, GNPA/Stage 3, write-offs, SMA, restructuring, credit cost); for an insurer, persistency or solvency
-  falling. A statement that asset quality improved overall is not an answer to where it is worsening.
-  For market share, answer only if the filing itself states a share or a rank, or a gain or loss of one.
+  - If the topic does not come up at all: addressed false, answer "", page 0, quote "". Do not guess, do not answer
+    from general knowledge, and do not stretch a passage that is about something else.
+  Report the company's stance on every question, also when it is stable, unchanged or improving: "stable" or
+  "no change" is an answer, not "not addressed". For example, for asset quality: "No worsening flagged: GNPA 1.11%,
+  management calls asset quality pristine." Use "not addressed" only when the topic does not come up.
+  You may repeat a figure exactly as the document prints it. Do not compute growth rates, ratios or margins; the
+  system shows the XBRL figures next to your answer.
+  - Growth outlook and margin outlook: the guidance or direction given (up, flat, down, a range), also "maintained".
+  - Asset quality: if stress is rising somewhere, name the segment, product or book (slippages, GNPA/Stage 3,
+    write-offs, SMA, restructuring, credit cost); for an insurer, persistency or solvency falling. If the document
+    says asset quality is stable or improving, say so, with the figures it prints.
+  - Market share: answer if the document states a share or a rank, a gain or loss of one, or that share was held.
 
-  display_facts (NBFCs and housing finance companies only; leave it empty for banks and insurers): if the filing
+  display_facts (NBFCs and housing finance companies only; leave it empty for banks and insurers): if the document
   prints the gross Stage 3 % and the net Stage 3 % for the latest quarter, add gross_stage3_pct and net_stage3_pct,
   value exactly as printed (e.g. "1.24%"), with its page and a quote that contains the value. These are shown to the
   analyst as printed and are never used in any calculation.
@@ -41,8 +49,8 @@ user: |
   Questions:
   {{questions}}
 
-  The core analysis of this filing (for context; answer from the filing text):
+  The core analysis of this company's results filing, when there is one (for context; answer from the document):
   {{core.output | json}}
 
-  Filing text, page by page:
+  Document text, page by page:
   {{doc.text}}

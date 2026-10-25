@@ -47,6 +47,18 @@ describe('BSE bank / insurer Integrated Filing names (B-07b, D57)', () => {
     expect(q!.url).toBe('https://www.bseindia.com/XBRLFILES/IFLIDuplicateUploadDocument/IFLI_540719_2472026165251_IFLI.html');
   });
 
+  it('IFNBFC: the list name whose .xml answered 404 (SBFC 543959, 25 Oct, job_run 18) maps to its .html, fetched directly (D66)', () => {
+    const [q] = parseXbrlList({
+      Table: [{ quarter_code: 'SQ2026-2027', Fld_CreateDate: '2026-10-24T05:07:35', XMLName: 'IFNBFCDuplicateUploadDocument/Integrated_Finance_NBFC543959_24102026050735_IFNBFC.xml', Consol_XMLName: null }],
+    });
+    expect(q!.url).toBe('https://www.bseindia.com/XBRLFILES/IFNBFCDuplicateUploadDocument/Integrated_Finance_NBFC543959_24102026050735_IFNBFC.html');
+    expect(q!.ixbrlUrl).toBeNull();
+    const [h] = parseXbrlList({
+      Table: [{ quarter_code: 'SQ2026-2027', Fld_CreateDate: '2026-10-24T05:07:35', XMLName: 'IFNBFCDuplicateUploadDocument/Integrated_Finance_NBFC543959_24102026050735_IFNBFC.html', Consol_XMLName: null }],
+    });
+    expect(h!.url).toBe(q!.url);
+  });
+
   it('a quarter with both names keeps the standalone XMLName (same .html rule) next to the consolidated one (D51, D58)', () => {
     const q2 = qs.find((q) => q.periodEnd === '2026-09-30')!;
     expect(q2.standalone).toEqual({

@@ -5,7 +5,7 @@ import type { SignalRow } from '../src/digest/build.ts';
 import type { DigestFooter } from '../src/digest/digest-json.ts';
 import { renderEmailHtml } from '../src/digest/email.ts';
 import { checklistFigures, renderAnswersMarkdown } from '../src/analyse/client-report.ts';
-import { runPromptTest } from '../src/analyse/prompt-test.ts';
+import { chooseClientDocs, runPromptTest } from '../src/analyse/prompt-test.ts';
 import { loadLlmSettings } from '../src/config/settings.ts';
 import { loadClientPrompt, parseClientPrompt, TENANT_PROMPTS_DIR } from '../src/llm/client-prompt.ts';
 import { FakeLLMClient } from '../src/llm/fake.ts';
@@ -188,7 +188,73 @@ describe('shipped BFSI checklist prompts (analyst-bfsi-01)', () => {
     for (const c of [results, transcript]) expect(c.questions.map((q) => q.id)).toEqual(ids);
     expect([results.extends, transcript.extends]).toEqual(['results_summary', 'transcript_analysis']);
     expect(results.sections).toEqual(['checklist_answers', 'display_facts']);
-    expect(transcript.sections).toEqual(['checklist_answers']);
+    expect(transcript.sections).toEqual(['checklist_answers', 'display_facts']); // D66 (4): transcript Stage 3 too
     expect(results.questions.find((q) => q.id === 'asset_quality_worsening')!.figures).toEqual(['gnpa_pct', 'nnpa_pct', 'solvency_ratio', 'persistency_13m']);
+  });
+
+  it('v2 (D66): Q4 asks for the stance, every question reports stable/improving; results prefers the investor presentation, 85 pages', () => {
+    const cores = loadPrompts();
+    const results = loadClientPrompt(`${TENANT_PROMPTS_DIR}/analyst-bfsi-01/prompts/bfsi_checklist_results.yaml`, cores);
+    const transcript = loadClientPrompt(`${TENANT_PROMPTS_DIR}/analyst-bfsi-01/prompts/bfsi_checklist_transcript.yaml`, cores);
+    for (const c of [results, transcript]) {
+      expect(c.version).toBe(2);
+      expect(c.questions.find((q) => q.id === 'asset_quality_worsening')!.text).toBe('Asset quality: where is it worsening, or is it stable/improving?');
+      expect(c.prompt.system).toMatch(/also when it is stable, unchanged or improving/);
+      expect(c.prompt.system).toMatch(/"not addressed" only when the topic does not come up/);
+      expect(c.prompt.system).not.toMatch(/not an answer to where it is worsening/);
+    }
+    expect([results.prompt.appliesTo, results.prompt.maxInputPages]).toEqual([['INVESTOR_PPT', 'RESULTS'], 85]);
+    expect([transcript.prompt.appliesTo, transcript.prompt.maxInputPages]).toEqual([['TRANSCRIPT'], cores.find((p) => p.id === 'transcript_analysis')!.maxInputPages]);
+  });
+
+  it('a document that states stable asset quality gets an answer, not "not addressed" (Milind: HDFCBANK Q4 missing)', async () => {
+    const cores = loadPrompts();
+    const transcript = loadClientPrompt(`${TENANT_PROMPTS_DIR}/analyst-bfsi-01/prompts/bfsi_checklist_transcript.yaml`, cores);
+    const pages = ['Operator: welcome to the call.', 'Our gross NPA ratio was 1.11% this quarter. Asset quality continues to be pristine across our retail and wholesale books.'];
+    const ids = transcript.questions.map((q) => q.id);
+    const out = {
+      checklist_answers: ids.map((id) => id === 'asset_quality_worsening'
+        ? { question_id: id, addressed: true, answer: 'No worsening flagged: GNPA 1.11%, management calls asset quality pristine.', page: 2, quote: 'Asset quality continues to be pristine across our retail and wholesale books.' }
+        : { question_id: id, addressed: false, answer: '', page: 0, quote: '' }),
+      display_facts: [],
+    };
+    const doc = { id: 52, stockId: 1, sha256: 'b'.repeat(64), docType: 'TRANSCRIPT' as const, url: 'u', filedAt: NOW, pages: 2, stock: { name: 'HDFC Bank', nseSymbol: 'HDFCBANK', symbol: 'HDFCBANK' } };
+    const r = await runPromptTest({
+      client: transcript, cores, tenantId: 'analyst-bfsi-01', docs: [doc], llm: new FakeLLMClient([out]), analyses: new MemoryAnalysisRepo(), settings: loadLlmSettings(), capInr: 50, log: () => {},
+      repo: { textByPage: async () => pages, metrics: async () => [] },
+    });
+    if (r.stopped) throw new Error('stopped');
+    const q4 = r.sections[0]!.answers.find((a) => a.questionId === 'asset_quality_worsening')!;
+    expect([q4.status, q4.page]).toEqual(['answered', 2]);
+    expect(r.sections[0]!.pagesSent).toBe(2);
+    expect(renderAnswersMarkdown(r.sections)).toMatch(/Display-only facts.*none found in the 2 pages sent/);
+  });
+});
+
+describe('client prompt source_docs and max_input_pages (D66)', () => {
+  const doc = (id: number, stockId: number, docType: 'RESULTS' | 'INVESTOR_PPT', filedAt: string, pages: number) =>
+    ({ id, stockId, sha256: String(id).padStart(64, '0'), docType, url: `u${id}`, filedAt: new Date(filedAt), pages, stock: { name: `S${stockId}`, nseSymbol: `S${stockId}`, symbol: `S${stockId}` } });
+
+  it('max_input_pages (client layer only, ≤ 85) and source_docs (the order of preference) are read from the file', () => {
+    const c = parseClientPrompt(YAML.replace('version: 2', 'version: 2\nmax_input_pages: 85\nsource_docs: [INVESTOR_PPT, RESULTS]'), CORES);
+    expect([c.prompt.maxInputPages, c.prompt.appliesTo, c.sourceDocs]).toEqual([85, ['INVESTOR_PPT', 'RESULTS'], ['INVESTOR_PPT', 'RESULTS']]);
+    expect(CORES[0]!.maxInputPages).toBe(40); // the core prompt is unchanged
+    expect(() => parseClientPrompt(YAML.replace('version: 2', 'version: 2\nmax_input_pages: 86'), CORES)).toThrow(/max_input_pages/);
+    expect(parseClientPrompt(YAML, CORES).sourceDocs).toBeNull();
+  });
+
+  it('per stock and quarter: the investor presentation (most pages) replaces the results PDF; no presentation → the results PDF, noted', () => {
+    const asked = [doc(15, 1, 'RESULTS', '2026-10-24T11:31:57Z', 40), doc(156, 2, 'RESULTS', '2026-10-23T09:07:24Z', 85)];
+    const candidates = [
+      ...asked,
+      doc(11, 1, 'INVESTOR_PPT', '2026-10-24T11:56:52Z', 38),
+      doc(9, 1, 'INVESTOR_PPT', '2026-07-20T10:00:00Z', 30), // another quarter: not asked
+      doc(140, 3, 'INVESTOR_PPT', '2026-10-23T09:55:02Z', 2), // another stock: not asked
+    ];
+    const r = chooseClientDocs(asked, candidates, ['INVESTOR_PPT', 'RESULTS']);
+    expect(r.docs.map((d) => d.id)).toEqual([11, 156]);
+    expect(r.notes).toEqual(['S1: RESULTS #15 → INVESTOR_PPT #11 (D66)', 'S2: no INVESTOR_PPT for the 2026-09-30 quarter; RESULTS #156 used']);
+    const two = chooseClientDocs(null, [doc(140, 2, 'INVESTOR_PPT', '2026-10-23T09:55:02Z', 3), doc(125, 2, 'INVESTOR_PPT', '2026-10-23T10:47:56Z', 60), asked[1]!], ['INVESTOR_PPT', 'RESULTS']);
+    expect(two.docs.map((d) => d.id)).toEqual([125]);
   });
 });

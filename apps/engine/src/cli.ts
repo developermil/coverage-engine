@@ -6,7 +6,7 @@ import { runBackfill } from './backfill.ts';
 import { runClientAnalyse } from './analyse/client.ts';
 import { renderAnswersMarkdown } from './analyse/client-report.ts';
 import { PrismaClientDocRepo } from './analyse/prisma-client.ts';
-import { runPromptTest } from './analyse/prompt-test.ts';
+import { chooseClientDocs, runPromptTest } from './analyse/prompt-test.ts';
 import { PrismaAnalysisRepo } from './analyse/prisma-repo.ts';
 import { LocalBlobStore } from './blob/local.ts';
 import { budgetFor, loadDigestSettings, loadLlmSettings } from './config/settings.ts';
@@ -27,6 +27,7 @@ import { PrismaPriceRepo } from './prices/prisma-repo.ts';
 import { intervalMs, loadSourcesConfig } from './config/sources.ts';
 import { BseSource, bseClient, istDay, istDayStart, verifyWithLookback } from './sources/bse.ts';
 import { NseRefusedError, type NseRow, NseSource, nseClient, nseSession } from './sources/nse.ts';
+import { BlockStop, noCooldown, type PoliteClientOptions } from './sources/http.ts';
 import type { FilingSource } from './sources/types.ts';
 import { runAnalyse } from './stages/analyse.ts';
 import { duplicateAnalyses, runDedupe, toAnalyse } from './stages/dedupe.ts';
@@ -88,6 +89,8 @@ const USAGE = `usage:
   ce run fetch [--first <N>] [--include-linked]       (non-OTHER docs not linked to another copy; --first: only the first
          [--ids <id,..>]                              N by id; --include-linked: linked copies too, to verify links;
                                                        --ids: only those discovered docs, linked or not)
+  --no-cooldown (discover, run fetch, run xbrl-fetch)  (D66, capped live checks: no D25 cool-down; the first 403 on any exchange
+                                                       host stops the run, 0 retries, nothing more sent)
   ce run extract                                      (fetched docs → text pages + needs_ocr; each sha256 parsed once)
   ce run links                                        (B-11b, D23: each extracted BSE TRANSCRIPT that is a link letter → the one PDF URL
                                                        it prints, fetched once (0.5 req/s per company host, no other link followed),
@@ -143,6 +146,7 @@ const OPTIONS = {
   until: { type: 'string' }, save: { type: 'string' }, from: { type: 'string' }, source: { type: 'string' }, 'include-linked': { type: 'boolean' },
   backfill: { type: 'boolean' }, out: { type: 'string' }, quarters: { type: 'string' },
   tenant: { type: 'string' }, prompt: { type: 'string' }, 'last-quarter': { type: 'boolean' }, docs: { type: 'string' }, ids: { type: 'string' }, stocks: { type: 'string' }, quarter: { type: 'string' }, 'max-requests': { type: 'string' }, 'budget-inr': { type: 'string' },
+  'no-cooldown': { type: 'boolean' },
 } as const;
 
 async function main(argv: string[]): Promise<number> {
@@ -160,18 +164,20 @@ async function main(argv: string[]): Promise<number> {
   const wl = new Watchlist(new PrismaStockRepo(db));
   try {
     const blobs = new LocalBlobStore(process.env.BLOB_DIR || 'data/blobs');
+    // D66: capped live checks pass --no-cooldown; the first 403 on any exchange host stops the run (0 retries, no cool-down).
+    const over = values['no-cooldown'] ? noCooldown(new BlockStop()) : {};
     // One function per stage, shared by `ce run <stage>`, `ce digest` and `ce backfill`; each returns ok.
     const stage = {
       discover: async (since: Date) => {
-        const trap = trapBlocks(new BseSource());
+        const trap = trapBlocks(new BseSource(bseClient(undefined, {}, over)));
         const r = await runDiscover({ source: trap.source, stocks: await wl.list(), repo: new PrismaDiscoverRepo(db), since });
         console.error(`discover: job_run ${r.jobRunId} ok=${r.ok} listed=${r.nIn} inserted=${r.nOut} reclassified=${r.reclassified}${r.error ? ` error=${r.error}` : ''}`);
         trap.rethrow(); // D44: a block is stage-level (STOPPED), other per-stock errors are not
         return r.ok;
       },
       fetch: async (first?: number, includeLinked?: boolean, ids?: number[]) => {
-        const bseHttp = bseClient();
-        const nseHttp = loadSourcesConfig().nse?.enabled ? nseClient() : null;
+        const bseHttp = bseClient(undefined, {}, over);
+        const nseHttp = loadSourcesConfig().nse?.enabled ? nseClient(undefined, over) : null;
         const traps = [trapBlocks(new BseSource(bseHttp)), ...(nseHttp ? [trapBlocks(new NseSource(nseHttp, undefined, { session: nseSession() }))] : [])];
         const sources: Record<string, FilingSource> = { bse: traps[0]!.source, ...(traps[1] ? { nse: traps[1].source } : {}) };
         const r = await runFetch({ repo: new PrismaFetchRepo(db), sources, blobs, first, includeLinked, ids });
@@ -187,7 +193,7 @@ async function main(argv: string[]): Promise<number> {
       },
       /** B-07b: the results XBRL of each new RESULTS filing (BSE per scrip, capped, D35/D57), ingested once. */
       xbrl: async () => {
-        const bseHttp = bseClient();
+        const bseHttp = bseClient(undefined, {}, over);
         // a block is thrown by the stage after its job_run is written (STOPPED)
         const r = await runXbrlFetch({ repo: new PrismaXbrlFetchRepo(db), metrics: new PrismaMetricRepo(db), bse: new BseSource(bseHttp) });
         console.error(`xbrl: job_run ${r.jobRunId} ok=${r.ok} pending=${r.nIn} ingested=${r.nOut} skipped=${r.skipped} failed=${r.failed} metric_rows=${r.rows}${r.error ? ` error=${r.error}` : ''}`);
@@ -388,7 +394,7 @@ async function main(argv: string[]): Promise<number> {
       if (ids?.some((n) => !(Number.isInteger(n) && n > 0))) throw new WatchlistError('--ids: comma-separated document ids');
       return exit(await stage.fetch(first, values['include-linked'], ids));
     }
-    if (group === 'run' && cmd === 'xbrl-fetch' && values.stocks) return await xbrlQuarter(db, values);
+    if (group === 'run' && cmd === 'xbrl-fetch' && values.stocks) return await xbrlQuarter(db, values, over);
     if (group === 'run' && cmd === 'xbrl-fetch') return exit(await stage.xbrl());
     if (group === 'run' && cmd === 'extract') return exit(await stage.extract());
     if (group === 'run' && cmd === 'links') return exit(await stage.links());
@@ -706,7 +712,7 @@ async function dedupe(db: Db): Promise<boolean> {
 }
 
 /** B-27 check: `ce run xbrl-fetch --stocks --quarter --max-requests`, one quarter's XBRL for named stocks under a hard BSE cap. */
-async function xbrlQuarter(db: Db, v: { stocks?: string; quarter?: string; 'max-requests'?: string }): Promise<number> {
+async function xbrlQuarter(db: Db, v: { stocks?: string; quarter?: string; 'max-requests'?: string }, over: Partial<PoliteClientOptions>): Promise<number> {
   const max = Number(v['max-requests']);
   if (!v.quarter || !/^\d{4}-(03-31|06-30|09-30|12-31)$/.test(v.quarter)) throw new WatchlistError('--quarter <YYYY-MM-DD>: a quarter end');
   if (!(Number.isInteger(max) && max > 0)) throw new WatchlistError('--max-requests <N> is required');
@@ -715,7 +721,7 @@ async function xbrlQuarter(db: Db, v: { stocks?: string; quarter?: string; 'max-
   const missing = symbols.filter((sym) => !rows.some((r) => r.nseSymbol === sym));
   if (missing.length) throw new WatchlistError(`not on the watchlist: ${missing.join(', ')}`);
   const stocks = symbols.map((sym) => rows.find((r) => r.nseSymbol === sym)!).map((r) => ({ stockId: r.id, nseSymbol: r.nseSymbol, bseCode: r.bseCode, sector: r.sector }));
-  const bseHttp = bseClient();
+  const bseHttp = bseClient(undefined, {}, over);
   try {
     const r = await fetchQuarterXbrl({ repo: new PrismaXbrlFetchRepo(db), metrics: new PrismaMetricRepo(db), bse: new BseSource(bseHttp), stocks, periodEnd: v.quarter, maxRequests: max });
     for (const o of r.outcomes) console.log(`  ${o.name} ${v.quarter}: ${o.status}${o.rows ? `, ${o.rows} rows` : ''}${o.note ? ` (${o.note})` : ''}`);
@@ -739,7 +745,16 @@ async function promptTest(db: Db, blobs: LocalBlobStore, v: { tenant?: string; p
   const ids = v.docs?.split(',').map(Number);
   if (ids?.some((n) => !Number.isInteger(n))) throw new WatchlistError('--docs: comma-separated document ids');
   const repo = new PrismaClientDocRepo(db, blobs);
-  const docs = await repo.list({ stockIds: tenants[0]!.stockIds, docTypes: client.prompt.appliesTo, ...(ids ? { ids } : { since: new Date(Date.now() - 92 * 86_400_000) }) });
+  const since = new Date(Date.now() - 92 * 86_400_000);
+  let docs = await repo.list({ stockIds: tenants[0]!.stockIds, docTypes: client.prompt.appliesTo, ...(ids ? { ids } : { since }) });
+  if (client.sourceDocs && docs.length) {
+    // D66: one document per stock and quarter, by the prompt's source_docs preference (asked ids: their stocks and quarters)
+    const from = ids ? new Date(Math.min(...docs.map((d) => d.filedAt.getTime())) - 45 * 86_400_000) : since;
+    const candidates = await repo.list({ stockIds: [...new Set(docs.map((d) => d.stockId))], docTypes: client.sourceDocs, since: from });
+    const chosen = chooseClientDocs(ids ? docs : null, candidates, client.sourceDocs);
+    for (const n of chosen.notes) console.error(`  ${n}`);
+    docs = chosen.docs;
+  }
   const settings = loadLlmSettings();
   const cap = v['budget-inr'] ? Number(v['budget-inr']) : settings.budget_inr_daily;
   if (!(cap > 0)) throw new WatchlistError('--budget-inr must be a positive number');

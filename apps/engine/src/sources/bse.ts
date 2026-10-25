@@ -324,6 +324,9 @@ function xbrlUrls(name: string): { url: string; ixbrlUrl: string | null } | null
     const [stem, kind] = bfsi[1] ? [bfsi[1], bfsi[2]] : [bfsi[3], bfsi[4]];
     return { url: `${XBRL_FILES}/IF${kind}DuplicateUploadDocument/${stem}_IF${kind}.html`, ixbrlUrl: null };
   }
+  // NBFCs (IFNBFC) likewise: the listed .xml answered 404 (SBFC, 25 Oct), so the .html of the same name is fetched (D66).
+  const nbfc = /^IFNBFCDuplicateUploadDocument\/(.+_IFNBFC)\.(?:xml|html)$/.exec(name);
+  if (nbfc) return { url: `${XBRL_FILES}/IFNBFCDuplicateUploadDocument/${nbfc[1]}.html`, ixbrlUrl: null };
   return name.endsWith('.xml') ? { url: `${XBRL_FILES}/${name}`, ixbrlUrl: null } : null;
 }
 

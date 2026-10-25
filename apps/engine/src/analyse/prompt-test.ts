@@ -5,6 +5,7 @@ import { render } from '../llm/prompt.ts';
 import { worstCaseInr } from '../llm/spend.ts';
 import type { LLMClient, PromptSpec } from '../llm/types.ts';
 import type { DocType } from '../sources/types.ts';
+import { quarterEndBefore } from '../stages/xbrl-fetch.ts';
 import type { AnalysisRepo } from './analyse.ts';
 import { analyseClient, checkClientOutput, clientInputs } from './client.ts';
 import { checklistFigures } from './client-report.ts';
@@ -19,6 +20,7 @@ export interface ClientDoc {
   docType: DocType;
   url: string;
   filedAt: Date;
+  pages?: number | null;
   stock: { name: string; nseSymbol: string | null; symbol: string };
 }
 
@@ -35,7 +37,35 @@ export async function clientSection(client: ClientPromptSpec, doc: ClientDoc, ou
   const check = checkClientOutput(client, output, textByPage ?? (await repo.textByPage(doc)));
   const rows = await repo.metrics(doc.stockId);
   const figures = client.questions.flatMap((q) => checklistFigures(rows, q.figures ?? [], doc.filedAt).map((f) => ({ ...f, questionId: q.id })));
-  return { promptId: client.id, version: client.version, docLabel: docLabel(doc), link: doc.url, ...check, figures };
+  const pagesSent = client.sections.includes('display_facts') && textByPage ? { pagesSent: Math.min(textByPage.length, client.prompt.maxInputPages) } : {};
+  return { promptId: client.id, version: client.version, docLabel: docLabel(doc), link: doc.url, ...check, figures, ...pagesSent };
+}
+
+/**
+ * D66: one document per stock and quarter (the quarter its filing reports), the first doc type of `prefer` that exists;
+ * among several of that type, the one with most pages (a deck, not its cover letter), then the latest. `asked` (ids
+ * given) limits it to the asked documents' stocks and quarters; each swap or fallback is noted.
+ */
+export function chooseClientDocs(asked: ClientDoc[] | null, candidates: ClientDoc[], prefer: DocType[]): { docs: ClientDoc[]; notes: string[] } {
+  const key = (d: ClientDoc) => `${d.stockId}|${quarterEndBefore(d.filedAt)}`;
+  const groups = new Map<string, ClientDoc[]>();
+  for (const d of asked ?? candidates) groups.set(key(d), []);
+  for (const d of [...candidates, ...(asked ?? [])]) {
+    const g = groups.get(key(d));
+    if (g && !g.some((x) => x.id === d.id)) g.push(d);
+  }
+  const docs: ClientDoc[] = [];
+  const notes: string[] = [];
+  for (const [k, g] of groups) {
+    const type = prefer.find((t) => g.some((d) => d.docType === t));
+    if (!type) continue;
+    const pick = g.filter((d) => d.docType === type).sort((a, b) => (b.pages ?? 0) - (a.pages ?? 0) || b.filedAt.getTime() - a.filedAt.getTime())[0]!;
+    docs.push(pick);
+    const was = asked?.find((d) => key(d) === k);
+    if (was && was.id !== pick.id) notes.push(`${pick.stock.symbol}: ${was.docType} #${was.id} → ${pick.docType} #${pick.id} (D66)`);
+    if (type !== prefer[0]) notes.push(`${pick.stock.symbol}: no ${prefer[0]} for the ${k.split('|')[1]} quarter; ${type} #${pick.id} used`);
+  }
+  return { docs, notes };
 }
 
 export type PromptTestResult =

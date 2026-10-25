@@ -40,6 +40,7 @@ export const ClientCardSection = z.strictObject({
     reason: z.string().optional(),
   })),
   facts: z.array(z.strictObject({ label: z.string(), value: z.string(), page: z.number().int().positive(), quote: z.string() })), // D52: display only
+  pagesSent: z.number().int().nonnegative().optional(), // D66: pages the prompt read ("Stage 3 not found in N pages")
   flags: z.array(z.strictObject({ flag: z.string(), page: z.number().int().positive(), quote: z.string() })),
   counts: z.strictObject({ answered: z.number().int(), notAddressed: z.number().int(), quoteFailed: z.number().int() }),
   droppedFacts: z.number().int().nonnegative(),
