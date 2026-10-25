@@ -78,6 +78,8 @@ model Document {
   status       DocStatus @default(discovered)
   error        String?
   dupOfId      Int?      @map("dup_of_id") // B-19: the copy of this filing that is analysed (same sha256, or a near-dup on the other exchange)
+  xbrlStatus   String?   @map("xbrl_status") // B-07b (RESULTS only): ingested | skipped | failed; null = not fetched yet
+  xbrlError    String?   @map("xbrl_error")
 
   stock      Stock       @relation(fields: [stockId], references: [id])
   dupOf      Document?   @relation("DupOf", fields: [dupOfId], references: [id])

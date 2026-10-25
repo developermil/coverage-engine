@@ -29,6 +29,7 @@ import { runDiscover, runMarketDiscover, unionCoverage } from './stages/discover
 import { runExtract } from './stages/extract.ts';
 import { PrismaDedupeRepo } from './stages/prisma-dedupe-repo.ts';
 import { runFetch } from './stages/fetch.ts';
+import { runXbrlFetch } from './stages/xbrl-fetch.ts';
 import { PrismaAnalyseStageRepo } from './stages/prisma-analyse-repo.ts';
 import { PrismaLockRepo } from './stages/prisma-lock-repo.ts';
 import { acquireRunLock, exchangeJob, staleNote } from './stages/run-lock.ts';
@@ -39,6 +40,7 @@ import { type JobStages, SCHEDULE, TIMEZONE, runJob, startScheduler } from './sc
 import { PrismaDiscoverRepo } from './stages/prisma-discover-repo.ts';
 import { PrismaExtractRepo } from './stages/prisma-extract-repo.ts';
 import { PrismaFetchRepo } from './stages/prisma-fetch-repo.ts';
+import { PrismaXbrlFetchRepo } from './stages/prisma-xbrl-fetch-repo.ts';
 import { PrismaSignalsRepo } from './stages/prisma-signals-repo.ts';
 import { runSignals } from './stages/signals.ts';
 import { runDoctor } from './stages/doctor.ts';
@@ -83,6 +85,8 @@ const USAGE = `usage:
                                                        RESULTS > TRANSCRIPT > AR > other until the cap; --backfill: budget_inr_backfill)
   ce run signals                                      (analyses → quote-checked qual signals; XBRL → quant; a re-run adds no duplicate)
   ce run xbrl <file.xml>...                          (results XBRL → metric; stock matched by scrip code)
+  ce run xbrl-fetch                                   (B-07b: each new RESULTS filing's XBRL, NSE list first, else BSE (≤ 10 api
+                                                       requests); fetched once, failed ones retried and listed in the footer)
   ce run prices [--date <YYYY-MM-DD>]                 (BSE bhavcopy of that IST day or the last trading day before)
   ce run valuation --date <YYYY-MM-DD>                (pe_ttm + market_cap from price_daily and metric)
   ce digest [--date <YYYY-MM-DD>] [--out <file.html>]  (DigestJSON → HTML file, no send; default today IST, data/digests/<date>.html;
@@ -97,8 +101,8 @@ const USAGE = `usage:
   ce doctor                                           (B-18: invariants I1–I7 PASS/FAIL, keys set or not, today's spend; exit 1 on a FAIL;
                                                        no exchange or LLM request)
   ce serve                                            (B-17: node-cron (Asia/Kolkata) → pg-boss jobs: sweep 05:30 = discover → fetch
-                                                       → extract → analyse → signals; discover 12:30 and 18:30 = discover → fetch
-                                                       → extract; bhavcopy 07:30 = prices, then the digest, sent once per date;
+                                                       → xbrl → extract → analyse → signals; discover 12:30 and 18:30 = discover
+                                                       → fetch → xbrl → extract; bhavcopy 07:30 = prices, then the digest, sent once per date;
                                                        every exchange job under the run lock; runs until Ctrl+C)`;
 
 const G0_LOG = 'handoffs/G0-runs.md';
@@ -157,6 +161,15 @@ async function main(argv: string[]): Promise<number> {
         console.log(hosts.map(([h, c]) => `${h} requests: ${c?.requests(h) ?? 0}`).join('; '));
         await dedupe(db); // sha256 links need the bytes
         for (const t of traps) t.rethrow(); // D44: a block is stage-level (STOPPED); a bad document is not
+        return r.ok;
+      },
+      /** B-07b: the results XBRL of each new RESULTS filing (BSE per scrip, capped, D35/D57), ingested once. */
+      xbrl: async () => {
+        const bseHttp = bseClient();
+        // a block is thrown by the stage after its job_run is written (STOPPED)
+        const r = await runXbrlFetch({ repo: new PrismaXbrlFetchRepo(db), metrics: new PrismaMetricRepo(db), bse: new BseSource(bseHttp) });
+        console.error(`xbrl: job_run ${r.jobRunId} ok=${r.ok} pending=${r.nIn} ingested=${r.nOut} skipped=${r.skipped} failed=${r.failed} metric_rows=${r.rows}${r.error ? ` error=${r.error}` : ''}`);
+        console.log(['www.bseindia.com', 'api.bseindia.com'].map((h) => `${h} requests: ${bseHttp.requests(h)}`).join('; '));
         return r.ok;
       },
       extract: async () => {
@@ -238,6 +251,7 @@ async function main(argv: string[]): Promise<number> {
           return r.nseOk && r.bse.ok && linked;
         },
         fetch: () => stage.fetch(),
+        xbrl: stage.xbrl,
         extract: stage.extract,
         analyse: () => stage.analyse(false),
         signals: stage.signals,
@@ -324,6 +338,7 @@ async function main(argv: string[]): Promise<number> {
       if (first !== undefined && !(Number.isInteger(first) && first > 0)) throw new WatchlistError('--first must be a positive integer');
       return exit(await stage.fetch(first, values['include-linked']));
     }
+    if (group === 'run' && cmd === 'xbrl-fetch') return exit(await stage.xbrl());
     if (group === 'run' && cmd === 'extract') return exit(await stage.extract());
     if (group === 'run' && cmd === 'analyse') return exit(await stage.analyse(values.backfill === true));
     if (group === 'run' && cmd === 'signals') return exit(await stage.signals());

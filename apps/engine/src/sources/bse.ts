@@ -237,8 +237,9 @@ export class BseSource implements FilingSource {
     return parseXbrlList(data);
   }
 
-  /** The quarter's XBRL as an instance document: the .xml, or the inline .html converted when BSE has no .xml (404). */
+  /** The quarter's XBRL as an instance document: the .xml, or the inline .html converted (listed as the URL, or when BSE has no .xml: 404). */
   async downloadXbrl(q: Pick<XbrlQuarter, 'url' | 'ixbrlUrl'>): Promise<string> {
+    if (q.url.endsWith('.html')) return ixbrlToInstance(decode(await this.http.get(q.url, { Accept: 'text/html' })));
     let text: string;
     try {
       text = decode(await this.http.get(q.url, { Accept: 'application/xml' }));
@@ -314,6 +315,12 @@ function xbrlUrls(name: string): { url: string; ixbrlUrl: string | null } | null
   if (base) {
     const stem = `${XBRL_FILES}/IFIndasDuplicateUploadDocument/${base}_IFIndAs`;
     return { url: `${stem}.xml`, ixbrlUrl: `${stem}.html` };
+  }
+  // Banks (IFBanking) and insurers (IFLI) have no .xml on BSE (404 live, D57): their inline-XBRL .html is fetched directly.
+  const bfsi = /^(?:FourOneUploadDocument\/(IF(Banking|LI)_.+)\.xml|IF(?:Banking|LI)DuplicateUploadDocument\/(IF(Banking|LI)_.+)_IF(?:Banking|LI)\.html)$/.exec(name);
+  if (bfsi) {
+    const [stem, kind] = bfsi[1] ? [bfsi[1], bfsi[2]] : [bfsi[3], bfsi[4]];
+    return { url: `${XBRL_FILES}/IF${kind}DuplicateUploadDocument/${stem}_IF${kind}.html`, ixbrlUrl: null };
   }
   return name.endsWith('.xml') ? { url: `${XBRL_FILES}/${name}`, ixbrlUrl: null } : null;
 }
