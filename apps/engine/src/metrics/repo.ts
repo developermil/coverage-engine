@@ -19,4 +19,6 @@ export interface MetricRepo {
   upsertMetrics(rows: MetricRow[]): Promise<void>;
   /** All rows of one stock for these metric names, any period. */
   listMetrics(stockId: number, names: StoredMetricName[]): Promise<MetricRow[]>;
+  /** True when the stock has any method-xbrl row for this period end (B-07b: that quarter's XBRL is already ingested). */
+  hasXbrl(stockId: number, periodEnd: Date): Promise<boolean>;
 }

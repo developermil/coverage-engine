@@ -63,7 +63,7 @@ describe('B-17 on pg-boss + Postgres', () => {
       active--;
       return true;
     };
-    const stages: JobStages = { discover: step, fetch: step, extract: step, analyse: step, signals: step, prices: step, digest: async () => true };
+    const stages: JobStages = { discover: step, fetch: step, xbrl: step, extract: step, analyse: step, signals: step, prices: step, digest: async () => true };
     const sent: string[] = [];
     const queue = { send: async (n: string, _d: unknown, k: string) => (sent.push(`${n} ${k}`), k) };
     const lock = { pollMs: 200, waitMs: 10_000, heartbeatMs: 0 };

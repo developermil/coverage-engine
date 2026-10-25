@@ -2,8 +2,8 @@ import { RunLockBusyError, type LockRepo, type RunLock, acquireRunLock } from '.
 
 /**
  * B-17 / D55: the daily cycle (D31). node-cron fires in Asia/Kolkata and only enqueues; pg-boss workers run the jobs.
- *   05:30 sweep     nightly discover → fetch → extract → analyse → signals (for the 07:30 digest)
- *   12:30 discover  daytime discover → fetch → extract (no LLM spend)
+ *   05:30 sweep     nightly discover → fetch → xbrl → extract → analyse → signals (for the 07:30 digest)
+ *   12:30 discover  daytime discover → fetch → xbrl → extract (no LLM spend)
  *   18:30 discover  same
  *   07:30 bhavcopy  prices, then enqueues the digest for that IST date
  *         digest    build + send once per date
@@ -80,6 +80,8 @@ export interface JobStages {
   /** D35 discover (NSE primary + BSE cross-check), incremental from the stored marks. */
   discover: () => Promise<boolean>;
   fetch: () => Promise<boolean>;
+  /** B-07b: results XBRL of the new RESULTS filings (NSE list, else BSE). */
+  xbrl: () => Promise<boolean>;
   extract: () => Promise<boolean>;
   analyse: () => Promise<boolean>;
   signals: () => Promise<boolean>;
@@ -89,8 +91,8 @@ export interface JobStages {
 }
 
 const CHAINS: Record<Exclude<JobName, 'digest'>, Exclude<keyof JobStages, 'digest'>[]> = {
-  sweep: ['discover', 'fetch', 'extract', 'analyse', 'signals'],
-  discover: ['discover', 'fetch', 'extract'],
+  sweep: ['discover', 'fetch', 'xbrl', 'extract', 'analyse', 'signals'],
+  discover: ['discover', 'fetch', 'xbrl', 'extract'],
   bhavcopy: ['prices'],
 };
 

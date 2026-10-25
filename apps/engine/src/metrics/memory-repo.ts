@@ -17,4 +17,8 @@ export class MemoryMetricRepo implements MetricRepo {
   async listMetrics(stockId: number, names: StoredMetricName[]): Promise<MetricRow[]> {
     return this.rows.filter((r) => r.stockId === stockId && names.includes(r.metricName)).map((r) => ({ ...r }));
   }
+
+  async hasXbrl(stockId: number, periodEnd: Date): Promise<boolean> {
+    return this.rows.some((r) => r.stockId === stockId && r.method === 'xbrl' && r.periodEnd.getTime() === periodEnd.getTime());
+  }
 }

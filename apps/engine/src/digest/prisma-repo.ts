@@ -41,6 +41,8 @@ export async function loadDigestData(
 
   const docInclude = { stock: { select: { nseSymbol: true, bseCode: true } } } as const;
   const failed = await db.document.findMany({ where: { status: 'failed' }, include: docInclude, orderBy: { id: 'asc' } });
+  // B-07b: a RESULTS filing whose XBRL fetch failed is listed too (retried by the next run)
+  const xbrlFailed = await db.document.findMany({ where: { xbrlStatus: 'failed' }, include: docInclude, orderBy: { id: 'asc' } });
   const ocr = await db.document.findMany({ where: { extraction: { needsOcr: true } }, include: docInclude, orderBy: { id: 'asc' } });
   const discovered = await db.document.count({ where: { discoveredAt: { gte: dayAgo, lte: o.now } } });
   const analysed = (await db.analysis.findMany({ where: { createdAt: { gte: dayAgo, lte: o.now } }, distinct: ['documentId'], select: { documentId: true } })).length;
@@ -60,7 +62,10 @@ export async function loadDigestData(
     footer: {
       discovered,
       analysed,
-      failed: failed.map((d) => ({ label: docLabel(d), url: d.url, error: d.error ?? 'failed' })),
+      failed: [
+        ...failed.map((d) => ({ label: docLabel(d), url: d.url, error: d.error ?? 'failed' })),
+        ...xbrlFailed.map((d) => ({ label: `${docLabel(d)} (XBRL)`, url: d.url, error: `XBRL: ${d.xbrlError ?? 'failed'}` })),
+      ],
       needsOcr: ocr.map((d) => ({ label: docLabel(d), url: d.url })),
       sourcesUnreachable: jobs.map((j) => `${j.stage}: ${j.error ?? 'failed'}`),
       spendInr: spend ? Number(spend.costInr) : 0,

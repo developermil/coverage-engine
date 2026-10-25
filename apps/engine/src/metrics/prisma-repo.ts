@@ -23,6 +23,10 @@ export class PrismaMetricRepo implements MetricRepo {
     );
   }
 
+  async hasXbrl(stockId: number, periodEnd: Date): Promise<boolean> {
+    return (await this.db.metric.count({ where: { stockId, periodEnd, method: 'xbrl' } })) > 0;
+  }
+
   async listMetrics(stockId: number, names: StoredMetricName[]): Promise<MetricRow[]> {
     const rows = await this.db.metric.findMany({ where: { stockId, metricName: { in: names } } });
     return rows.map((r) => ({
