@@ -345,7 +345,7 @@
   req: [R1, R8]
   spec: "§8 Tenancy, Cache"
   deliverable: tenants.yaml loader, Prisma models + migration for tenant/tenant_watchlist/tenant_prompt, analysis.scope ('core' shared, tenant id for client layer), one digest per tenant
-  done_when: "2 tenants with 10 overlapping + 5 distinct stocks each: core analyses run = 25 (not 30); each tenant's digest contains only its stocks (test)"
+  done_when: "2 tenants with 5 overlapping + 10 distinct stocks each: core analyses run = 25 (not 30); each tenant's digest contains only its stocks (test)"   # D50 (was: 10 overlapping + 5 distinct each, whose union is 20, not 25)
   if_fails: one digest per tenant with no cache sharing
   depends: [B-16]
 

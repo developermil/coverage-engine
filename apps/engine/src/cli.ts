@@ -44,6 +44,8 @@ import { parseAnalystCsv, parseWatchlistCsv } from './watchlist/csv.ts';
 import { PrismaStockRepo } from './watchlist/prisma-repo.ts';
 import { runValuation } from './valuation/valuation.ts';
 import { parseResultsXbrl } from './xbrl/parse.ts';
+import { PrismaTenantRepo } from './tenants/prisma-repo.ts';
+import { buildTenantDigests, coreWatchlist, loadTenants, resolveTenants } from './tenants/tenants.ts';
 import { resolveFromBse } from './watchlist/resolve.ts';
 import { type StockRow, Watchlist, WatchlistError } from './watchlist/watchlist.ts';
 
@@ -79,7 +81,9 @@ const USAGE = `usage:
   ce run xbrl <file.xml>...                          (results XBRL → metric; stock matched by scrip code)
   ce run prices [--date <YYYY-MM-DD>]                 (BSE bhavcopy of that IST day or the last trading day before)
   ce run valuation --date <YYYY-MM-DD>                (pe_ttm + market_cap from price_daily and metric)
-  ce digest [--date <YYYY-MM-DD>] [--out <file.html>]  (DigestJSON → HTML file, no send; default today IST, data/digests/<date>.html)
+  ce digest [--date <YYYY-MM-DD>] [--out <file.html>]  (DigestJSON → HTML file, no send; default today IST, data/digests/<date>.html;
+                                                       after \`ce tenants sync\`: one per tenant, data/digests/<tenant>/<date>.html)
+  ce tenants sync                                     (B-26: config/tenants.yaml → tenant tables; watchlist ISINs with no stock row listed)
   ce backfill --quarters <N>                          (discover from today − (N × 92 + 30) days → fetch → extract → analyse --backfill
                                                        → signals → digest; per-document failures go on to the footer, D44;
                                                        a source block or billing/auth/budget STOP ends it)
@@ -111,7 +115,7 @@ async function main(argv: string[]): Promise<number> {
   const { positionals, values } = parseArgs({ args: argv, allowPositionals: true, options: OPTIONS });
   const [group, cmd, arg] = positionals;
   if (group === 'nse' && cmd === 'probe') return nseProbe(values.date);
-  const groups = ['watchlist', 'run', 'g0', 'discover', 'nse', 'dedupe', 'digest', 'backfill', 'doctor'];
+  const groups = ['watchlist', 'run', 'g0', 'discover', 'nse', 'dedupe', 'digest', 'backfill', 'doctor', 'tenants'];
   const noCmd = ['g0', 'discover', 'dedupe', 'digest', 'backfill', 'doctor'];
   if (!groups.includes(group ?? '') || (!noCmd.includes(group!) && !cmd)) {
     console.error(USAGE);
@@ -177,15 +181,23 @@ async function main(argv: string[]): Promise<number> {
         const now = date ? new Date(`${forDate}T07:30:00+05:30`) : new Date();
         const ds = loadDigestSettings();
         const { signals, footer } = await loadDigestData(db, { forDate, now, capInr: loadLlmSettings().budget_inr_daily, skippedPrompts: loadPromptRegistry().skipped, staleDays: ds.staleDays });
-        const digest = buildDigest({ forDate, now, signals, footer, ...ds });
-        const html = await renderEmailHtml(digest);
-        const out = outFile ?? `data/digests/${forDate}.html`;
-        mkdirSync(dirname(out), { recursive: true });
-        writeFileSync(out, html);
-        const width = widthProblems(html);
-        console.error(`digest ${forDate}: cards=${digest.cards.length} overflow=${digest.overflow.length} failed=${footer.failed.length} needs_ocr=${footer.needsOcr.length} backlog=${footer.backlog} width_problems=${width.length} -> ${out}`);
-        for (const w of width) console.error(`  WARNING width: ${w}`);
-        return width.length === 0;
+        // B-26: one digest per synced tenant (only its stocks); none synced → the single digest as before
+        const tenantRepo = new PrismaTenantRepo(db);
+        const tenants = await tenantRepo.load();
+        const digests = tenants.length
+          ? buildTenantDigests({ tenants, stocks: await tenantRepo.stocks(), forDate, now, signals, footer, ...ds }).map((d) => ({ ...d, out: `data/digests/${d.tenantId}/${forDate}.html` }))
+          : [{ tenantId: null, digest: buildDigest({ forDate, now, signals, footer, ...ds }), out: outFile ?? `data/digests/${forDate}.html` }];
+        let ok = true;
+        for (const { tenantId, digest, out } of digests) {
+          const html = await renderEmailHtml(digest);
+          mkdirSync(dirname(out), { recursive: true });
+          writeFileSync(out, html);
+          const width = widthProblems(html);
+          console.error(`digest ${forDate}${tenantId ? ` tenant=${tenantId}` : ''}: cards=${digest.cards.length} overflow=${digest.overflow.length} failed=${footer.failed.length} needs_ocr=${footer.needsOcr.length} backlog=${footer.backlog} width_problems=${width.length} -> ${out}`);
+          for (const w of width) console.error(`  WARNING width: ${w}`);
+          ok &&= width.length === 0;
+        }
+        return ok;
       },
     };
     const exit = (ok: boolean) => (ok ? 0 : 1);
@@ -199,6 +211,15 @@ async function main(argv: string[]): Promise<number> {
       const r = await runDoctor({ repo: new PrismaDoctorRepo(db, blobs), now: new Date(), caps: loadLlmSettings(), analysedDocTypes });
       for (const l of r.lines) console.log(l);
       return r.exitCode;
+    }
+    if (group === 'tenants' && cmd === 'sync') {
+      const repo = new PrismaTenantRepo(db);
+      const { tenants, missing } = resolveTenants(loadTenants(), await repo.stocks());
+      await repo.sync(tenants);
+      for (const t of tenants) console.log(`tenant ${t.id}: ${t.stockIds.length} stocks (${t.watchlist})`);
+      for (const m of missing) console.log(`  missing: ${m.tenantId} ${m.isin} (no stock row; run ce watchlist import first)`);
+      console.log(`core watchlist: ${coreWatchlist(tenants).size} stocks; missing ${missing.length}`);
+      return 0;
     }
     if (group === 'digest') {
       if (values.date !== undefined && !/^\d{4}-\d{2}-\d{2}$/.test(values.date)) throw new WatchlistError('--date must be YYYY-MM-DD');
