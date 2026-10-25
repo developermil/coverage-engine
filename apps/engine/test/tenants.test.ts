@@ -24,14 +24,14 @@ const sym = (n: number) => `S${String(n).padStart(2, '0')}`;
 
 function setup() {
   const dir = mkdtempSync(join(tmpdir(), 'ce-tenants-'));
-  // A: stocks 1–15; B: 6–15 and 21–25 → 10 overlapping (6–15), 5 distinct each (1–5, 21–25); union 20.
+  // A: stocks 1–15; B: 11–25 → 5 overlapping (11–15), 10 distinct each (1–10, 16–25); union 25 (D50).
   const csv = (ns: number[], order: 'a' | 'b') =>
     order === 'a'
       ? `bse_code,nse_symbol,isin,name,industry\n${ns.map((n) => `5${n},${sym(n)},${isin(n)},Stock ${n},Private Sector Bank`).join('\n')}\n`
       : `nse_symbol,bse_code,isin,name\n# a comment line\n${ns.map((n) => `${sym(n)},5${n},${isin(n)},Stock ${n}`).join('\n')}\n`;
   const range = (a: number, b: number) => Array.from({ length: b - a + 1 }, (_, i) => a + i);
   writeFileSync(join(dir, 'a.csv'), csv(range(1, 15), 'a'));
-  writeFileSync(join(dir, 'b.csv'), csv([...range(6, 15), ...range(21, 25)], 'b'));
+  writeFileSync(join(dir, 'b.csv'), csv(range(11, 25), 'b'));
   writeFileSync(
     join(dir, 'tenants.yaml'),
     `tenants:\n  - id: analyst-bfsi-01\n    name: Analyst BFSI 01\n    watchlist: a.csv\n  - id: milind\n    name: Milind\n    watchlist: b.csv\n`,
@@ -41,11 +41,11 @@ function setup() {
 
 describe('tenants (B-26)', () => {
   it('loads tenants.yaml; watchlists from either CSV column order (comment lines skipped)', () => {
-    const { dir } = setup();
+    const { dir, range } = setup();
     const t = loadTenants(join(dir, 'tenants.yaml'));
     expect(t.map((x) => [x.id, x.delivery.email, x.formats])).toEqual([['analyst-bfsi-01', [], ['email_html']], ['milind', [], ['email_html']]]);
     expect(readWatchlistIsins(join(dir, 'a.csv'))).toHaveLength(15);
-    expect(readWatchlistIsins(join(dir, 'b.csv'))).toEqual([...[6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 21, 22, 23, 24, 25].map(isin)]);
+    expect(readWatchlistIsins(join(dir, 'b.csv'))).toEqual(range(11, 25).map(isin));
   });
 
   it('rejects a tenant id that collides with the core scope, and duplicate ids', () => {
@@ -56,19 +56,14 @@ describe('tenants (B-26)', () => {
     expect(() => loadTenants(join(dir, 'dup.yaml'))).toThrow(/duplicate/);
   });
 
-  it('core analyses run once per stock of the union, not per tenant (5 shared: 25, not 30)', () => {
-    const t = (a: number, b: number) => ({ stockIds: Array.from({ length: b - a + 1 }, (_, i) => a + i) });
-    expect(coreWatchlist([t(1, 15), t(11, 25)]).size).toBe(25); // 15 + 15 with 5 shared
-  });
-
-  it('2 tenants × 15 stocks (10 overlapping + 5 distinct each): core analyses run = 20 (the union), not 30; all scope core', async () => {
+  it('2 tenants with 5 overlapping + 10 distinct stocks each: core analyses run = 25 (the union), not 30; all scope core', async () => {
     const { dir } = setup();
     const stocks = Array.from({ length: 25 }, (_, i) => ({ id: i + 1, isin: isin(i + 1), nseSymbol: sym(i + 1), bseCode: `5${i + 1}` }));
     const { tenants, missing } = resolveTenants(loadTenants(join(dir, 'tenants.yaml')), stocks);
     expect(missing).toEqual([]);
     expect(tenants.map((t) => t.stockIds.length)).toEqual([15, 15]);
     const core = coreWatchlist(tenants);
-    expect(core.size).toBe(20);
+    expect(core.size).toBe(25);
 
     // Discovery covers the core watchlist once: one RESULTS filing per stock, whichever tenants follow it.
     const repo = new MemoryAnalyseStageRepo();
@@ -76,17 +71,17 @@ describe('tenants (B-26)', () => {
     const llm = new FakeLLMClient(() => OUTPUT);
     const analyses = new MemoryAnalysisRepo();
     const r = await runAnalyse({ prompts: [loadPrompt('results_summary')], llm, repo, analyses, log: () => {} });
-    expect(llm.calls).toBe(20);
-    expect(analyses.rows).toHaveLength(20);
+    expect(llm.calls).toBe(25);
+    expect(analyses.rows).toHaveLength(25);
     expect(analyses.rows.every((a) => a.scope === 'core')).toBe(true);
     expect(r.ok).toBe(true);
     // A second tenant pass over the same files is all cache.
     await runAnalyse({ prompts: [loadPrompt('results_summary')], llm, repo, analyses, log: () => {} });
-    expect(llm.calls).toBe(20);
+    expect(llm.calls).toBe(25);
   });
 
   it("each tenant's digest contains only its stocks", () => {
-    const { dir } = setup();
+    const { dir, range } = setup();
     const stocks = Array.from({ length: 25 }, (_, i) => ({ id: i + 1, isin: isin(i + 1), nseSymbol: sym(i + 1), bseCode: `5${i + 1}` }));
     const { tenants } = resolveTenants(loadTenants(join(dir, 'tenants.yaml')), stocks);
     const signals: SignalRow[] = stocks.map((s) => ({
@@ -98,7 +93,7 @@ describe('tenants (B-26)', () => {
       return [...d.cards.map((c) => c.stock.symbol), ...d.overflow.map((o) => o.stock.symbol)].sort();
     };
     expect(symbols('analyst-bfsi-01')).toEqual([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15].map(sym));
-    expect(symbols('milind')).toEqual([6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 21, 22, 23, 24, 25].map(sym));
+    expect(symbols('milind')).toEqual(range(11, 25).map(sym));
     // Stale-stock footer lines are per tenant too.
     expect(out.map((x) => [x.tenantId, x.digest.footer.staleStocks.map((s) => s.symbol)])).toEqual([['analyst-bfsi-01', ['S01']], ['milind', ['S21']]]);
   });
