@@ -1,7 +1,9 @@
 import { XMLParser } from 'fast-xml-parser';
+import { detectSector, parseBfsi, type Sector } from './bfsi.ts';
 
-// B-07 (D5): Ind-AS results XBRL from BSE → quarter metrics. Two formats share the concept names:
-// Reg 33 (`<!--FRIndAs-->`, in-bse-fin, Main_Ind_As_*.xml) and Integrated Filing (`<!--IFIndAs …-->`, in-capmkt, *_IFIndAs.xml).
+// B-07 (D5): Ind-AS results XBRL from BSE → quarter metrics; bank/NBFC/insurer filings go to ./bfsi.ts (B-07c). Two formats
+// share the concept names: Reg 33 (`<!--FRIndAs-->`, in-bse-fin, Main_Ind_As_*.xml) and Integrated Filing (`<!--IFIndAs …-->`,
+// in-capmkt, *_IFIndAs.xml).
 
 export type MetricName =
   | 'revenue_from_operations'
@@ -16,18 +18,29 @@ export type MetricName =
   // B-08 valuation inputs
   | 'eps_diluted_fy' // fiscal-year figure, only when the quarter ends the fiscal year (a 4-quarter context ends with it)
   | 'paid_up_equity_capital'
-  | 'face_value';
+  | 'face_value'
+  // B-07c BFSI (D49): lenders and insurers
+  | 'interest_earned' // bank
+  | 'interest_expended' // bank
+  | 'interest_income' // NBFC (Ind-AS Division III)
+  | 'nii' // computed: interest earned − expended (bank), interest income − finance costs (NBFC)
+  | 'gnpa_pct' // fraction (0.0133 = 1.33 %)
+  | 'nnpa_pct'
+  | 'net_premium_earned' // insurer
+  | 'gross_premium';
 
-/** Amounts in INR (not the filing's rounding level); EPS in INR per share. */
+/** Amounts in INR (not the filing's rounding level); EPS in INR per share; ratios as fractions. */
 export interface MetricValue {
   value: number;
-  unit: 'INR' | 'INR/share';
+  unit: 'INR' | 'INR/share' | 'fraction';
   method: 'xbrl' | 'computed';
 }
 
 export interface XbrlResults {
   kind: 'results';
-  format: 'reg33' | 'integrated_filing';
+  format: 'reg33' | 'integrated_filing' | 'bfsi';
+  /** Set when the BFSI parser read it (B-07c); null for the general Ind-AS parser. */
+  sector: Sector | null;
   basis: 'consolidated' | 'standalone';
   scripCode: string | null;
   periodStart: string;
@@ -45,7 +58,7 @@ export interface XbrlSkipped {
 }
 
 /** Period-duration concepts read from the quarter context. */
-const DURATION: [MetricName, string][] = [
+export const DURATION: [MetricName, string][] = [
   ['revenue_from_operations', 'RevenueFromOperations'],
   ['total_expenses', 'Expenses'],
   ['depreciation_amortisation', 'DepreciationDepletionAndAmortisationExpense'],
@@ -55,13 +68,10 @@ const DURATION: [MetricName, string][] = [
   ['paid_up_equity_capital', 'PaidUpValueOfEquityShareCapital'],
   ['face_value', 'FaceValueOfEquityShareCapital'],
 ];
-const PER_SHARE = new Set<MetricName>(['eps_diluted', 'eps_diluted_fy', 'face_value']);
+export const PER_SHARE = new Set<MetricName>(['eps_diluted', 'eps_diluted_fy', 'face_value']);
 
-/** Concepts that only appear in bank / insurer formats. */
-const FINANCIAL_CONCEPTS = ['InterestEarned', 'PremiumEarnedNet', 'NetPremiumEarned', 'GrossPremiumIncome'];
-/** Common in NBFC filings but also filed by non-financial companies: warn, don't skip (B-07 Q1). */
-const FINANCIAL_LOOKING = ['InterestIncome', 'NetInterestIncome'];
-const FINANCIAL_FORMAT = /bank|nbfc|insurance|insurer/i;
+/** Common in NBFC filings but also filed by non-financial companies: warn, don't route (B-07 Q1). */
+export const FINANCIAL_LOOKING = ['InterestIncome', 'NetInterestIncome'];
 
 type Fact = { '#text'?: string | number; '@_contextRef'?: string } | string;
 type Context = { id: string; start?: string; end?: string; instant?: string; dims: boolean };
@@ -76,21 +86,28 @@ const days4q = (start: string, end: string) => {
   return d >= 360 && d <= 370;
 };
 
-export function parseResultsXbrl(xml: string): XbrlResults | XbrlSkipped {
+/** One results instance, read once: the reporting quarter and its contexts, plus a numeric fact reader. */
+export interface Instance {
+  header: string;
+  schema: string;
+  root: Record<string, unknown>;
+  periodStart: string;
+  periodEnd: string;
+  quarter: Set<string>;
+  fiscalYear: Set<string>;
+  atEnd: Set<string>;
+  num: (concept: string, ctx: Set<string>) => number | undefined;
+  scripCode: string | null;
+  basis: XbrlResults['basis'];
+  rounding: string | null;
+}
+
+export function readInstance(xml: string): Instance | XbrlSkipped {
   const src = xml.charCodeAt(0) === 0xfeff ? xml.slice(1) : xml; // IFIndAs files start with a BOM
   const header = /<!--([^]*?)-->/.exec(src.slice(0, 2000))?.[1]?.trim() ?? '';
   const root = parser.parse(src).xbrl as Record<string, unknown> | undefined;
   if (!root) return { kind: 'skipped', reason: 'not an XBRL instance' };
   const schema = String((root.schemaRef as Record<string, string> | undefined)?.['@_href'] ?? '');
-
-  const financialConcept = FINANCIAL_CONCEPTS.find((c) => c in root);
-  if (FINANCIAL_FORMAT.test(header) || FINANCIAL_FORMAT.test(schema) || financialConcept) {
-    const why = financialConcept ? `concept ${financialConcept}` : `format "${FINANCIAL_FORMAT.test(header) ? header : schema}"`;
-    return { kind: 'skipped', reason: `financial-sector filing (bank/NBFC/insurer): ${why}` };
-  }
-  const format = header.startsWith('IFIndAs') || schema.startsWith('in-capmkt') ? 'integrated_filing' : header.startsWith('FRIndAs') ? 'reg33' : null;
-  if (!format) return { kind: 'skipped', reason: `unknown XBRL format (header "${header}", schema "${schema}")` };
-  const warnings = FINANCIAL_LOOKING.filter((c) => c in root).map((c) => `concept ${c} on a non-financial format "${header || schema}"`);
 
   const contexts = arr(root.context as Record<string, unknown>[]).map((c): Context => {
     const p = c.period as Record<string, string>;
@@ -125,6 +142,28 @@ export function parseResultsXbrl(xml: string): XbrlResults | XbrlSkipped {
     return n;
   };
 
+  const entity = arr(root.context as Record<string, Record<string, Fact>>[])[0]?.entity;
+  const scripCode = entity?.identifier === undefined ? '' : text(entity.identifier);
+  const nature = first('NatureOfReportStandaloneConsolidated') ?? '';
+  return {
+    header,
+    schema,
+    root,
+    periodStart,
+    periodEnd,
+    quarter,
+    fiscalYear,
+    atEnd,
+    num,
+    scripCode: scripCode || null,
+    basis: /^consolidated$/i.test(nature) ? 'consolidated' : 'standalone',
+    rounding: first('LevelOfRounding') ?? first('LevelOfRoundingUsedInFinancialStatements') ?? null,
+  };
+}
+
+/** The general Ind-AS metrics (B-07, B-08, D45) of one instance; `ebitda` only when asked (meaningless for lenders, A10). */
+export function readIndAsMetrics(inst: Instance, opts: { ebitda: boolean }): XbrlResults['metrics'] {
+  const { num, quarter, fiscalYear, atEnd } = inst;
   const metrics: XbrlResults['metrics'] = {};
   for (const [name, concept] of DURATION) {
     const v = num(concept, quarter);
@@ -140,22 +179,25 @@ export function parseResultsXbrl(xml: string): XbrlResults | XbrlSkipped {
   if (equity !== undefined) metrics.equity_owners = { value: equity, unit: 'INR', method: 'xbrl' };
 
   const { revenue_from_operations: rev, total_expenses: exp, finance_costs: fin, depreciation_amortisation: da } = metrics;
-  if (rev && exp && fin && da) metrics.ebitda = { value: rev.value - exp.value + fin.value + da.value, unit: 'INR', method: 'computed' };
+  if (opts.ebitda && rev && exp && fin && da) metrics.ebitda = { value: rev.value - exp.value + fin.value + da.value, unit: 'INR', method: 'computed' };
+  return metrics;
+}
 
-  const entity = arr(root.context as Record<string, Record<string, Fact>>[])[0]?.entity;
-  const scripCode = entity?.identifier === undefined ? '' : text(entity.identifier);
-  const nature = first('NatureOfReportStandaloneConsolidated') ?? '';
-  return {
-    kind: 'results',
-    format,
-    basis: /^consolidated$/i.test(nature) ? 'consolidated' : 'standalone',
-    scripCode: scripCode || null,
-    periodStart,
-    periodEnd,
-    rounding: first('LevelOfRounding') ?? first('LevelOfRoundingUsedInFinancialStatements') ?? null,
-    metrics,
-    warnings,
-  };
+/**
+ * Results XBRL → quarter metrics. Bank / NBFC / insurer filings (B-07's detector; `industry` is the watchlist's, for NBFCs that
+ * file the general Ind-AS format) go to the BFSI parser (B-07c, D49).
+ */
+export function parseResultsXbrl(xml: string, opts: { industry?: string } = {}): XbrlResults | XbrlSkipped {
+  const inst = readInstance(xml);
+  if ('kind' in inst) return inst;
+  const sector = detectSector(inst, opts.industry);
+  if (sector) return parseBfsi(inst, sector);
+  const { header, schema, root, periodStart, periodEnd, scripCode, basis, rounding } = inst;
+  // NSE's copies have no header comment; the schema entry point names the format (D51).
+  const format = header.startsWith('IFIndAs') || schema.startsWith('in-capmkt') ? 'integrated_filing' : header.startsWith('FRIndAs') || schema.startsWith('Ind-AS_entry_point') ? 'reg33' : null;
+  if (!format) return { kind: 'skipped', reason: `unknown XBRL format (header "${header}", schema "${schema}")` };
+  const warnings = FINANCIAL_LOOKING.filter((c) => c in root).map((c) => `concept ${c} on a non-financial format "${header || schema}"`);
+  return { kind: 'results', format, sector: null, basis, scripCode, periodStart, periodEnd, rounding, metrics: readIndAsMetrics(inst, { ebitda: true }), warnings };
 }
 
 /** Consolidated when the company files both; otherwise the one there is. */

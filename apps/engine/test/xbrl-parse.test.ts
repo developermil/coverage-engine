@@ -95,18 +95,18 @@ describe('XBRL parser (B-07)', () => {
     expect(chooseFiling([s])).toBe(s);
   });
 
-  it('banks / NBFCs / insurers are detected and skipped with a reason', () => {
+  it('banks / NBFCs / insurers are detected and routed to the BFSI parser (B-07c, D49; was: skipped)', () => {
     const base = xml('dabur-q4fy26-consolidated.xml');
     const bankHeader = base.replace('<!--IFIndAs V2.0 (06-02-2026)-->', '<!--IFBanking V2.0-->');
-    const bankFact = base.replace('<in-capmkt:FinanceCosts ', '<in-capmkt:InterestEarned contextRef="OneD" unitRef="INR" decimals="-5">1</in-capmkt:InterestEarned><in-capmkt:FinanceCosts ');
+    // D51: InterestExpended, not InterestEarned (NBFCs file InterestEarned too).
+    const bankFact = base.replace('<in-capmkt:FinanceCosts ', '<in-capmkt:InterestExpended contextRef="OneD" unitRef="INR" decimals="-5">1</in-capmkt:InterestExpended><in-capmkt:FinanceCosts ');
     const insurer = base.replace('in-capmkt-ent-2026-01-31.xsd', 'in-capmkt-ent-Insurance-2026-01-31.xsd');
     const nbfc = xml('dabur-q2fy25-consolidated.xml').replace('<!--FRIndAs-->', '<!--FRNBFCIndAs-->');
-    for (const [name, x] of [['header', bankHeader], ['fact', bankFact], ['schema', insurer], ['nbfc', nbfc]] as const) {
-      const r = parseResultsXbrl(x);
-      expect(r.kind, name).toBe('skipped');
-      if (r.kind === 'skipped') expect(r.reason, name).toMatch(/^financial-sector filing \(bank\/NBFC\/insurer\): /);
+    for (const [name, x, sector] of [['header', bankHeader, 'bank'], ['fact', bankFact, 'bank'], ['schema', insurer, 'insurer'], ['nbfc', nbfc, 'nbfc']] as const) {
+      const r = asResults(parseResultsXbrl(x));
+      expect([r.format, r.sector, r.metrics.ebitda], name).toEqual(['bfsi', sector, undefined]);
     }
-    expect(parseResultsXbrl(base).kind).toBe('results');
+    expect(asResults(parseResultsXbrl(base)).sector).toBeNull();
   });
 
   it('InterestIncome / NetInterestIncome on a non-financial header: parsed, with a warning (B-07 Q1)', async () => {
@@ -156,13 +156,15 @@ describe('XBRL → metric table (B-07)', () => {
     expect(repo.rows.every((r) => r.sourceDocId === 43)).toBe(true);
   });
 
-  it('a bank filing writes nothing and logs the reason', async () => {
+  it('an unsupported financial filing (no profit concept) writes nothing and logs the reason', async () => {
     const repo = new MemoryMetricRepo();
     const logs: string[] = [];
-    const bank = xml('dabur-q4fy26-consolidated.xml').replace('<!--IFIndAs V2.0 (06-02-2026)-->', '<!--IFBanking V2.0-->');
+    const bank = xml('dabur-q4fy26-consolidated.xml')
+      .replace('<!--IFIndAs V2.0 (06-02-2026)-->', '<!--IFBanking V2.0-->')
+      .replace(/ProfitOrLossAttributableToOwnersOfParent|ProfitLossForPeriod/g, 'SomethingElse');
     const r = await ingestXbrl({ repo, stockId: 1, sourceDocId: 1, xmls: [bank], log: (m) => logs.push(m) });
     expect(r.kind).toBe('skipped');
     expect(repo.rows).toHaveLength(0);
-    expect(logs).toEqual([expect.stringMatching(/stock 1 doc 1: skipped, financial-sector filing/)]);
+    expect(logs).toEqual([expect.stringMatching(/stock 1 doc 1: skipped, unsupported bank XBRL: no owners' profit concept on a consolidated filing/)]);
   });
 });

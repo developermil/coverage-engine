@@ -15,6 +15,7 @@
     "test:fixtures": "vitest run --project fixtures --silent=false",
     "test:db": "node apps/engine/scripts/test-db.ts",
     "fixtures:pdf": "node apps/engine/scripts/fixtures-pdf.ts",
+    "fixtures:bfsi": "node apps/engine/scripts/fixtures-bfsi.ts",
     "db:up": "docker compose up -d --wait",
     "db:down": "docker compose down",
     "db:migrate": "pnpm --filter @ce/db migrate:deploy",
