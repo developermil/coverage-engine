@@ -65,7 +65,7 @@ describe('D23 transcript link letters (B-11)', () => {
       const mp3 = 'https://investors.coforge.com/hubfs/Coforge-Audio-Recording-July28-2026.mp3?hsLang=en';
       expect(linkLetter(NAME_ONLY, ['http://www.coforge.com/', mp3, 'mailto:ir@coforge.com', 'https://www.bseindia.com/x.pdf'])).toEqual({
         kind: 'link_only',
-        reason: 'no PDF URL on the company domain',
+        reason: 'audio only (.mp3): no PDF URL on the company domain',
         urls: ['http://www.coforge.com/', mp3],
       });
     });

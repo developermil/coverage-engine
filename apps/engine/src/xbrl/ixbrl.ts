@@ -30,7 +30,8 @@ export function ixbrlToInstance(html: string): string {
     const a = attrs(m[1]!);
     if (!a.name || !a.contextRef) continue;
     const value = scaled(innerText(m[2]!), Number(a.scale ?? 0), a.sign === '-');
-    facts.push(`<${a.name} contextRef="${a.contextRef}">${value}</${a.name}>`);
+    const unit = a.unitRef ? ` unitRef="${a.unitRef}"` : '';
+    facts.push(`<${a.name} contextRef="${a.contextRef}"${unit}>${value}</${a.name}>`);
   }
   for (const m of html.matchAll(/<ix:nonNumeric\b([^>]*)>([\s\S]*?)<\/ix:nonNumeric>/g)) {
     const a = attrs(m[1]!);
@@ -42,9 +43,12 @@ export function ixbrlToInstance(html: string): string {
   }
   if (contexts.length === 0 || facts.length === 0) throw new Error('inline XBRL: no contexts or facts found');
   const isIf = /in-capmkt/.test(html.slice(0, 5000));
+  // The entry point names the sector (IFBanking, IFLI: B-07c), so it is kept as filed.
+  const href = attrs(/<link:schemaRef\b([^>]*)>/.exec(html)?.[1] ?? '')['xlink:href'];
+  const schemaRef = href ? `<link:schemaRef xlink:type="simple" xlink:href="${xmlEsc(href)}"/>\n` : '';
   return `<!--${isIf ? 'IFIndAs' : 'FRIndAs'} (converted from inline XBRL)-->
-<xbrli:xbrl xmlns:xbrli="http://www.xbrl.org/2003/instance" xmlns:xbrldi="http://xbrl.org/2006/xbrldi" xmlns:in-capmkt="http://www.sebi.gov.in/xbrl/in-capmkt" xmlns:in-bse-fin="http://www.bseindia.com/xbrl/fin">
-${contexts.join('\n')}
+<xbrli:xbrl xmlns:xbrli="http://www.xbrl.org/2003/instance" xmlns:xbrldi="http://xbrl.org/2006/xbrldi" xmlns:link="http://www.xbrl.org/2003/linkbase" xmlns:xlink="http://www.w3.org/1999/xlink" xmlns:in-capmkt="http://www.sebi.gov.in/xbrl/in-capmkt" xmlns:in-bse-fin="http://www.bseindia.com/xbrl/fin">
+${schemaRef}${contexts.join('\n')}
 ${facts.join('\n')}
 </xbrli:xbrl>
 `;

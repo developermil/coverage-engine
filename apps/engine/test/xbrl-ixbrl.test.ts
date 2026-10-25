@@ -34,6 +34,6 @@ describe('inline XBRL → instance (B-09 backfill, D5)', () => {
   it('sign="-", Indian digit grouping and scale', () => {
     const doc = `<html><body><ix:header><ix:resources><xbrli:context id='C'><xbrli:entity><xbrli:identifier scheme='s'>1</xbrli:identifier></xbrli:entity><xbrli:period><xbrli:startDate>2026-04-01</xbrli:startDate><xbrli:endDate>2026-06-30</xbrli:endDate></xbrli:period></xbrli:context></ix:resources></ix:header>
       <ix:nonFraction name='in-capmkt:FinanceCosts' contextRef='C' unitRef='INR' scale='5' sign='-' format='ixt3:numdotdecimalin'>1,23,456.50</ix:nonFraction></body></html>`;
-    expect(ixbrlToInstance(doc)).toContain(`<in-capmkt:FinanceCosts contextRef="C">-12345650000</in-capmkt:FinanceCosts>`);
+    expect(ixbrlToInstance(doc)).toContain(`<in-capmkt:FinanceCosts contextRef="C" unitRef="INR">-12345650000</in-capmkt:FinanceCosts>`);
   });
 });

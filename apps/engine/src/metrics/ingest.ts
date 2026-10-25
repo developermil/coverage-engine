@@ -35,6 +35,7 @@ export async function ingestXbrl(opts: {
     }
   }
   for (const w of chosen.warnings) log(`xbrl: stock ${stockId} doc ${sourceDocId}: warning, ${w}`);
+  for (const [name, reason] of Object.entries(chosen.absent ?? {})) log(`xbrl: stock ${stockId} doc ${sourceDocId}: ${name} null, ${reason}`);
   const periodEnd = new Date(`${chosen.periodEnd}T00:00:00Z`);
   const rows: MetricRow[] = Object.entries(chosen.metrics).map(([metricName, m]) => ({
     stockId,

@@ -46,7 +46,17 @@ export function linkLetter(pages: string[], annotated: string[] = []): LinkLette
   if (named.length === 1) return { kind: 'link', url: named[0]! };
   if (pdfs.length > 1) return { kind: 'link_only', reason: `${pdfs.length} PDF URLs, ${named.length ? 'more than one names' : 'none names'} a transcript`, urls: pdfs };
   const listed = [...new Set([...company, ...annotatedAll])];
-  return { kind: 'link_only', reason: 'no PDF URL on the company domain', urls: listed };
+  // Session-12 Q2: an audio-only letter (COFORGE 28 Jul .mp3) says so first, so the P1 audio work can grep for it.
+  const audio = listed.map(audioExt).find((e) => e !== undefined);
+  return { kind: 'link_only', reason: `${audio ? `audio only (.${audio}): ` : ''}no PDF URL on the company domain`, urls: listed };
+}
+
+function audioExt(u: string): string | undefined {
+  try {
+    return /\.(mp3|m4a|wav|aac)$/i.exec(new URL(u.startsWith('www.') ? `https://${u}` : u).pathname)?.[1]?.toLowerCase();
+  } catch {
+    return undefined;
+  }
 }
 
 function isCompany(u: string): boolean {
