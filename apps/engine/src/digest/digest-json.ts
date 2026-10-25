@@ -45,6 +45,7 @@ export const DigestFooter = z.strictObject({
   backlog: z.number().int().nonnegative(), // F4: text-layer documents still waiting for analysis
   skippedPrompts: z.array(z.string()), // D38: `<file>: <problem>`
   droppedSignals: z.number().int().nonnegative().optional(), // qual signals whose quote was not on their page (when known)
+  linkOnly: z.array(Doc.extend({ reason: z.string() })).optional(), // B-11b (D23): transcript link letters whose transcript is not stored
 });
 export type DigestFooter = z.infer<typeof DigestFooter>;
 

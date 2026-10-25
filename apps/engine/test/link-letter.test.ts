@@ -38,4 +38,17 @@ describe('D23 transcript link letters (B-11)', () => {
     const wrapped = 'Sub: Transcript available at http://investors.abc.co.in/pdf/\nQ2-transcript.pdf.';
     expect(linkLetter([wrapped])).toEqual({ kind: 'link', url: 'http://investors.abc.co.in/pdf/Q2-transcript.pdf' });
   });
+
+  // B-11b: wraps seen in real BSE letters (ce_b19, Q1 FY27), text as unpdf extracts it
+  it('a URL wrapped before a "/" (ADANIPORTS, 3 Aug 2026) is joined', () => {
+    const l = 'please find below web link of\ntranscript of the Earnings Call.\nhttps://www.adaniports.com/-\n/media/project/ports/investor/transcripts/transcript.pdf\nKindly take the above on your records.';
+    expect(linkLetter([l])).toEqual({ kind: 'link', url: 'https://www.adaniports.com/-/media/project/ports/investor/transcripts/transcript.pdf' });
+  });
+
+  it('a URL wrapped mid-word when the next line is one token ending in .pdf (COFORGE, 29 Jul 2026) is joined', () => {
+    const l = 'is available at the below link:\nLink:https://investors.coforge.com/hubfs/Coforge_Q1FY27%20Earnings%20Conference%20Call%20T\nranscript.pdf\nYou are requested to take note of the same.';
+    expect(linkLetter([l])).toEqual({ kind: 'link', url: 'https://investors.coforge.com/hubfs/Coforge_Q1FY27%20Earnings%20Conference%20Call%20T' + 'ranscript.pdf' });
+    // a next line that is a sentence, not one .pdf token, is not glued on
+    expect(linkLetter(['Link: https://www.abc.co.in/ir/calls\nTranscript.pdf is attached.'])).toMatchObject({ kind: 'link_only' });
+  });
 });
