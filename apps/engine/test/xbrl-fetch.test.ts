@@ -205,6 +205,32 @@ describe('xbrl fetch stage (B-07b)', () => {
       expect(r.requests).toEqual({ 'api.bseindia.com': 2, 'www.bseindia.com': 2 });
     });
 
+    describe('NBFC: standalone only when the consolidated file lists GNPA/NNPA as 0 (session-9 Q2)', () => {
+      const BAJFIN = load('bfsi/bajfinance-2024-12-31-consolidated.xml');
+      // the same real file with a Stage 3 ratio filed as 0, as HDFCBANK does for its RBI ratios
+      const zero = BAJFIN.replace('</xbrli:xbrl>', '<in-bse-fin:GrossStageThreeAssetsPercentage contextRef="OneD" unitRef="pure" decimals="4">0</in-bse-fin:GrossStageThreeAssetsPercentage></xbrli:xbrl>');
+      const nbfc = (file: string) => {
+        const repo = repoWith([{ symbol: 'BAJFINANCE', bse: '500034', filedAt: '2025-01-29T16:00:00+05:30' }]);
+        const s = sources({
+          bseLists: { '500034': [{ periodEnd: '2024-12-31', url: 'bajfin.xml', standalone: { url: 'bajfin-sa.xml', ixbrlUrl: null } }] },
+          bseFiles: { 'bajfin.xml': file, 'bajfin-sa.xml': load('bfsi/bajajhfl-2024-12-31-standalone.xml') },
+        });
+        return runXbrlFetch({ repo, metrics: new MemoryMetricRepo(), bse: s.bse, log: () => {} });
+      };
+
+      it('no NPA concept in the consolidated file (the usual NBFC case, D52): no standalone request', async () => {
+        const r = await nbfc(BAJFIN);
+        expect(r).toMatchObject({ ok: true, nOut: 1, failed: 0 });
+        expect(r.requests).toEqual({ 'api.bseindia.com': 1, 'www.bseindia.com': 1 });
+      });
+
+      it('a ratio concept filed as 0 on the consolidated file: 1 extra www request for the standalone file', async () => {
+        const r = await nbfc(zero);
+        expect(r).toMatchObject({ ok: true, nOut: 1, failed: 0 });
+        expect(r.requests).toEqual({ 'api.bseindia.com': 1, 'www.bseindia.com': 2 });
+      });
+    });
+
     it('a failed standalone download fails the filing (retryable): nothing is written, so the next run fetches both again', async () => {
       const repo = repoWith([{ symbol: 'IDFCFIRSTB', bse: '539437', filedAt: '2026-10-24T18:38:12+05:30' }]);
       const metrics = new MemoryMetricRepo();

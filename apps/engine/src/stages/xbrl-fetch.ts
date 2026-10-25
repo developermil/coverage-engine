@@ -49,10 +49,15 @@ export function quarterEndBefore(filedAt: Date): string {
   return ends.filter((e) => e < day).at(-1)!;
 }
 
-/** D51/D58: a lender's consolidated file without GNPA/NNPA (or filed as 0): ingest takes them from the standalone file. */
+/**
+ * D51/D58/D59: a lender's consolidated file without GNPA/NNPA: ingest takes them from the standalone file. Banks: a ratio missing
+ * or filed as 0. NBFCs: only a ratio filed as 0, since NBFC XBRL usually carries no NPA concept at all (D52).
+ */
 function lacksNpaRatios(xml: string, sector: string | null): boolean {
   const r = parseResultsXbrl(xml, { industry: sector ?? undefined });
-  return r.kind === 'results' && r.basis === 'consolidated' && (r.sector === 'bank' || r.sector === 'nbfc') && !(r.metrics.gnpa_pct && r.metrics.nnpa_pct);
+  if (r.kind !== 'results' || r.basis !== 'consolidated') return false;
+  if (r.sector === 'bank') return !(r.metrics.gnpa_pct && r.metrics.nnpa_pct);
+  return r.sector === 'nbfc' && r.warnings.some((w) => /^(gnpa|nnpa)_pct: filed as 0 on consolidated/.test(w));
 }
 
 const isStop = (err: unknown) => err instanceof SourceBlockedError || err instanceof SourceCoolingError;
