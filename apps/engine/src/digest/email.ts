@@ -1,7 +1,7 @@
 import { Body, Container, Head, Heading, Hr, Html, Link, render, Section, Text } from '@react-email/components';
 import { createTransport } from 'nodemailer';
 import { createElement as h } from 'react';
-import { STATUS_TEXT } from '../analyse/client-report.ts';
+import { factText, STATUS_TEXT } from '../analyse/client-report.ts';
 import { type ClientCardSection, DISCLAIMER, type DigestCard, type DigestFooter, type DigestJSON } from './digest-json.ts';
 
 const WIDTH = 600; // px: the email body and every element in it
@@ -31,7 +31,25 @@ function clientSection(s: ClientCardSection, i: number) {
         figs.length ? h('div', { style: small }, `XBRL: ${figs.map((f) => `${f.metric} ${f.latest} (${f.periodEnd ?? '-'}) vs ${f.yearAgo} (${f.yearAgoEnd ?? '-'})`).join(' · ')}`) : null,
       );
     })),
-    s.facts.length ? h(Text, { style: { ...small, margin: '4px 0 0' } }, `From the filing (display only): ${s.facts.map((f) => `${f.label} ${f.value} (p. ${f.page})`).join(' · ')}`) : null,
+    s.facts.length ? h(Text, { style: { ...small, margin: '4px 0 0' } }, `From the filing (display only): ${s.facts.map((f) => `${factText(f.label)} ${f.value} (p. ${f.page})`).join(' · ')}`) : null,
+  );
+}
+
+/** D67 (3): a stock without a card: one line per answer with its page link, every "not addressed" in one line. */
+function checklistUpdate(u: NonNullable<DigestJSON['checklistUpdates']>[number], i: number) {
+  return h(Section, { key: `cu-${i}`, 'data-checklist-update': u.symbol, style: { borderTop: '1px solid #eee', padding: '6px 0', ...breakable } } as Record<string, unknown>,
+    h(Text, { style: { margin: '0 0 2px', fontSize: '14px' } }, h('b', null, u.symbol)),
+    ...u.sections.map((s, j) => {
+      const answered = s.answers.filter((a) => a.status === 'answered');
+      const missing = s.answers.filter((a) => a.status !== 'answered');
+      return h('div', { key: j, style: { ...small, margin: '0 0 4px' } },
+        h('div', null, `${s.docLabel} · `, h(Link, { href: s.link }, 'filing')),
+        h('ul', { style: { paddingLeft: '20px', margin: '0' } },
+          answered.map((a, k) => h('li', { key: k }, h('b', null, a.question), `: ${a.answer} `, h(Link, { href: `${s.link}#page=${a.page}` }, `p. ${a.page}`))),
+          missing.length ? h('li', { key: 'na', style: { color: '#777' } }, `Not addressed: ${missing.map((a) => `${a.question}${a.status === 'quote_failed' ? ' (quote failed)' : ''}`).join(' · ')}`) : null),
+        s.facts.length ? h('div', null, `From the filing (display only): ${s.facts.map((f) => `${factText(f.label)} ${f.value} (p. ${f.page})`).join(' · ')}`) : null,
+      );
+    }),
   );
 }
 
@@ -80,6 +98,10 @@ export function renderEmailHtml(d: DigestJSON): Promise<string> {
       h(Container, { style: { maxWidth: `${WIDTH}px`, width: '100%', padding: '0 8px' } },
         h(Heading, { as: 'h2' }, `Coverage digest ${d.forDate}`),
         d.cards.length ? d.cards.map(card) : h(Text, null, 'No stock reached the card threshold today.'),
+        d.checklistUpdates?.length
+          ? [h(Heading, { key: 'cu-t', as: 'h3', style: { margin: '16px 0 4px' } }, `Checklist updates (${d.checklistUpdates.length})`),
+              ...d.checklistUpdates.map(checklistUpdate)]
+          : null,
         d.overflow.length
           ? [h(Text, { key: 'o-t', style: { margin: '8px 0 0' } }, `More stocks with signals (${d.overflow.length}):`),
               h('ul', { key: 'o-l', style: { ...small, ...breakable } }, d.overflow.map((o, i) => h('li', { key: i }, `${o.stock.symbol} (score ${o.score}): ${o.top}`)))]

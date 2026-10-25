@@ -5,9 +5,8 @@ import { render } from '../llm/prompt.ts';
 import { worstCaseInr } from '../llm/spend.ts';
 import type { LLMClient, PromptSpec } from '../llm/types.ts';
 import type { DocType } from '../sources/types.ts';
-import { quarterEndBefore } from '../stages/xbrl-fetch.ts';
 import type { AnalysisRepo } from './analyse.ts';
-import { analyseClient, checkClientOutput, clientInputs } from './client.ts';
+import { analyseClient, checkClientOutput, clientInputs, pickSourceDoc, quarterKey } from './client.ts';
 import { checklistFigures } from './client-report.ts';
 
 // B-27 `ce prompt test`: a client prompt on past filings without activating it. It reads the core output from the core
@@ -47,7 +46,7 @@ export async function clientSection(client: ClientPromptSpec, doc: ClientDoc, ou
  * given) limits it to the asked documents' stocks and quarters; each swap or fallback is noted.
  */
 export function chooseClientDocs(asked: ClientDoc[] | null, candidates: ClientDoc[], prefer: DocType[]): { docs: ClientDoc[]; notes: string[] } {
-  const key = (d: ClientDoc) => `${d.stockId}|${quarterEndBefore(d.filedAt)}`;
+  const key = quarterKey;
   const groups = new Map<string, ClientDoc[]>();
   for (const d of asked ?? candidates) groups.set(key(d), []);
   for (const d of [...candidates, ...(asked ?? [])]) {
@@ -57,13 +56,12 @@ export function chooseClientDocs(asked: ClientDoc[] | null, candidates: ClientDo
   const docs: ClientDoc[] = [];
   const notes: string[] = [];
   for (const [k, g] of groups) {
-    const type = prefer.find((t) => g.some((d) => d.docType === t));
-    if (!type) continue;
-    const pick = g.filter((d) => d.docType === type).sort((a, b) => (b.pages ?? 0) - (a.pages ?? 0) || b.filedAt.getTime() - a.filedAt.getTime())[0]!;
+    const pick = pickSourceDoc(g, prefer);
+    if (!pick) continue;
     docs.push(pick);
     const was = asked?.find((d) => key(d) === k);
     if (was && was.id !== pick.id) notes.push(`${pick.stock.symbol}: ${was.docType} #${was.id} → ${pick.docType} #${pick.id} (D66)`);
-    if (type !== prefer[0]) notes.push(`${pick.stock.symbol}: no ${prefer[0]} for the ${k.split('|')[1]} quarter; ${type} #${pick.id} used`);
+    if (pick.docType !== prefer[0]) notes.push(`${pick.stock.symbol}: no ${prefer[0]} for the ${k.split('|')[1]} quarter; ${pick.docType} #${pick.id} used`);
   }
   return { docs, notes };
 }

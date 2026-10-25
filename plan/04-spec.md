@@ -135,6 +135,7 @@ Qualitative signals come from prompt `qual_signals[]`; types: `guidance_up/down`
 
 - Sorted by score desc; max `max_cards` (default 20); overflow listed as one-line rows.
 - Card: stock, score, top ≤ 5 signals (each with source link + page), 3-line "why it might be happening", bull/base/bear table, "what to check next" (≤ 3 items), disclaimer.
+- D67: for a tenant with client prompts, every filing in the window with checklist output shows it: on the stock's card, else as a compact block in "Checklist updates" below the cards (watchlist order, one line per answer + page link, not addressed in one line). Rendered from stored client output only.
 - Footer (always present, R12): documents discovered / analysed / **failed (with links)**, documents with `needs_ocr=true` (scanned, not analysed in MVP), sources unreachable, LLM spend vs. cap, stocks with stale data > 100 days.
 - Rendered once from DigestJSON to HTML with react-email (D14); email = same HTML, sent via SMTP (nodemailer); Slack = Block Kit summary + link to HTML.
 

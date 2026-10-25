@@ -3,6 +3,7 @@ import type { BlobStore } from '../blob/types.ts';
 import type { ClientCardSection } from '../digest/digest-json.ts';
 import type { ClientPromptSpec } from '../llm/client-prompt.ts';
 import type { DocType } from '../sources/types.ts';
+import { onePerQuarter } from './client.ts';
 import { type ClientDoc, type ClientDocRepo, clientSection } from './prompt-test.ts';
 
 type Db = Pick<PrismaClient, 'document' | 'metric' | 'analysis'>;
@@ -58,11 +59,17 @@ export class PrismaClientDocRepo implements ClientDocRepo {
     for (const t of tenants) {
       if (!t.clients.length) continue;
       const bySymbol = new Map<string, ClientCardSection[]>();
-      for (const doc of await this.list({ stockIds: t.stockIds, docTypes: [...new Set(t.clients.flatMap((c) => c.prompt.appliesTo))], since })) {
-        for (const c of t.clients.filter((x) => x.prompt.appliesTo.includes(doc.docType))) {
+      const docs = await this.list({ stockIds: t.stockIds, docTypes: [...new Set(t.clients.flatMap((c) => c.prompt.appliesTo))], since });
+      for (const c of t.clients) {
+        const answered: { doc: ClientDoc; output: unknown }[] = [];
+        for (const doc of docs.filter((d) => c.prompt.appliesTo.includes(d.docType))) {
           const row = await this.db.analysis.findFirst({ where: { docSha256: doc.sha256, promptId: c.id, promptVersion: c.version, scope: t.id, layer: 'client' }, orderBy: { id: 'desc' } });
-          if (!row) continue;
-          bySymbol.set(doc.stock.symbol, [...(bySymbol.get(doc.stock.symbol) ?? []), await clientSection(c, doc, row.output, this)]);
+          if (row) answered.push({ doc, output: row.output });
+        }
+        // D67 (2): a source_docs prompt shows one answered document per stock and quarter (the deck replaces the results PDF)
+        const shown = c.sourceDocs ? new Set(onePerQuarter(answered.map((a) => a.doc), c.sourceDocs)) : null;
+        for (const a of answered.filter((x) => !shown || shown.has(x.doc))) {
+          bySymbol.set(a.doc.stock.symbol, [...(bySymbol.get(a.doc.stock.symbol) ?? []), await clientSection(c, a.doc, a.output, this)]);
         }
       }
       out.set(t.id, bySymbol);
