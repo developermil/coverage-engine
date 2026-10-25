@@ -29,6 +29,8 @@ import { PrismaExtractRepo } from './stages/prisma-extract-repo.ts';
 import { PrismaFetchRepo } from './stages/prisma-fetch-repo.ts';
 import { PrismaSignalsRepo } from './stages/prisma-signals-repo.ts';
 import { runSignals } from './stages/signals.ts';
+import { runDoctor } from './stages/doctor.ts';
+import { PrismaDoctorRepo } from './stages/prisma-doctor-repo.ts';
 import { loadSignalsConfig } from './signals/pat-surprise.ts';
 import { parseWatchlistCsv } from './watchlist/csv.ts';
 import { stopMessage } from './stop.ts';
@@ -55,7 +57,9 @@ const USAGE = `usage:
   ce digest [--date <YYYY-MM-DD>] [--out <file.html>]  (DigestJSON → HTML file, no send; default today IST, data/digests/<date>.html)
   ce backfill --quarters <N>                          (discover from today − (N × 92 + 30) days → fetch → extract → analyse --backfill
                                                        → signals → digest; stops at the first stage that is not ok)
-  ce g0 --run <N>                                     (appends to handoffs/G0-runs.md)`;
+  ce g0 --run <N>                                     (appends to handoffs/G0-runs.md)
+  ce doctor                                           (B-18: invariants I1–I7 PASS/FAIL, keys set or not, today's spend; exit 1 on a FAIL;
+                                                       no exchange or LLM request)`;
 
 const G0_LOG = 'handoffs/G0-runs.md';
 const G0_HEADER = `# G0 source gate runs (05-plan: >= 95 % of 20 seed stocks list >= 1 RESULTS filing in the last 120 days; 3 runs on 2 different days)
@@ -74,7 +78,7 @@ async function main(argv: string[]): Promise<number> {
     },
   });
   const [group, cmd, arg] = positionals;
-  if (!['watchlist', 'run', 'g0', 'digest', 'backfill'].includes(group ?? '') || (!['g0', 'digest', 'backfill'].includes(group!) && !cmd)) {
+  if (!['watchlist', 'run', 'g0', 'digest', 'backfill', 'doctor'].includes(group ?? '') || (!['g0', 'digest', 'backfill', 'doctor'].includes(group!) && !cmd)) {
     console.error(USAGE);
     return 2;
   }
@@ -144,6 +148,11 @@ async function main(argv: string[]): Promise<number> {
     if (group === 'run' && cmd === 'discover') {
       if (!/^\d{4}-\d{2}-\d{2}$/.test(values.since ?? '')) throw new WatchlistError('--since YYYY-MM-DD is required');
       return exit(await stage.discover(new Date(`${values.since}T00:00:00+05:30`)));
+    }
+    if (group === 'doctor') {
+      const r = await runDoctor({ repo: new PrismaDoctorRepo(db, blobs), now: new Date(), caps: loadLlmSettings() });
+      for (const l of r.lines) console.log(l);
+      return r.exitCode;
     }
     if (group === 'digest') {
       if (values.date !== undefined && !/^\d{4}-\d{2}-\d{2}$/.test(values.date)) throw new WatchlistError('--date must be YYYY-MM-DD');
