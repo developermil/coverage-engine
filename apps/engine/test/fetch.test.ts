@@ -53,6 +53,14 @@ describe('fetch stage (B-05)', () => {
     expect(s.repo.jobRuns).toEqual([expect.objectContaining({ stage: 'fetch', ok: true, nIn: 2, nOut: 2 })]);
   });
 
+  it('CONCALL_AUDIO is not fetched until B-22 (D48); it stays discovered', async () => {
+    const s = setup({ r: pdf('results') }, [['a', 'CONCALL_AUDIO'], ['r', 'RESULTS']]);
+    const report = await runFetch(s);
+    expect(report).toMatchObject({ ok: true, nIn: 1, nOut: 1, failed: 0 });
+    expect(s.downloads).toEqual(['r']);
+    expect(s.repo.rows.map((d) => [d.sourceId, d.status])).toEqual([['a', 'discovered'], ['r', 'fetched']]);
+  });
+
   it('duplicate hash (D21): two rows with identical bytes share sha256 and blob; one blob file; second write 0 bytes', async () => {
     const same = pdf('Q1 FY27 results');
     const s = setup({ result: same, outcome: same }, [['result', 'RESULTS'], ['outcome', 'RESULTS']]);

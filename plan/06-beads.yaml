@@ -155,6 +155,18 @@
   done_when: "Each rule has ≥ 2 firing and ≥ 2 non-firing synthetic tests (≥ 28 tests pass); LLM-method metrics never yield severity ≥ 4 (test); a rule with insufficient history returns None, never fires (7/7 tests)"
   if_fails: ship 4 core rules (pat_surprise, margin_shift, debt_change, pe_rerating), move rest to P1
   depends: [B-08]
+  depends_on: [B-13a]   # D45: B-13 closes when rev_accel, promoter_change and cfo_divergence are built too; done_when unchanged
+
+- id: B-13a
+  title: MVP quant rules (4 core + nii_shift + asset_quality_shift)
+  tier: P0
+  est_min: 60
+  req: [R6, R7]
+  spec: "§5 table, I6, D45"
+  deliverable: rules in apps/engine/src/signals/rules/*.ts (pat_surprise, margin_shift, debt_change, pe_rerating, nii_shift, asset_quality_shift), thresholds from signals.yaml, wired into the signals stage
+  done_when: "Each of the 6 rules has ≥ 2 firing and ≥ 2 non-firing synthetic tests (≥ 24 tests pass); LLM-method metrics never yield severity ≥ 4 (6/6 tests); a rule with insufficient history returns None, never fires (6/6 tests)"   # B-13's clauses per rule, for the 6 rules of D45
+  if_fails: ship the 4 core rules, BFSI rules to P1
+  depends: [B-08]
 
 - id: B-14
   title: Budget guard + priority queue

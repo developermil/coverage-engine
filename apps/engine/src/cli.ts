@@ -37,6 +37,8 @@ import { PrismaExtractRepo } from './stages/prisma-extract-repo.ts';
 import { PrismaFetchRepo } from './stages/prisma-fetch-repo.ts';
 import { PrismaSignalsRepo } from './stages/prisma-signals-repo.ts';
 import { runSignals } from './stages/signals.ts';
+import { runDoctor } from './stages/doctor.ts';
+import { PrismaDoctorRepo } from './stages/prisma-doctor-repo.ts';
 import { loadSignalsConfig } from './signals/pat-surprise.ts';
 import { parseAnalystCsv, parseWatchlistCsv } from './watchlist/csv.ts';
 import { PrismaStockRepo } from './watchlist/prisma-repo.ts';
@@ -83,7 +85,9 @@ const USAGE = `usage:
                                                        a source block or billing/auth/budget STOP ends it)
   ce g0 --run <N>                                     (appends to handoffs/G0-runs.md)
   ce nse probe --date <YYYY-MM-DD>                    (B-19: homepage warm-up, then ≤ 3 all-company announcement calls:
-                                                       that day, the day + the one before, and one symbol; prints the shape)`;
+                                                       that day, the day + the one before, and one symbol; prints the shape)
+  ce doctor                                           (B-18: invariants I1–I7 PASS/FAIL, keys set or not, today's spend; exit 1 on a FAIL;
+                                                       no exchange or LLM request)`;
 
 const G0_LOG = 'handoffs/G0-runs.md';
 const API_HOST = 'api.bseindia.com';
@@ -107,8 +111,8 @@ async function main(argv: string[]): Promise<number> {
   const { positionals, values } = parseArgs({ args: argv, allowPositionals: true, options: OPTIONS });
   const [group, cmd, arg] = positionals;
   if (group === 'nse' && cmd === 'probe') return nseProbe(values.date);
-  const groups = ['watchlist', 'run', 'g0', 'discover', 'nse', 'dedupe', 'digest', 'backfill'];
-  const noCmd = ['g0', 'discover', 'dedupe', 'digest', 'backfill'];
+  const groups = ['watchlist', 'run', 'g0', 'discover', 'nse', 'dedupe', 'digest', 'backfill', 'doctor'];
+  const noCmd = ['g0', 'discover', 'dedupe', 'digest', 'backfill', 'doctor'];
   if (!groups.includes(group ?? '') || (!noCmd.includes(group!) && !cmd)) {
     console.error(USAGE);
     return 2;
@@ -189,6 +193,12 @@ async function main(argv: string[]): Promise<number> {
     if (group === 'run' && cmd === 'discover') {
       if (!/^\d{4}-\d{2}-\d{2}$/.test(values.since ?? '')) throw new WatchlistError('--since YYYY-MM-DD is required');
       return exit(await stage.discover(new Date(`${values.since}T00:00:00+05:30`)));
+    }
+    if (group === 'doctor') {
+      const analysedDocTypes = new Set(loadPromptRegistry().prompts.flatMap((p) => p.appliesTo));
+      const r = await runDoctor({ repo: new PrismaDoctorRepo(db, blobs), now: new Date(), caps: loadLlmSettings(), analysedDocTypes });
+      for (const l of r.lines) console.log(l);
+      return r.exitCode;
     }
     if (group === 'digest') {
       if (values.date !== undefined && !/^\d{4}-\d{2}-\d{2}$/.test(values.date)) throw new WatchlistError('--date must be YYYY-MM-DD');

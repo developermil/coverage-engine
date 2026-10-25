@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto';
 import type { MetricRow } from '../metrics/repo.ts';
-import { PatSurpriseRule, type SignalsConfig } from '../signals/pat-surprise.ts';
+import type { SignalsConfig } from '../signals/pat-surprise.ts';
+import { quantRules } from '../signals/rules/index.ts';
 import { CoreSignalsSchema, normaliseForMatch, verifyQuotes } from '../signals/qual.ts';
 import type { JobLog, JobRunResult, StageReport } from './job-log.ts';
 
@@ -30,7 +31,7 @@ export interface SignalsRepo extends JobLog {
   listAnalyses(): Promise<SignalAnalysis[]>;
   textByPage(a: SignalAnalysis): Promise<string[]>;
   listStocks(): Promise<{ id: number; label: string }[]>;
-  /** pat_owners rows of one stock, any method; the stage keeps only xbrl/computed (D5). */
+  /** Metric rows of one stock the quant rules read (RULE_INPUTS), any method; the stage keeps only xbrl/computed (D5). */
   listMetrics(stockId: number): Promise<MetricRow[]>;
   /** The RESULTS filing that reported the quarter ending `periodEnd`, for the card link. */
   resultsLink(stockId: number, periodEnd: string): Promise<{ docId: number; url: string } | null>;
@@ -55,7 +56,7 @@ const RULE_METHODS: ReadonlySet<MetricRow['method']> = new Set(['xbrl', 'compute
 
 /**
  * spec §5 Signals (B-16c, lifted out of demo.ts). Qual: each analysis's `qual_signals`, checked against the core schema,
- * kept only if the D37/D38 matcher finds the quote on its page (the stored quote is filing text). Quant: pat_surprise on
+ * kept only if the D37/D38 matcher finds the quote on its page (the stored quote is filing text). Quant: the B-13a rules (D45) on
  * XBRL/computed metrics only. Analysis output is never read for numbers. nOut = rows inserted this run.
  */
 export async function runSignals(opts: { repo: SignalsRepo; config: SignalsConfig; log?: (msg: string) => void }): Promise<SignalsReport> {
@@ -91,20 +92,21 @@ export async function runSignals(opts: { repo: SignalsRepo; config: SignalsConfi
   }
   const nAnalyses = rows.length;
 
-  const rule = new PatSurpriseRule(opts.config.pat_surprise);
+  const rules = quantRules(opts.config);
   const stocks = await repo.listStocks();
   for (const stock of stocks) {
     const metrics = (await repo.listMetrics(stock.id)).filter((m) => RULE_METHODS.has(m.method));
-    const pat = rule.evaluate(stock, metrics);
-    if (!pat) continue;
-    const p = pat.payload;
-    const link = await repo.resultsLink(stock.id, p.periodEnd);
-    rows.push({
-      dedupeKey: `${stock.id}:${pat.ruleId}:${p.periodEnd}`,
-      stockId: stock.id, ruleId: pat.ruleId, kind: 'quant', severity: pat.severity, score: pat.score,
-      payload: { ...p, text: `PAT (owners) ${(p.growth * 100).toFixed(1)} % YoY: ₹${(p.current / 1e7).toFixed(0)} cr in the quarter to ${p.periodEnd} vs ₹${(p.previous / 1e7).toFixed(0)} cr to ${p.prevPeriodEnd} (XBRL)` },
-      evidence: { doc_id: link?.docId ?? null, url: link?.url ?? '', page: null, quote: null },
-    });
+    for (const rule of rules) {
+      const q = rule.evaluate(stock, metrics);
+      if (!q) continue;
+      const link = await repo.resultsLink(stock.id, q.payload.periodEnd);
+      rows.push({
+        dedupeKey: `${stock.id}:${q.ruleId}:${q.payload.periodEnd}`,
+        stockId: stock.id, ruleId: q.ruleId, kind: 'quant', severity: q.severity, score: q.score,
+        payload: { ...q.payload, text: q.text },
+        evidence: { doc_id: link?.docId ?? null, url: link?.url ?? '', page: null, quote: null },
+      });
+    }
   }
 
   const inserted = await repo.insertSignals(rows);

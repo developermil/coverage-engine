@@ -1,5 +1,5 @@
 import type { DocStatus } from '../sources/types.ts';
-import type { FetchDoc, FetchRepo } from './fetch.ts';
+import { type FetchDoc, type FetchRepo, NOT_FETCHED } from './fetch.ts';
 import { MemoryJobLog } from './job-log.ts';
 
 type Row = FetchDoc & { status: DocStatus; sha256: string | null; blobPath: string | null; error: string | null; dupOfId: number | null };
@@ -12,7 +12,7 @@ export class MemoryFetchRepo extends MemoryJobLog implements FetchRepo {
     this.rows.push({ ...doc, id: this.rows.length + 1, status: 'discovered', sha256: null, blobPath: null, error: null, dupOfId: null });
   }
   async listToFetch({ first, includeLinked }: { first?: number; includeLinked?: boolean }): Promise<FetchDoc[]> {
-    const candidates = this.rows.filter((r) => r.docType !== 'OTHER' && (includeLinked || r.dupOfId === null)).slice(0, first ?? Infinity);
+    const candidates = this.rows.filter((r) => !NOT_FETCHED.includes(r.docType) && (includeLinked || r.dupOfId === null)).slice(0, first ?? Infinity);
     return candidates.filter((r) => r.status === 'discovered').map(({ id, stockId, source, sourceId, docType, url, filedAt }) => ({ id, stockId, source, sourceId, docType, url, filedAt }));
   }
   async markFetched(id: number, blob: { sha256: string; blobPath: string }): Promise<void> {
