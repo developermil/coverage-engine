@@ -15,7 +15,7 @@ export class MemoryLinkFetchRepo extends MemoryJobLog implements LinkFetchRepo {
   async listLinkPending(): Promise<LinkLetterDoc[]> {
     return this.rows
       .filter((r) => r.linkStatus === null || r.linkStatus === 'failed')
-      .map(({ id, stockId, source, sourceId, filedAt, textRef }) => ({ id, stockId, source, sourceId, filedAt, textRef }));
+      .map(({ id, stockId, source, sourceId, filedAt, textRef, blobPath }) => ({ id, stockId, source, sourceId, filedAt, textRef, blobPath }));
   }
   async markLink(id: number, status: LinkStatus, error: string | null): Promise<void> {
     Object.assign(this.rows[id - 1]!, { linkStatus: status, linkError: error });

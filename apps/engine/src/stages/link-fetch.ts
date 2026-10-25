@@ -1,7 +1,8 @@
 import { createHash } from 'node:crypto';
 import type { BlobStore } from '../blob/types.ts';
 import { linkLetter } from '../extract/link-letter.ts';
-import { HttpError, PoliteClient, SourceBlockedError, SourceCoolingError, type PoliteClientOptions } from '../sources/http.ts';
+import { pdfLinkUrls } from '../extract/pdf-links.ts';
+import { HttpError, PoliteClient, RedirectError, SourceBlockedError, SourceCoolingError, type PoliteClientOptions } from '../sources/http.ts';
 import type { JobLog, StageReport } from './job-log.ts';
 
 /** A BSE TRANSCRIPT filing with a text layer, whose link outcome is not known yet (or failed). */
@@ -12,6 +13,7 @@ export interface LinkLetterDoc {
   sourceId: string;
   filedAt: Date;
   textRef: string;
+  blobPath: string; // the letter PDF itself (its link annotations, D61)
 }
 
 /** transcript = the filing is the transcript itself; fetched = its linked PDF is stored; link_only = listed in the footer. */
@@ -28,13 +30,20 @@ export interface LinkFetchRepo extends JobLog {
   addLinked(letter: LinkLetterDoc, d: { url: string; sha256: string; blobPath: string }): Promise<void>;
 }
 
-/** GETs a company's URL. One PoliteClient per host (D23); `requests` counts sends by host. */
+/** GETs a company's URL. One PoliteClient per host (D23); `requests` counts sends by host. `finalUrl` = after redirects. */
 export interface LinkFetcher {
-  get(url: string): Promise<Uint8Array>;
+  get(url: string): Promise<{ body: Uint8Array; finalUrl: string }>;
   requests(): Record<string, number>;
 }
 
 export const companyHost = (url: string) => new URL(url).host;
+
+/** The fetcher would not send the request (a redirect past the limit, to an exchange host or off http(s)): "link only". */
+export class LinkRefusedError extends Error {}
+
+/** D61 (session-11 Q3): HTTP redirects followed per fetch, each hop its own paced request. */
+export const MAX_REDIRECTS = 3;
+const EXCHANGE = /(^|\.)(bseindia\.com|nseindia\.com)$/i;
 
 /** The digest footer's reason for a letter whose transcript is not stored ("link only", D23); null = nothing to list. */
 export function linkOnlyReason(status: string | null, error: string | null): string | null {
@@ -47,16 +56,36 @@ export function linkOnlyReason(status: string | null, error: string | null): str
 export class PoliteLinkFetcher implements LinkFetcher {
   private readonly clients = new Map<string, PoliteClient>();
   private readonly opts: PoliteClientOptions;
+  private readonly log: (m: string) => void;
 
   constructor(opts: PoliteClientOptions) {
-    this.opts = opts;
+    this.opts = { ...opts, redirects: 'manual' };
+    this.log = opts.log ?? console.warn;
   }
 
-  get(url: string): Promise<Uint8Array> {
-    const host = companyHost(url);
-    const client = this.clients.get(host) ?? new PoliteClient(this.opts);
-    this.clients.set(host, client);
-    return client.get(url, { Accept: 'application/pdf' });
+  /**
+   * Up to MAX_REDIRECTS hops (relative Locations resolved), each through the PoliteClient of its own host; a hop past the
+   * limit, to an exchange host or off http(s) is refused unsent. No link inside a fetched body is ever followed.
+   */
+  async get(url: string): Promise<{ body: Uint8Array; finalUrl: string }> {
+    let current = url;
+    for (let hop = 0; ; hop++) {
+      const host = companyHost(current);
+      const client = this.clients.get(host) ?? new PoliteClient(this.opts);
+      this.clients.set(host, client);
+      try {
+        const body = await client.get(current, { Accept: 'application/pdf' });
+        if (hop) this.log(`links: ${url} → final host ${host} after ${hop} redirect${hop === 1 ? '' : 's'}`);
+        return { body, finalUrl: current };
+      } catch (err) {
+        if (!(err instanceof RedirectError)) throw err;
+        if (hop >= MAX_REDIRECTS) throw new LinkRefusedError(`more than ${MAX_REDIRECTS} redirects from ${url}`);
+        const next = new URL(err.location, current);
+        if (!/^https?:$/.test(next.protocol)) throw new LinkRefusedError(`redirect to a non-http URL refused: ${next.protocol} from ${url}`);
+        if (EXCHANGE.test(next.hostname)) throw new LinkRefusedError(`redirect to exchange host ${next.host} refused: ${url}`);
+        current = next.href;
+      }
+    }
   }
 
   requests(): Record<string, number> {
@@ -74,7 +103,7 @@ export interface LinkFetchReport extends StageReport {
 const isStop = (err: unknown) => err instanceof SourceBlockedError || err instanceof SourceCoolingError;
 const message = (err: unknown) => (err instanceof Error ? err.message : String(err));
 /** A definite answer from the company's server (404, 410, …): the link is dead, so "link only". 5xx/network = failed, retried. */
-const isDeadLink = (err: unknown) => err instanceof HttpError && err.status >= 400 && err.status < 500;
+const isDeadLink = (err: unknown) => err instanceof LinkRefusedError || (err instanceof HttpError && err.status >= 400 && err.status < 500);
 
 /**
  * B-11b (D23): each BSE TRANSCRIPT filing's extracted text is read once. A link letter's one printed PDF URL (linkLetter) is
@@ -83,8 +112,15 @@ const isDeadLink = (err: unknown) => err instanceof HttpError && err.status >= 4
  * or a non-PDF answer: link_only with the reason (digest footer). A 5xx or network error is failed (retried next run, listed).
  * A 403 stops the run: the job is logged, then the error is thrown.
  */
-export async function runLinkFetch(opts: { repo: LinkFetchRepo; blobs: BlobStore; fetcher: LinkFetcher; log?: (m: string) => void }): Promise<LinkFetchReport> {
-  const { repo, blobs, fetcher, log = console.warn } = opts;
+export async function runLinkFetch(opts: {
+  repo: LinkFetchRepo;
+  blobs: BlobStore;
+  fetcher: LinkFetcher;
+  /** The letter PDF's link-annotation URLs (D61); default pdf.js via unpdf. */
+  readLinks?: (pdf: Uint8Array) => Promise<string[]>;
+  log?: (m: string) => void;
+}): Promise<LinkFetchReport> {
+  const { repo, blobs, fetcher, readLinks = pdfLinkUrls, log = console.warn } = opts;
   const jobRunId = await repo.startJob('links');
   const docs = await repo.listLinkPending();
   let nOut = 0;
@@ -95,12 +131,20 @@ export async function runLinkFetch(opts: { repo: LinkFetchRepo; blobs: BlobStore
   for (const doc of docs) {
     try {
       const pages = JSON.parse(Buffer.from(await blobs.get(doc.textRef)).toString('utf8')) as string[];
-      const ll = linkLetter(pages);
-      if (ll.kind === 'transcript') {
+      if (linkLetter(pages).kind === 'transcript') {
         await repo.markLink(doc.id, 'transcript', null);
         transcripts++;
         continue;
       }
+      // D61: a letter's link annotations are one more source of candidates; an unreadable PDF leaves the printed text alone.
+      let annotated: string[] = [];
+      try {
+        annotated = await readLinks(await blobs.get(doc.blobPath));
+      } catch (err) {
+        log(`links: #${doc.id} link annotations not read: ${message(err)}`);
+      }
+      const ll = linkLetter(pages, annotated);
+      if (ll.kind === 'transcript') continue; // not reached: the pages alone decided that above
       if (ll.kind === 'link_only') {
         await repo.markLink(doc.id, 'link_only', ll.urls.length ? `${ll.reason}: ${ll.urls.join(', ')}` : ll.reason);
         linkOnly++;
@@ -108,7 +152,7 @@ export async function runLinkFetch(opts: { repo: LinkFetchRepo; blobs: BlobStore
       }
       let bytes: Uint8Array;
       try {
-        bytes = await fetcher.get(ll.url);
+        ({ body: bytes } = await fetcher.get(ll.url));
       } catch (err) {
         if (!isDeadLink(err) || isStop(err)) throw err;
         await repo.markLink(doc.id, 'link_only', message(err));

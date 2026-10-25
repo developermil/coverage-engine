@@ -37,7 +37,7 @@ describe('link-letter fetch on Postgres (B-11b)', () => {
       const { path } = await blobs.put(createHash('sha256').update(json).digest('hex'), json);
       const sha = createHash('sha256').update(sourceId).digest('hex');
       return db.document.create({
-        data: { stockId: stock.id, source, sourceId, docType: 'TRANSCRIPT', url: `https://www.bseindia.com/${sourceId}.pdf`, filedAt, sha256: sha, status: 'extracted', extraction: { create: { textRef: path } } },
+        data: { stockId: stock.id, source, sourceId, docType: 'TRANSCRIPT', url: `https://www.bseindia.com/${sourceId}.pdf`, filedAt, sha256: sha, blobPath: path, status: 'extracted', extraction: { create: { textRef: path } } },
       });
     };
     const hp = await letter('hp-1', `Sub: Transcript of the earnings call\n${HP_URL}\nKindly take the same on record.`);
@@ -49,13 +49,19 @@ describe('link-letter fetch on Postgres (B-11b)', () => {
       async get(url) {
         sent.push(url);
         if (url !== HP_URL) throw new HttpError(404, url, `HTTP 404 from ${url}`);
-        return PDF;
+        return { body: PDF, finalUrl: url };
       },
       requests: () => ({ 'www.hindustanpetroleum.com': sent.length }),
     };
     const repo = new PrismaLinkFetchRepo(db);
-    const r = await runLinkFetch({ repo, blobs, fetcher });
+    let opened = 0; // listLinkPending carries each letter's blob path (D61)
+    const readLinks = async (pdf: Uint8Array) => {
+      opened += pdf.length ? 1 : 0;
+      return [];
+    };
+    const r = await runLinkFetch({ repo, blobs, fetcher, readLinks });
     expect(r).toMatchObject({ ok: true, nIn: 2, nOut: 1, linkOnly: 1 });
+    expect(opened).toBe(2);
     expect(sent).toEqual([HP_URL]);
 
     const sha = createHash('sha256').update(PDF).digest('hex');

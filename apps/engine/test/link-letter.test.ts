@@ -51,4 +51,45 @@ describe('D23 transcript link letters (B-11)', () => {
     // a next line that is a sentence, not one .pdf token, is not glued on
     expect(linkLetter(['Link: https://www.abc.co.in/ir/calls\nTranscript.pdf is attached.'])).toMatchObject({ kind: 'link_only' });
   });
+
+  describe('link annotations in the letter PDF (session-11 Q1)', () => {
+    const NAME_ONLY = ['Sub: Transcript of the Earnings Conference Call\nLink: Coforge Limited Conference Call September 14 2026_vf.pdf\nKindly take the same on record.'];
+    const CF = 'https://investors.coforge.com/hubfs/Coforge%20Limited%20Conference%20Call%20September%2014%202026_vf.pdf?hsLang=en';
+    const safelink = (u: string) => `https://ind01.safelinks.protection.outlook.com/?url=${encodeURIComponent(u)}&data=05%7C02%7Csomeone%40abc.com&reserved=0`;
+
+    it('the one annotated company PDF is the link; an Outlook SafeLinks wrapper is unwrapped without any request', () => {
+      expect(linkLetter(NAME_ONLY, ['http://www.coforge.com/', safelink(CF)])).toEqual({ kind: 'link', url: CF });
+    });
+
+    it('an annotated audio file, web page, mailto or exchange link is not a candidate: link only, with the annotated URLs', () => {
+      const mp3 = 'https://investors.coforge.com/hubfs/Coforge-Audio-Recording-July28-2026.mp3?hsLang=en';
+      expect(linkLetter(NAME_ONLY, ['http://www.coforge.com/', mp3, 'mailto:ir@coforge.com', 'https://www.bseindia.com/x.pdf'])).toEqual({
+        kind: 'link_only',
+        reason: 'no PDF URL on the company domain',
+        urls: ['http://www.coforge.com/', mp3],
+      });
+    });
+
+    it('the printed URL and the same URL annotated (encoded differently) are one candidate; the printed form is kept', () => {
+      expect(linkLetter(['Transcript: https://investors.abc.co.in/hubfs/Q1-transcript.pdf'], [safelink('https://investors.abc.co.in/hubfs/Q1-transcript.pdf')])).toEqual({
+        kind: 'link',
+        url: 'https://investors.abc.co.in/hubfs/Q1-transcript.pdf',
+      });
+      const cf = 'https://investors.coforge.com/hubfs/Coforge_Q1FY27%20Earnings%20Conference%20Call%20Transcript.pdf';
+      expect(linkLetter([`Link: ${cf}`], [cf, cf])).toEqual({ kind: 'link', url: cf }); // COFORGE 29 Jul: printed once, annotated twice
+    });
+
+    it('a printed PDF and a different annotated PDF are 2 candidates: link only (exactly one, no tie-break)', () => {
+      const l = ['https://www.abc.co.in/ir/Q1-transcript.pdf'];
+      expect(linkLetter(l, ['https://www.abc.co.in/ir/Q1-presentation.pdf'])).toEqual({
+        kind: 'link_only',
+        reason: '2 candidate PDF URLs (printed or annotated)',
+        urls: ['https://www.abc.co.in/ir/Q1-transcript.pdf', 'https://www.abc.co.in/ir/Q1-presentation.pdf'],
+      });
+    });
+
+    it('with no annotations the printed-URL rules are unchanged', () => {
+      expect(linkLetter(LETTER, [])).toEqual(linkLetter(LETTER));
+    });
+  });
 });
