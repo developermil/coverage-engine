@@ -2,17 +2,17 @@ import type { DocStatus } from '../sources/types.ts';
 import { type FetchDoc, type FetchRepo, NOT_FETCHED } from './fetch.ts';
 import { MemoryJobLog } from './job-log.ts';
 
-type Row = FetchDoc & { status: DocStatus; sha256: string | null; blobPath: string | null; error: string | null };
+type Row = FetchDoc & { status: DocStatus; sha256: string | null; blobPath: string | null; error: string | null; dupOfId: number | null };
 
 /** In-memory FetchRepo for tests. */
 export class MemoryFetchRepo extends MemoryJobLog implements FetchRepo {
   readonly rows: Row[] = [];
 
   add(doc: Omit<FetchDoc, 'id'>): void {
-    this.rows.push({ ...doc, id: this.rows.length + 1, status: 'discovered', sha256: null, blobPath: null, error: null });
+    this.rows.push({ ...doc, id: this.rows.length + 1, status: 'discovered', sha256: null, blobPath: null, error: null, dupOfId: null });
   }
-  async listToFetch({ first }: { first?: number }): Promise<FetchDoc[]> {
-    const candidates = this.rows.filter((r) => !NOT_FETCHED.includes(r.docType)).slice(0, first ?? Infinity);
+  async listToFetch({ first, includeLinked }: { first?: number; includeLinked?: boolean }): Promise<FetchDoc[]> {
+    const candidates = this.rows.filter((r) => !NOT_FETCHED.includes(r.docType) && (includeLinked || r.dupOfId === null)).slice(0, first ?? Infinity);
     return candidates.filter((r) => r.status === 'discovered').map(({ id, stockId, source, sourceId, docType, url, filedAt }) => ({ id, stockId, source, sourceId, docType, url, filedAt }));
   }
   async markFetched(id: number, blob: { sha256: string; blobPath: string }): Promise<void> {

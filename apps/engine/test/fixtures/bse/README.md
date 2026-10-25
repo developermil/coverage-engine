@@ -8,3 +8,5 @@
   Akamai 403 on the same URL; Node without the Referer got BSE's HTML 404 page.
 - `ann-500209-p1.json`, `ann-500209-p2.json`: **hand-built**, same field names as the recorded file,
   to cover pagination (ROWCNT 3 over 2 pages), PDFFLAG=1 (AttachHis) and a row with no attachment.
+- `ann-all-p1.json`, `ann-all-p2.json`: **hand-built**, the market-wide form (`strScrip` empty, D31): rows from
+  several scrips, ROWCNT 5 over 2 pages, SCRIP_CD as number and as string, one row with no attachment; all rows on 23 Oct, newest first (one IST day per listing).

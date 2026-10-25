@@ -40,7 +40,7 @@ export class PrismaSignalsRepo extends PrismaJobLog implements SignalsRepo {
         if (seen.has(d.stockId)) continue;
         seen.add(d.stockId);
         this.textRefs.set(d.id, d.extraction!.textRef);
-        out.push({ analysisId: a.id, stockId: d.stockId, docId: d.id, url: d.url, output: a.output });
+        out.push({ analysisId: a.id, stockId: d.stockId, docId: d.id, docSha256: a.docSha256, url: d.url, output: a.output });
       }
     }
     return out;

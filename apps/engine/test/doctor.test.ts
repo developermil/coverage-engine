@@ -67,6 +67,12 @@ describe('ce doctor (B-18, invariants I1–I7)', () => {
     expect(r2.lines.find((l) => l.startsWith('I1 FAIL'))).toMatch(/^I1 FAIL \(1\): document 10 \(TRANSCRIPT\)/);
   });
 
+  it('I1 leaves out a linked copy (dup_of_id set, B-19): fetch never downloads it', async () => {
+    const data = clean();
+    data.documents.push({ id: 11, docType: 'RESULTS', status: 'discovered', discoveredAt: new Date(NOW.getTime() - 48 * H), needsOcr: false, dupOfId: 1 });
+    expect((await doctor(data)).checks.find((c) => c.id === 'I1')).toMatchObject({ ok: true });
+  });
+
   it('reports keys as set / not set without printing them, and today\'s spend vs the cap', async () => {
     const r = await runDoctor({ repo: new MemoryDoctorRepo(clean(), new Map([[1, PAGES]])), now: NOW, caps, env: { ANTHROPIC_API_KEY: 'sk-ant-secret', SMTP_USER: '' } });
     expect(r.lines).toContain('keys: ANTHROPIC_API_KEY set; SMTP_USER not set; SMTP_PASS not set');

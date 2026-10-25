@@ -1,0 +1,9 @@
+# B-26 (spec §8 Tenancy): who gets a digest, and from which watchlist. Core analyses are shared (scope 'core'); discovery
+# covers the union of these watchlists. Email addresses are personal data: they live in .env (B-17), never in this file.
+tenants:
+  - id: analyst-bfsi-01
+    name: Analyst BFSI 01 (pilot, top 50 BFSI)
+    watchlist: config/watchlists/analyst-bfsi-01-top50.csv
+  - id: milind
+    name: Milind
+    watchlist: config/watchlist.csv

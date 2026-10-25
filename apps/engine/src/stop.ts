@@ -1,5 +1,6 @@
 import { LlmBudgetError, LlmFatalError } from './llm/types.ts';
 import { SourceBlockedError, SourceCoolingError } from './sources/http.ts';
+import { RunLockBusyError } from './stages/run-lock.ts';
 
 const isBlock = (err: unknown): err is SourceBlockedError | SourceCoolingError => err instanceof SourceBlockedError || err instanceof SourceCoolingError;
 
@@ -8,6 +9,7 @@ export function stopMessage(err: unknown): string | null {
   if (err instanceof LlmFatalError || err instanceof LlmBudgetError) return `STOPPED: ${err.message}`; // billing/auth/budget: no retry
   if (err instanceof SourceBlockedError) return `STOPPED: source blocked ${new URL(err.url).host} (ref ${err.ref ?? 'none'})`;
   if (err instanceof SourceCoolingError) return `STOPPED: source blocked ${err.host} (ref ${err.ref ?? 'none'})`;
+  if (err instanceof RunLockBusyError) return `STOPPED: ${err.message}`;
   return null;
 }
 
