@@ -95,3 +95,20 @@ describe('BSE bank / insurer Integrated Filing names (B-07b, D57)', () => {
     expect(r.kind === 'results' && [r.sector, r.periodEnd, r.metrics.pat_owners?.value]).toEqual(['bank', '2026-09-30', 10_491_700_000]);
   });
 });
+
+describe('night 26 Oct 404s: list names the mapping missed (saved lists data/backfill/lists/20261027)', () => {
+  const one = (name: string) => parseXbrlList({ Table: [{ quarter_code: 'SQ2026-2027', Fld_CreateDate: '2026-10-16T19:34:00', XMLName: null, Consol_XMLName: name }] })[0]!;
+
+  it('IFLI viewer name ending .xml (SBILIFE, 6 quarters 404) maps to the .html D57 fetched at 200', () => {
+    expect(one('IFLIDuplicateUploadDocument/IFLI_540719_2472026165251_IFLI.xml').url).toBe(
+      'https://www.bseindia.com/XBRLFILES/IFLIDuplicateUploadDocument/IFLI_540719_2472026165251_IFLI.html',
+    );
+  });
+
+  it('IFGI (non-life insurer, ICICIGI) maps like IFBanking/IFLI: both name forms to the IFGI .html', () => {
+    const html = 'https://www.bseindia.com/XBRLFILES/IFGIDuplicateUploadDocument/IFGI_540716_1610202619340_IFGI.html';
+    expect(one('IFGIDuplicateUploadDocument/IFGI_540716_1610202619340_IFGI.xml')).toMatchObject({ url: html, ixbrlUrl: null });
+    expect(one('IFGIDuplicateUploadDocument/IFGI_540716_1610202619340_IFGI.html').url).toBe(html);
+    expect(one('FourOneUploadDocument/IFGI_540716_1610202619340.xml').url).toBe(html);
+  });
+});

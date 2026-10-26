@@ -318,8 +318,9 @@ function xbrlUrls(name: string): { url: string; ixbrlUrl: string | null } | null
     const stem = `${XBRL_FILES}/IFIndasDuplicateUploadDocument/${base}_IFIndAs`;
     return { url: `${stem}.xml`, ixbrlUrl: `${stem}.html` };
   }
-  // Banks (IFBanking) and insurers (IFLI) have no .xml on BSE (404 live, D57): their inline-XBRL .html is fetched directly.
-  const bfsi = /^(?:FourOneUploadDocument\/(IF(Banking|LI)_.+)\.xml|IF(?:Banking|LI)DuplicateUploadDocument\/(IF(Banking|LI)_.+)_IF(?:Banking|LI)\.html)$/.exec(name);
+  // Banks (IFBanking) and insurers (IFLI life, IFGI non-life) have no .xml on BSE (404 live, D57): their inline-XBRL .html is
+  // fetched directly. The viewer name is listed with either extension (SBILIFE: `…_IFLI.xml`, 404 on 26 Oct).
+  const bfsi = /^(?:FourOneUploadDocument\/(IF(Banking|LI|GI)_.+)\.xml|IF(?:Banking|LI|GI)DuplicateUploadDocument\/(IF(Banking|LI|GI)_.+)_IF(?:Banking|LI|GI)\.(?:xml|html))$/.exec(name);
   if (bfsi) {
     const [stem, kind] = bfsi[1] ? [bfsi[1], bfsi[2]] : [bfsi[3], bfsi[4]];
     return { url: `${XBRL_FILES}/IF${kind}DuplicateUploadDocument/${stem}_IF${kind}.html`, ixbrlUrl: null };
