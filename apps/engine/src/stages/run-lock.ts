@@ -105,7 +105,7 @@ export function staleNote(r: LockRow): string {
 export function exchangeJob(positionals: readonly string[]): string | null {
   const [group, cmd] = positionals;
   const key = ['discover', 'g0', 'demo', 'backfill', 'backfill-history'].includes(group ?? '') ? group! : `${group} ${cmd}`;
-  const jobs = ['discover', 'g0', 'demo', 'backfill', 'backfill-history', 'run discover', 'run fetch', 'run xbrl', 'run xbrl-fetch', 'run prices', 'nse list', 'nse probe', 'watchlist import', 'watchlist add'];
+  const jobs = ['discover', 'g0', 'demo', 'backfill', 'backfill-history', 'run discover', 'run fetch', 'run xbrl', 'run xbrl-fetch', 'xbrl probe', 'run prices', 'nse list', 'nse probe', 'watchlist import', 'watchlist add'];
   return jobs.includes(key) ? key : null;
 }
 
