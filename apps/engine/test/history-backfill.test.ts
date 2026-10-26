@@ -3,7 +3,7 @@ import { describe, expect, it } from 'vitest';
 import { MemoryMetricRepo } from '../src/metrics/memory-repo.ts';
 import { BseSource, type XbrlQuarter } from '../src/sources/bse.ts';
 import { BlockStop, noCooldown, PoliteClient, SourceBlockedError } from '../src/sources/http.ts';
-import { lastQuarterEnds, runHistoryBackfill, type HistoryRepo, type HistoryStock, type ListCache, type SkipLedger } from '../src/stages/history-backfill.ts';
+import { lastQuarterEnds, planHistory, runHistoryBackfill, splitPlan, type HistoryRepo, type HistoryStock, type ListCache, type SkipLedger } from '../src/stages/history-backfill.ts';
 import { MemoryJobLog } from '../src/stages/job-log.ts';
 import type { XbrlBseSource } from '../src/stages/xbrl-fetch.ts';
 
@@ -177,5 +177,19 @@ describe('ce backfill-history (B-20, D74)', () => {
     // concurrency overlaps the two queues: less wall time than sending one after the other
     const wall = at().at(-1)! - at()[0]!;
     expect(wall).toBeLessThan(4 * 5000 + 6 * 2000);
+  });
+});
+
+describe('backfill-history run groups (night split)', () => {
+  it('splits the plan into N groups of near-equal size, spreading the lenders so each group has the same worst case', () => {
+    const list = stocks(10).map((s, i) => ({ ...s, sector: i < 4 ? 'Private Sector Bank' : 'Stockbroking & Allied' }));
+    const plan = planHistory({ stocks: list, stored: new Map(), quarters: 8, now: NOW, lists: listCache(), skips: ledger() });
+    const groups = splitPlan(plan, 2);
+    expect(groups.map((g) => g.items.length)).toEqual([5, 5]);
+    expect(groups.map((g) => [g.api, g.www, g.standaloneMax])).toEqual([
+      [5, 40, 16],
+      [5, 40, 16],
+    ]);
+    expect(groups.flatMap((g) => g.items.map((i) => i.stock.name)).sort()).toEqual(list.map((s) => s.name).sort());
   });
 });

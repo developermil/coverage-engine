@@ -31,7 +31,7 @@ import { PrismaPriceRepo } from './prices/prisma-repo.ts';
 import { intervalMs, loadSourcesConfig } from './config/sources.ts';
 import { BseSource, bseClient, istDay, istDayStart, verifyWithLookback } from './sources/bse.ts';
 import { NseRefusedError, type NseRow, NseSource, nseClient, nseSession } from './sources/nse.ts';
-import { BlockStop, noCooldown, type PoliteClientOptions } from './sources/http.ts';
+import { BlockStop, noCooldown, type PoliteClientOptions, RequestCapError } from './sources/http.ts';
 import type { FilingSource } from './sources/types.ts';
 import { runAnalyse } from './stages/analyse.ts';
 import { duplicateAnalyses, runDedupe, toAnalyse } from './stages/dedupe.ts';
@@ -40,8 +40,9 @@ import { runExtract } from './stages/extract.ts';
 import { PrismaDedupeRepo } from './stages/prisma-dedupe-repo.ts';
 import { runFetch } from './stages/fetch.ts';
 import { fetchQuarterXbrl, runXbrlFetch } from './stages/xbrl-fetch.ts';
-import { type HistoryPlan, runHistoryBackfill, WWW_HOST } from './stages/history-backfill.ts';
+import { type HistoryPlan, runHistoryBackfill, splitPlan, WWW_HOST } from './stages/history-backfill.ts';
 import { FileListCache, FileSkipLedger, PrismaHistoryRepo } from './stages/prisma-history-repo.ts';
+import { probeXbrl } from './stages/xbrl-probe.ts';
 import { PoliteLinkFetcher, runLinkFetch } from './stages/link-fetch.ts';
 import { PrismaLinkFetchRepo } from './stages/prisma-link-fetch-repo.ts';
 import { PrismaAnalyseStageRepo } from './stages/prisma-analyse-repo.ts';
@@ -78,15 +79,17 @@ const USAGE = `usage (any command takes --db <name>: the same server as DATABASE
   ce watchlist sectors <analyst.csv>                   (CSV industry → stock.sector of stored stocks, by ISIN; DB only, 0 requests)
   ce watchlist add --nse <SYMBOL> --bse <CODE> [--isin <ISIN>] [--name <NAME>]   (ISIN/name looked up on BSE)
   ce watchlist rm <SYMBOL|CODE|ISIN>
-  ce discover [--since <YYYY-MM-DD>] [--compare SYM,..] [--save <rows.json>]
+  ce discover [--since <YYYY-MM-DD>] [--compare SYM,.. [--compare-day <YYYY-MM-DD>]] [--max-api N] [--save <rows.json>]
                                                       (D35: NSE's all-company list first, one request per IST day; then
                                                        BSE's market-wide list as a cross-check, <= bse.market_list_max_requests
                                                        api requests (D31/D32 marks); both filtered to the watchlist; cold: from
                                                        the last trading day; --since lowers the floor for a catch-up;
                                                        --compare: per-stock BSE listing of those stocks vs the NSE + BSE
-                                                       union, counted apart; --save: BSE's raw rows, all scrips)
+                                                       union, counted apart (--compare-day: that IST day only); --max-api:
+                                                       hard cap on every api.bseindia.com request of the run, compare
+                                                       included; --save: BSE's raw rows, all scrips)
   ce discover --source nse [--since <YYYY-MM-DD>]     (NSE only, own marks)
-  ce discover --source bse [--since <YYYY-MM-DD>] [--compare SYM,..] [--save <rows.json>]   (BSE only, own marks; --compare vs stored BSE docs)
+  ce discover --source bse [--since <YYYY-MM-DD>] [--compare SYM,..] [--max-api N] [--save <rows.json>]   (BSE only, own marks; --compare vs stored BSE docs)
   ce run discover --since <YYYY-MM-DD>                (per-stock listing; fallback for named failures)
   ce nse list --since <YYYY-MM-DD> [--until <YYYY-MM-DD>] [--save <rows.json>] [--from <rows.json>]
                                                       (B-19: NSE per-stock listing of the watchlist; --from re-reads saved
@@ -129,7 +132,11 @@ const USAGE = `usage (any command takes --db <name>: the same server as DATABASE
                                                        cached by (stock, sorted signal ids, prompt@version, model); worst case
                                                        printed first, nothing sent over the cap (default budget_inr_daily, this
                                                        run only) or with --dry-run; scenarios → --out (markdown))
-  ce backfill-history [--quarters 8] [--stocks SYM,..] [--max-api 10] [--max-www 100] [--dry-run]
+  ce xbrl probe --stocks SYM,.. [--max-api N] [--max-www N] [--out <dir>]
+                                                      (each stock's latest listed results XBRL, raw, saved to --out (default
+                                                       test/fixtures/xbrl/bfsi) for a parser bead; BSE only; the list is shared
+                                                       with backfill-history's cache of the IST day; caps default 1 per stock each)
+  ce backfill-history [--quarters 8] [--stocks SYM,..] [--max-api 10] [--max-www 100] [--dry-run [--groups N]]
                                                       (B-20, D74: each stock's last N listed quarters of results XBRL (BSE only,
                                                        D57); resumable: only missing quarters, lists reused for the IST day, parser
                                                        skips kept in data/backfill/skips.json; per-run caps per host; --dry-run
@@ -160,19 +167,19 @@ const G0_HEADER = `# G0 source gate runs (05-plan: >= 95 % of 20 seed stocks lis
 
 const OPTIONS = {
   nse: { type: 'string' }, bse: { type: 'string' }, isin: { type: 'string' }, name: { type: 'string' },
-  since: { type: 'string' }, compare: { type: 'string' }, run: { type: 'string' }, first: { type: 'string' }, date: { type: 'string' },
+  since: { type: 'string' }, compare: { type: 'string' }, 'compare-day': { type: 'string' }, run: { type: 'string' }, first: { type: 'string' }, date: { type: 'string' },
   until: { type: 'string' }, save: { type: 'string' }, from: { type: 'string' }, source: { type: 'string' }, 'include-linked': { type: 'boolean' },
   backfill: { type: 'boolean' }, out: { type: 'string' }, quarters: { type: 'string' },
   tenant: { type: 'string' }, prompt: { type: 'string' }, 'last-quarter': { type: 'boolean' }, docs: { type: 'string' }, ids: { type: 'string' }, stocks: { type: 'string' }, quarter: { type: 'string' }, 'max-requests': { type: 'string' }, 'budget-inr': { type: 'string' },
   'no-cooldown': { type: 'boolean' }, db: { type: 'string' }, 'dry-run': { type: 'boolean' }, 'no-scenarios': { type: 'boolean' },
-  'max-api': { type: 'string' }, 'max-www': { type: 'string' },
+  'max-api': { type: 'string' }, 'max-www': { type: 'string' }, groups: { type: 'string' },
 } as const;
 
 async function main(argv: string[]): Promise<number> {
   const { positionals, values } = parseArgs({ args: argv, allowPositionals: true, options: OPTIONS });
   const [group, cmd, arg] = positionals;
   if (group === 'nse' && cmd === 'probe') return nseProbe(values.date);
-  const groups = ['watchlist', 'run', 'g0', 'discover', 'nse', 'dedupe', 'digest', 'backfill', 'backfill-history', 'doctor', 'tenants', 'serve', 'prompt', 'scenarios'];
+  const groups = ['watchlist', 'run', 'xbrl', 'g0', 'discover', 'nse', 'dedupe', 'digest', 'backfill', 'backfill-history', 'doctor', 'tenants', 'serve', 'prompt', 'scenarios'];
   const noCmd = ['g0', 'discover', 'dedupe', 'digest', 'backfill', 'backfill-history', 'doctor', 'serve', 'scenarios'];
   if (!groups.includes(group ?? '') || (!noCmd.includes(group!) && !cmd)) {
     console.error(USAGE);
@@ -305,10 +312,10 @@ async function main(argv: string[]): Promise<number> {
         return { ok, emails };
       },
       /** D35: NSE's all-company list first, then BSE's market-wide list as a capped cross-check, from the stored marks. */
-      discoverAll: async (since: string | undefined, save?: string) => {
+      discoverAll: async (since: string | undefined, save?: string, caps: MarketCaps = {}) => {
         const stocks = await wl.list();
-        const nseOk = loadSourcesConfig().nse?.enabled ? await discoverNse(db, stocks, since) : (console.error('NSE is off in config/sources.yaml; BSE only'), false);
-        const bse = await discoverMarket(db, stocks, since, save);
+        const nseOk = loadSourcesConfig().nse?.enabled ? await discoverNse(db, stocks, since, over) : (console.error('NSE is off in config/sources.yaml; BSE only'), false);
+        const bse = await discoverMarket(db, stocks, since, save, over, caps);
         return { stocks, nseOk, bse };
       },
       prices: async (date?: string) => {
@@ -375,6 +382,7 @@ async function main(argv: string[]): Promise<number> {
       return exit(await stage.digest(values.date, values.out));
     }
     if (group === 'backfill-history') return await backfillHistory(db, values, over);
+    if (group === 'xbrl' && cmd === 'probe') return await xbrlProbe(db, values, over);
     if (group === 'backfill') {
       // D41 (6) / D42 / D44: discover → fetch → extract → analyse (backfill cap) → signals → digest; only stage-level errors stop it.
       const quarters = Number(values.quarters);
@@ -389,21 +397,24 @@ async function main(argv: string[]): Promise<number> {
     if (group === 'discover') {
       if (values.since !== undefined && !/^\d{4}-\d{2}-\d{2}$/.test(values.since)) throw new WatchlistError('--since must be YYYY-MM-DD');
       const since = values.since?.replaceAll('-', '');
+      const compareDay = values['compare-day'];
+      if (compareDay !== undefined && !/^\d{4}-\d{2}-\d{2}$/.test(compareDay)) throw new WatchlistError('--compare-day must be YYYY-MM-DD');
+      const caps: MarketCaps = values['max-api'] === undefined ? {} : { maxApi: positiveInt(values['max-api'], '--max-api', 10), reserve: values.compare?.split(',').length ?? 0 };
       if (values.source === 'nse') {
-        const ok = await discoverNse(db, await wl.list(), since);
+        const ok = await discoverNse(db, await wl.list(), since, over);
         return (await dedupe(db)) && ok ? 0 : 1;
       }
       if (values.source === 'bse') {
-        const r = await discoverMarket(db, await wl.list(), since, values.save);
-        const code = r.ok && values.compare ? await compareUnion(db, r, await wl.list(), values.compare, 'bse') : r.ok ? 0 : 1;
+        const r = await discoverMarket(db, await wl.list(), since, values.save, over, caps);
+        const code = r.ok && values.compare ? await compareUnion(db, r, await wl.list(), values.compare, 'bse', compareDay) : r.ok ? 0 : 1;
         await dedupe(db);
         return code;
       }
       if (values.source !== undefined) throw new WatchlistError('--source must be bse or nse');
       // D35: NSE's all-company list is primary; BSE's market-wide list runs after it as a capped cross-check.
-      const { stocks, nseOk, bse } = await stage.discoverAll(since, values.save);
+      const { stocks, nseOk, bse } = await stage.discoverAll(since, values.save, caps);
       let code = nseOk && bse.ok ? 0 : 1;
-      if (values.compare && (await compareUnion(db, bse, stocks, values.compare, 'nse')) !== 0) code = 1;
+      if (values.compare && (await compareUnion(db, bse, stocks, values.compare, 'nse', compareDay)) !== 0) code = 1;
       await dedupe(db);
       return code;
     }
@@ -535,14 +546,25 @@ async function main(argv: string[]): Promise<number> {
 }
 
 /** B-31: BSE's market-wide discover (D35: the cross-check behind NSE), printing `api.bseindia.com requests: N`. */
-async function discoverMarket(db: Db, stocks: StockRow[], since: string | undefined, save?: string) {
+/**
+ * `--max-api N` caps every api.bseindia.com request of the run (market pages + the --compare per-stock lists, retries
+ * included); the market list then gets at most N − reserve pages, so one request per compared stock stays free.
+ */
+interface MarketCaps {
+  maxApi?: number;
+  reserve?: number;
+}
+
+async function discoverMarket(db: Db, stocks: StockRow[], since: string | undefined, save?: string, over: Partial<PoliteClientOptions> = {}, caps: MarketCaps = {}) {
   const cfg = loadSourcesConfig().bse;
-  const http = bseClient(cfg, { marketList: true });
+  const http = bseClient(cfg, { marketList: true }, { ...over, ...(caps.maxApi !== undefined && { maxRequests: { [API_HOST]: caps.maxApi } }) });
   const bse = new BseSource(http);
   const startedAt = new Date();
+  const maxPages = caps.maxApi === undefined ? cfg.market_list_max_requests : Math.min(cfg.market_list_max_requests, caps.maxApi - (caps.reserve ?? 0));
+  if (maxPages < 1) throw new WatchlistError(`--max-api ${caps.maxApi} leaves no market page after ${caps.reserve} compare lists`);
   const r = await runMarketDiscover({
     source: bse, stocks, repo: new PrismaDiscoverRepo(db), now: startedAt, since,
-    maxPages: cfg.market_list_max_requests, overlapMs: cfg.market_list_overlap_min * 60_000,
+    maxPages, overlapMs: cfg.market_list_overlap_min * 60_000,
   });
   console.error(
     `discover bse: job_run ${r.jobRunId} ok=${r.ok} stocks=${stocks.length} pages=${r.pages} rows_all_scrips=${r.rowsSeen} ` +
@@ -566,19 +588,29 @@ async function discoverMarket(db: Db, stocks: StockRow[], since: string | undefi
  * `--compare SYM,..`: the per-stock BSE listing of those stocks (read-only, counted apart) vs the stored documents, from the
  * oldest marked day of `marksOf` to the run's start. D35: with marksOf 'nse' a filing also counts when a stored NSE doc covers it.
  */
-async function compareUnion(db: Db, run: Awaited<ReturnType<typeof discoverMarket>>, stocks: StockRow[], compare: string, marksOf: 'bse' | 'nse'): Promise<number> {
+async function compareUnion(db: Db, run: Awaited<ReturnType<typeof discoverMarket>>, stocks: StockRow[], compare: string, marksOf: 'bse' | 'nse', day?: string): Promise<number> {
   const { bse, http, startedAt } = run;
   const days = (await new PrismaDiscoverRepo(db).marks(marksOf, '00000000')).map((m) => m.day).sort();
-  const floor = istDayStart(days[0] ?? istDay(startedAt));
+  // --compare-day: that IST day only (B-31 "for that day"), else from the oldest marked day to the run's start
+  const floor = istDayStart(day ? day.replaceAll('-', '') : (days[0] ?? istDay(startedAt)));
+  const until = day ? new Date(Math.min(startedAt.getTime(), floor.getTime() + 86_400_000 - 1)) : startedAt;
   let missedTotal = 0;
-  console.log(`window ${floor.toISOString()} .. ${startedAt.toISOString()} (from ${marksOf} marks)`);
+  console.log(`window ${floor.toISOString()} .. ${until.toISOString()} (${day ? `--compare-day ${day}` : `from ${marksOf} marks`})`);
   console.log('| stock | per-stock BSE | via BSE | via NSE | missed |\n|---|---|---|---|---|');
   for (const sym of compare.split(',').map((x) => x.trim().toUpperCase())) {
     const stock = stocks.find((s) => s.nseSymbol === sym);
     if (!stock) throw new WatchlistError(`--compare: ${sym} is not on the watchlist`);
     // Filings that arrived after this run started cannot be stored yet; they are not counted as missed.
-    const per = (await bse.listFilings(stock, floor, startedAt)).filter((x) => x.filedAt <= startedAt);
-    const stored = await db.document.findMany({ where: { stockId: stock.id, filedAt: { gte: new Date(floor.getTime() - 3600_000), lte: startedAt } }, select: { source: true, sourceId: true, filedAt: true } });
+    let per;
+    try {
+      per = (await bse.listFilings(stock, floor, until)).filter((x) => x.filedAt >= floor && x.filedAt <= until);
+    } catch (err) {
+      if (!(err instanceof RequestCapError)) throw err;
+      console.log(`| ${sym} | not compared (${err.message}) | | | |`);
+      missedTotal += 1; // not proven, so the run does not pass
+      continue;
+    }
+    const stored = await db.document.findMany({ where: { stockId: stock.id, filedAt: { gte: new Date(floor.getTime() - 3600_000), lte: until } }, select: { source: true, sourceId: true, filedAt: true } });
     const mine = new Set(stored.filter((x) => x.source === 'bse').map((x) => x.sourceId));
     const nse = marksOf === 'nse' ? stored.filter((x) => x.source === 'nse').map((x) => x.filedAt) : [];
     const u = unionCoverage(per, mine, nse);
@@ -678,10 +710,10 @@ async function nseProbe(date: string | undefined): Promise<number> {
 }
 
 /** B-19: NSE's all-company list, one request per IST day, with its own D32 marks (source='nse'). */
-async function discoverNse(db: Db, stocks: StockRow[], since: string | undefined): Promise<boolean> {
+async function discoverNse(db: Db, stocks: StockRow[], since: string | undefined, over: Partial<PoliteClientOptions> = {}): Promise<boolean> {
   const cfg = loadSourcesConfig().nse;
   if (!cfg?.enabled) throw new WatchlistError('NSE is off in config/sources.yaml');
-  const http = nseClient(cfg);
+  const http = nseClient(cfg, over);
   const session = nseSession();
   const before = session.load()?.expiresAt;
   const nse = new NseSource(http, undefined, { session });
@@ -768,6 +800,36 @@ function positiveInt(v: string | undefined, flag: string, dflt: number): number 
   return n;
 }
 
+/** `ce xbrl probe`: raw latest results XBRL of the named stocks, saved as parser fixtures (no parse, no DB write). */
+async function xbrlProbe(db: Db, v: { stocks?: string; 'max-api'?: string; 'max-www'?: string; out?: string }, over: Partial<PoliteClientOptions>): Promise<number> {
+  const symbols = v.stocks?.split(',') ?? [];
+  if (!symbols.length) throw new WatchlistError('--stocks SYM,.. is required');
+  const rows = await db.stock.findMany({ where: { nseSymbol: { in: symbols } }, select: { nseSymbol: true, bseCode: true } });
+  const missing = symbols.filter((sym) => !rows.some((r) => r.nseSymbol === sym && r.bseCode));
+  if (missing.length) throw new WatchlistError(`not on the watchlist (or no BSE code): ${missing.join(', ')}`);
+  const maxRequests = { [API_HOST]: positiveInt(v['max-api'], '--max-api', symbols.length), [WWW_HOST]: positiveInt(v['max-www'], '--max-www', symbols.length) };
+  const http = bseClient(undefined, {}, { ...over, maxRequests });
+  const bse = new BseSource(http);
+  const out = v.out ?? 'test/fixtures/xbrl/bfsi';
+  const dir = process.env.BACKFILL_DIR || 'data/backfill';
+  try {
+    const r = await probeXbrl({
+      stocks: symbols.map((sym) => ({ name: sym, bseCode: rows.find((x) => x.nseSymbol === sym)!.bseCode! })),
+      list: (code) => bse.listResultsXbrl(code),
+      get: async (url) => new TextDecoder().decode(await http.get(url, { Accept: url.endsWith('.html') ? 'text/html' : 'application/xml' })),
+      lists: new FileListCache(join(dir, 'lists', istDate(new Date()).replaceAll('-', ''))),
+      save: (file, text) => {
+        mkdirSync(out, { recursive: true });
+        writeFileSync(join(out, file), text);
+      },
+    });
+    for (const o of r) console.log(`  ${o.name}: ${o.status}${o.periodEnd ? ` ${o.periodEnd}` : ''}${o.file ? ` -> ${join(out, o.file)}` : ''}${o.note ? ` (${o.note})` : ''}`);
+    return r.every((o) => o.status === 'saved') ? 0 : 1;
+  } finally {
+    console.log([WWW_HOST, API_HOST].map((host) => `${host} requests: ${http.requests(host)}`).join('; '));
+  }
+}
+
 /** Plan math for `ce backfill-history` (printed by a dry run and before a real one): requests by host, time, runs. */
 function printHistoryPlan(plan: HistoryPlan, stocks: number, caps: { maxApi: number; maxWww: number }) {
   const api = plan.apiRequests;
@@ -782,7 +844,7 @@ function printHistoryPlan(plan: HistoryPlan, stocks: number, caps: { maxApi: num
 }
 
 /** B-20 (D74): the pilot stocks' last N quarters of results XBRL (BSE only, D57), capped per host, resumable. */
-async function backfillHistory(db: Db, v: { quarters?: string; stocks?: string; 'max-api'?: string; 'max-www'?: string; 'dry-run'?: boolean }, over: Partial<PoliteClientOptions>): Promise<number> {
+async function backfillHistory(db: Db, v: { quarters?: string; stocks?: string; 'max-api'?: string; 'max-www'?: string; 'dry-run'?: boolean; groups?: string }, over: Partial<PoliteClientOptions>): Promise<number> {
   const quarters = positiveInt(v.quarters, '--quarters', 8);
   const maxApi = positiveInt(v['max-api'], '--max-api', 10); // D35's cap; BSE blocked after ~12–14 api calls
   const maxWww = positiveInt(v['max-www'], '--max-www', 100);
@@ -799,7 +861,12 @@ async function backfillHistory(db: Db, v: { quarters?: string; stocks?: string; 
   const opts = { repo: new PrismaHistoryRepo(db), metrics: new PrismaMetricRepo(db), bse: new BseSource(bseHttp), stocks, quarters, now, lists, skips, maxApi, maxWww };
   try {
     if (v['dry-run']) {
-      printHistoryPlan((await runHistoryBackfill({ ...opts, dryRun: true })).plan, stocks.length, { maxApi, maxWww });
+      const { plan } = await runHistoryBackfill({ ...opts, dryRun: true });
+      printHistoryPlan(plan, stocks.length, { maxApi, maxWww });
+      if (v.groups !== undefined) {
+        const groups = splitPlan(plan, positiveInt(v.groups, '--groups', 5));
+        groups.forEach((g, i) => console.log(`  group ${i + 1}: api ${g.api}, www ${g.www} (+ at most ${g.standaloneMax} standalone) --stocks ${g.items.map((x) => x.stock.name).join(',')}`));
+      }
       return 0;
     }
     const r = await runHistoryBackfill(opts);

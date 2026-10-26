@@ -94,6 +94,38 @@ export function planHistory(o: { stocks: HistoryStock[]; stored: Map<number, Set
   return plan;
 }
 
+export interface PlanGroup {
+  items: HistoryPlanItem[];
+  api: number;
+  www: number;
+  standaloneMax: number;
+}
+
+/**
+ * Splits the stocks to fetch into `n` runs (`--stocks` groups) of near-equal size: costliest worst case first, each to the
+ * group with the lowest worst case that still has room, so lenders (standalone files) are spread evenly.
+ */
+export function splitPlan(plan: HistoryPlan, n: number): PlanGroup[] {
+  const size = Math.ceil(plan.items.length / n);
+  const cost = (i: HistoryPlanItem) => ({ api: i.listCached ? 0 : 1, www: i.missing.length, standaloneMax: LENDER.test(i.stock.sector ?? '') ? i.missing.length : 0 });
+  const worst = (g: PlanGroup) => g.www + g.standaloneMax;
+  const groups: PlanGroup[] = Array.from({ length: n }, () => ({ items: [], api: 0, www: 0, standaloneMax: 0 }));
+  const items = [...plan.items].sort((a, b) => {
+    const ca = cost(a);
+    const cb = cost(b);
+    return cb.www + cb.standaloneMax - (ca.www + ca.standaloneMax);
+  });
+  for (const item of items) {
+    const g = groups.filter((x) => x.items.length < size).reduce((a, b) => (worst(b) < worst(a) || (worst(b) === worst(a) && b.items.length < a.items.length) ? b : a));
+    const c = cost(item);
+    g.items.push(item);
+    g.api += c.api;
+    g.www += c.www;
+    g.standaloneMax += c.standaloneMax;
+  }
+  return groups.filter((g) => g.items.length);
+}
+
 export type QuarterStatus = 'ingested' | 'skipped' | 'failed' | 'not_listed' | 'capped';
 
 export interface HistoryReport extends StageReport {

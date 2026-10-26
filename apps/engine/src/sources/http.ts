@@ -33,6 +33,16 @@ export class SourceBlockedError extends HttpError {
 }
 
 /** The host used up its cool-downs for this run; the request was not sent. `ref` is the Akamai ref of the last block. */
+/** A request over the run's cap for its host (PoliteClientOptions.maxRequests); nothing was sent. */
+export class RequestCapError extends Error {
+  readonly host: string;
+  constructor(host: string, cap: number) {
+    super(`${host}: run cap of ${cap} requests reached; not sent`);
+    this.name = 'RequestCapError';
+    this.host = host;
+  }
+}
+
 export class SourceCoolingError extends Error {
   readonly host: string;
   readonly ref: string | undefined;
@@ -72,6 +82,8 @@ export interface PoliteClientOptions {
   cooldown?: { hosts: string[]; ms: number; maxPerRun: number };
   /** D66: shared run stop (see BlockStop). */
   stop?: BlockStop;
+  /** Per-run cap per host (host -> requests, retries included): a request over it is not sent (RequestCapError). */
+  maxRequests?: Record<string, number>;
   /** Keep the cookies responses set (name=value only) and send them back on this client's later requests (NSE warm-up, D25). */
   cookies?: boolean;
   /** 'manual' = a 3xx is not followed but thrown as a RedirectError, so the caller counts and checks each hop (D61). */
@@ -135,6 +147,7 @@ export class PoliteClient {
       redirects: 'follow',
       log: (msg) => console.error(msg),
       hostIntervalMs: {},
+      maxRequests: {},
       now: () => Date.now(),
       sleep: (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
       ...opts,
@@ -197,6 +210,7 @@ export class PoliteClient {
           attempt--;
           continue;
         }
+        if (err instanceof RequestCapError) throw err; // nothing was sent; a retry would hit the same cap
         if (err instanceof SourceBlockedError && this.stop) {
           this.stop.blocked ??= err;
           throw err;
@@ -275,6 +289,8 @@ export class PoliteClient {
       headers: { 'User-Agent': this.opts.userAgent, ...headers, ...(cookie ? { Cookie: cookie } : {}) },
       ...(this.opts.redirects === 'manual' ? { redirect: 'manual' as const } : {}),
     };
+    const cap = this.opts.maxRequests[host];
+    if (cap !== undefined && this.requests(host) >= cap) throw new RequestCapError(host, cap);
     this.sent.set(host, this.requests(host) + 1);
     return lenient ? this.opts.lenientFetch(url, init) : this.opts.fetch(url, init);
   }

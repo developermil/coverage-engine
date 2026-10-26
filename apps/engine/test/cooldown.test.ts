@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { loadSourcesConfig, parseSourcesConfig } from '../src/config/sources.ts';
-import { BlockStop, noCooldown, PoliteClient, SourceBlockedError, SourceCoolingError } from '../src/sources/http.ts';
+import { BlockStop, noCooldown, PoliteClient, RequestCapError, SourceBlockedError, SourceCoolingError } from '../src/sources/http.ts';
 
 const AKAMAI_403 = (ref: string) =>
   `<HTML><HEAD><TITLE>Access Denied</TITLE></HEAD><BODY>Reference&#32;&#35;${ref.replaceAll('.', '&#46;')}</BODY></HTML>`;
@@ -158,5 +158,21 @@ describe('--no-cooldown: the first 403 stops the run (D66)', () => {
     expect(other).toBeInstanceOf(SourceCoolingError);
     expect((other as Error).message).toMatch(/run stopped after the first 403.*18\.abc.*not sent/);
     expect(calls).toEqual([API]);
+  });
+});
+
+describe('PoliteClient per-host request cap (night runner)', () => {
+  it('a request over the host cap is not sent and throws RequestCapError; other hosts are unaffected', async () => {
+    const sent: string[] = [];
+    const client = new PoliteClient({
+      userAgent: 'coverage-engine/test', minIntervalMs: 0, retries: 0, backoffMs: 0, maxRequests: { 'api.bseindia.com': 2 },
+      fetch: async (input) => (sent.push(String(input)), new Response('ok')),
+    });
+    await client.get(API);
+    await client.get(API);
+    await expect(client.get(API)).rejects.toBeInstanceOf(RequestCapError);
+    await client.get(WWW);
+    expect(sent).toEqual([API, API, WWW]);
+    expect(client.requests('api.bseindia.com')).toBe(2);
   });
 });
