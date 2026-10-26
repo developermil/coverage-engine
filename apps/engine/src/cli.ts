@@ -666,7 +666,9 @@ async function discoverNse(db: Db, stocks: StockRow[], since: string | undefined
   const cfg = loadSourcesConfig().nse;
   if (!cfg?.enabled) throw new WatchlistError('NSE is off in config/sources.yaml');
   const http = nseClient(cfg);
-  const nse = new NseSource(http, undefined, { session: nseSession() });
+  const session = nseSession();
+  const before = session.load()?.expiresAt;
+  const nse = new NseSource(http, undefined, { session });
   const r = await runMarketDiscover({ source: nse, stocks, repo: new PrismaDiscoverRepo(db), now: new Date(), since, maxPages: cfg.market_list_max_requests, overlapMs: 0 });
   console.error(
     `discover nse: job_run ${r.jobRunId} ok=${r.ok} stocks=${stocks.length} requests=${r.pages} rows_all_companies=${r.rowsSeen} ` +
@@ -674,6 +676,9 @@ async function discoverNse(db: Db, stocks: StockRow[], since: string | undefined
   );
   for (const d of r.days) console.error(`  ${d.day}: rows=${d.rowCount} complete=${d.complete}`);
   console.log(`${NSE_HOSTS.map((h) => `${h} requests: ${http.requests(h)}`).join('; ')}; session ${nse.sessionReused() ? 'reused' : 'warmed up'}`);
+  // D54 live check: expiry times only, never the cookie values
+  const iso = (t: number | undefined) => (t === undefined ? 'none' : new Date(t).toISOString());
+  console.log(`nse session expiry: stored before run ${iso(before)}; after run ${iso(session.load()?.expiresAt)}`);
   return r.ok;
 }
 
