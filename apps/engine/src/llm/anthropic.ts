@@ -9,7 +9,7 @@ type Messages = Anthropic['beta']['messages'];
 export type CreateMessage = (params: Parameters<Messages['create']>[0] & { stream?: false }) => Promise<Anthropic.Beta.BetaMessage>;
 
 /** Billing / credit / auth / permission: the run stops. The SDK's own retries cover 408/409/429/5xx only. */
-function fatal(err: unknown): LlmFatalError | null {
+export function fatal(err: unknown): LlmFatalError | null {
   if (!(err instanceof Anthropic.APIError)) return null;
   const type = (err as { type?: string }).type;
   const credit = err instanceof Anthropic.BadRequestError && /credit balance|billing/i.test(err.message);
@@ -17,6 +17,37 @@ function fatal(err: unknown): LlmFatalError | null {
     return new LlmFatalError(`Anthropic API ${err.status ?? ''}: ${err.message}`); // the SDK message never contains the key
   }
   return null;
+}
+
+export const BETAS = ['server-side-fallback-2026-07-01'];
+
+/** The Messages API request of one call (shared by the direct and the batch path, D81: same prompt, same params). */
+export function messageParams(settings: LlmSettings, model: string, prompt: PromptSpec, messages: Anthropic.Beta.BetaMessageParam[]) {
+  return {
+    model,
+    max_tokens: prompt.maxOutputTokens ?? settings.max_output_tokens,
+    system: prompt.system,
+    messages,
+    output_config: { effort: settings.effort, format: { type: 'json_schema' as const, schema: prompt.outputSchema } },
+    fallbacks: 'default' as const, // a refusal is re-run server-side on Anthropic's recommended fallback model
+  };
+}
+
+/** The bytes D39 reserves for: system + messages as sent. */
+export const requestBytes = (prompt: PromptSpec, messages: Anthropic.Beta.BetaMessageParam[]) => Buffer.byteLength(prompt.system + JSON.stringify(messages));
+
+/** A model answer → the zod-checked data, or why it failed (refusal, not JSON, schema). No repair here. */
+export function parseAnswer<T>(prompt: PromptSpec, res: Pick<Anthropic.Beta.BetaMessage, 'content' | 'stop_reason' | 'stop_details'>, schema: z.ZodType<T>): { ok: true; data: T } | { ok: false; refusal: boolean; error: string } {
+  if (res.stop_reason === 'refusal') return { ok: false, refusal: true, error: `${prompt.id}: model refused (${res.stop_details?.category ?? 'no category'})` };
+  const text = res.content.flatMap((b) => (b.type === 'text' ? [b.text] : [])).join('');
+  let json: unknown;
+  try {
+    json = JSON.parse(text);
+  } catch {
+    return { ok: false, refusal: false, error: `not JSON (stop_reason ${res.stop_reason}): ${text.slice(0, 200)}` };
+  }
+  const r = schema.safeParse(json);
+  return r.success ? { ok: true, data: r.data } : { ok: false, refusal: false, error: z.prettifyError(r.error) };
 }
 
 /** D4 provider #1: Anthropic Messages API, JSON-schema structured output, zod validation, 1 repair retry. */
@@ -53,23 +84,14 @@ export class AnthropicLLMClient implements LLMClient {
       const date = istDate(this.now());
       const spent = await this.spend.spentInr(date);
       const cap = this.settings.budget_inr_daily;
-      const inputBytes = Buffer.byteLength(prompt.system + JSON.stringify(messages));
-      const reserve = worstCaseInr(this.settings, model, inputBytes, maxTokens);
+      const reserve = worstCaseInr(this.settings, model, requestBytes(prompt, messages), maxTokens);
       if (spent + reserve > cap) {
         throw new LlmBudgetError(`LLM budget reached: ₹${spent.toFixed(2)} spent + ₹${reserve.toFixed(2)} worst case for the next call > ₹${cap} on ${date}; call not sent`);
       }
       const t0 = Date.now();
       let res: Anthropic.Beta.BetaMessage;
       try {
-        res = await this.create({
-          model,
-          max_tokens: maxTokens,
-          system: prompt.system,
-          messages,
-          output_config: { effort: this.settings.effort, format: { type: 'json_schema', schema: prompt.outputSchema } },
-          betas: ['server-side-fallback-2026-07-01'],
-          fallbacks: 'default', // a refusal is re-run server-side on Anthropic's recommended fallback model
-        });
+        res = await this.create({ ...messageParams(this.settings, model, prompt, messages), betas: BETAS });
       } catch (err) {
         throw fatal(err) ?? err;
       }
@@ -85,23 +107,16 @@ export class AnthropicLLMClient implements LLMClient {
         calls: total.calls + 1,
         model: res.model,
       });
-      if (res.stop_reason === 'refusal') throw new LlmSchemaError(`${prompt.id}: model refused (${res.stop_details?.category ?? 'no category'})`);
-      const text = res.content.flatMap((b) => (b.type === 'text' ? [b.text] : [])).join('');
-      let json: unknown;
-      try {
-        json = JSON.parse(text);
-      } catch {
-        lastError = `not JSON (stop_reason ${res.stop_reason}): ${text.slice(0, 200)}`;
-      }
-      if (json !== undefined) {
-        const r = schema.safeParse(json);
-        if (r.success) return { data: r.data, ...total };
-        lastError = z.prettifyError(r.error);
-      }
+      const a = parseAnswer(prompt, res, schema);
+      if (a.ok) return { data: a.data, ...total };
+      if (a.refusal) throw new LlmSchemaError(a.error);
+      lastError = a.error;
       if (attempt === 0) {
         this.log(`llm: ${prompt.id} v${prompt.version} output failed validation, repair retry: ${lastError.slice(0, 300)}`);
         messages.push({ role: 'assistant', content: res.content as Anthropic.Beta.BetaContentBlockParam[] });
-        messages.push({ role: 'user', content: `Your JSON failed validation:\n${lastError}\nReturn the corrected JSON only.` });
+        messages.push({ role: 'user', content: `Your JSON failed validation:
+${lastError}
+Return the corrected JSON only.` });
       }
     }
     throw new LlmSchemaError(`${prompt.id} v${prompt.version}: output invalid after 1 repair retry: ${lastError.slice(0, 500)}`);

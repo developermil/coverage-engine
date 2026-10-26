@@ -10,8 +10,9 @@ const LlmSettings = z.object({
   effort: z.enum(['low', 'medium', 'high', 'xhigh', 'max']).default('medium'),
   max_output_tokens: z.number().int().positive(),
   prices_usd_per_mtok: z.record(z.string(), Price),
-  usd_inr: z.number().positive(),
-  gst_factor: z.number().min(1),
+  usd_inr: z.number().positive(), // one FX rate for every estimate, reservation and cap (Milind, 26 Oct: ₹95)
+  gst: z.number().min(0).max(1), // GST on the card charge (0.18); caps compare the incl-GST ₹
+  batch_price: z.number().positive().max(1), // Message Batches API price as a share of the standard one (D81: 0.5)
   budget_inr_daily: z.number().positive(),
   budget_inr_backfill: z.number().positive(), // the daily cap for a `--backfill` run (B-14)
 });

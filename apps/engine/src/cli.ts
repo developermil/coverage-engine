@@ -25,9 +25,12 @@ import { PrismaEvalRepo } from './eval/prisma-repo.ts';
 import { PdfExtractor } from './extract/pdf.ts';
 import { g0LogRow, runG0 } from './gates/g0.ts';
 import { AnthropicLLMClient } from './llm/anthropic.ts';
+import { AnthropicBatchApi } from './llm/batch.ts';
 import { loadClientPrompt, TENANT_PROMPTS_DIR } from './llm/client-prompt.ts';
 import { loadPromptRegistry } from './llm/prompt.ts';
-import { istDate, PrismaSpendRepo, RunSpendRepo, type SpendRepo } from './llm/spend.ts';
+import { figuresFromInrGst, fmtFigures, istDate, PrismaSpendRepo, RunSpendRepo, type SpendRepo } from './llm/spend.ts';
+import { collectBatch, submitBatch } from './stages/analyse-batch.ts';
+import { PrismaBatchRepo } from './stages/prisma-batch-repo.ts';
 import { ingestXbrl } from './metrics/ingest.ts';
 import { PrismaMetricRepo } from './metrics/prisma-repo.ts';
 import { ingestPrices } from './prices/ingest.ts';
@@ -113,6 +116,10 @@ const USAGE = `usage (any command takes --db <name>: the same server as DATABASE
                                                        stored and extracted; no/several URLs or a dead link: footer 'link only')
   ce run analyse [--backfill]                         (every prompts/**/*.yaml on the extracted docs it applies to; LLM calls;
                                                        RESULTS > TRANSCRIPT > AR > other until the cap; --backfill: budget_inr_backfill)
+  ce run analyse [--backfill] --batch | --collect     (D81, backfill / nightly sweep only: --batch sends every pending call as one Message
+                                                       Batch at the batch price (50 %), reserved against the cap, stores the batch id and
+                                                       exits; --collect reads ended batches: same zod check and cache keys, no repair; a
+                                                       failed/expired item stays pending; client calls go in once their core is stored)
   ce run signals                                      (analyses → quote-checked qual signals; XBRL → quant; a re-run adds no duplicate)
   ce run xbrl <file.xml>...                          (results XBRL → metric; stock matched by scrip code)
   ce run xbrl-fetch                                   (B-07b: each new RESULTS filing's XBRL, NSE list first, else BSE (≤ 10 api
@@ -179,6 +186,11 @@ const USAGE = `usage (any command takes --db <name>: the same server as DATABASE
 const G0_LOG = 'handoffs/G0-runs.md';
 const EVAL_DIR = 'eval/filings';
 const EVAL_SHEET = '.review/eval-labels.md';
+/** A printed ₹ (incl GST) as its three figures: $ (API, pre-GST), ₹ at usd_inr, ₹ incl GST. */
+const money = (inr: number) => {
+  const s = loadLlmSettings();
+  return fmtFigures(s, figuresFromInrGst(s, inr), 2);
+};
 const pct = (x: number) => `${(x * 100).toFixed(1)} %`;
 const API_HOST = 'api.bseindia.com';
 const NSE_HOSTS = ['www.nseindia.com', 'nsearchives.nseindia.com'];
@@ -200,6 +212,7 @@ const OPTIONS = {
   'max-api': { type: 'string' }, 'max-www': { type: 'string' }, groups: { type: 'string' },
   days: { type: 'string' }, sample: { type: 'string' }, seed: { type: 'string' },
   model: { type: 'string' }, n: { type: 'string' }, dir: { type: 'string' }, 'bytes-per-page': { type: 'string' }, 'max-doc-bytes': { type: 'string' },
+  batch: { type: 'boolean' }, collect: { type: 'boolean' },
 } as const;
 
 async function main(argv: string[]): Promise<number> {
@@ -291,6 +304,29 @@ async function main(argv: string[]): Promise<number> {
         console.error(`  cap ₹${cap}${backfill ? ' (backfill)' : ''}; backlog (deferred, budget): ${r.backlog}`);
         for (const x of r.skippedPrompts) console.error(`    WARNING: ${x}`);
         return r.ok;
+      },
+      /** D81: `--batch` submits every pending call as one Message Batch (batch price) and exits; `--collect` stores the results. */
+      analyseBatch: async (backfill: boolean, mode: 'batch' | 'collect') => {
+        const { prompts, skipped } = loadPromptRegistry();
+        for (const x of skipped) console.error(`WARNING: prompt file skipped: ${x}`);
+        const settings = loadLlmSettings();
+        const cap = budgetFor(settings, backfill);
+        const clients = loadTenantClients(loadTenants(), prompts);
+        const tenants = [...clients.values()].some((c) => c.length) ? (await new PrismaTenantRepo(db).load()).map((t) => ({ ...t, clients: clients.get(t.id) ?? [] })) : [];
+        const o = { prompts, tenants, settings: { ...settings, budget_inr_daily: cap }, api: new AnthropicBatchApi(), batches: new PrismaBatchRepo(db), repo: new PrismaAnalyseStageRepo(db, blobs), analyses: new PrismaAnalysisRepo(db), spend: new PrismaSpendRepo(db) };
+        const fig = (inr: number) => fmtFigures(settings, figuresFromInrGst(settings, inr), 2);
+        if (mode === 'batch') {
+          const r = await submitBatch(o);
+          console.error(`analyse --batch: ${r.batchId ? `batch ${r.batchId} submitted` : 'nothing submitted'}: ${r.submitted} call(s); cached ${r.cached}; in an open batch ${r.open}; client calls waiting for their core output ${r.waitingForCore}; backlog (cap) ${r.backlog}`);
+          console.error(`  worst case, batch price:  ${fig(r.reserveInr)}`);
+          console.error(`  worst case, sent directly: ${fig(r.reserveStandardInr)}`);
+          console.error(`  cap ₹${cap} incl ${Math.round(settings.gst * 100)}% GST${backfill ? ' (backfill)' : ''}; collect with: ce run analyse${backfill ? ' --backfill' : ''} --collect`);
+          return true;
+        }
+        const r = await collectBatch(o);
+        console.error(`analyse --collect: ${r.collected} batch(es) read, ${r.inProgress} still in progress; stored ${r.stored}; pending again ${r.failed}; spent ${fig(r.costInr)}`);
+        for (const e of r.errors) console.error(`    WARNING batch: ${e}`);
+        return true;
       },
       signals: async () => {
         const r = await runSignals({ repo: new PrismaSignalsRepo(db, blobs), config: loadSignalsConfig() });
@@ -472,6 +508,8 @@ async function main(argv: string[]): Promise<number> {
     if (group === 'run' && cmd === 'xbrl-fetch') return exit(await stage.xbrl());
     if (group === 'run' && cmd === 'extract') return exit(await stage.extract());
     if (group === 'run' && cmd === 'links') return exit(await stage.links());
+    if (group === 'run' && cmd === 'analyse' && values.batch && values.collect) throw new WatchlistError('run analyse: --batch or --collect, not both');
+    if (group === 'run' && cmd === 'analyse' && (values.batch || values.collect)) return exit(await stage.analyseBatch(values.backfill === true, values.collect ? 'collect' : 'batch'));
     if (group === 'run' && cmd === 'analyse') return exit(await stage.analyse(values.backfill === true));
     if (group === 'run' && cmd === 'signals') return exit(await stage.signals());
     if (group === 'run' && cmd === 'xbrl') {
@@ -953,7 +991,7 @@ async function scenarios(
   const report = await runScenarios({ targets, llm, prompt, repo: new PrismaScenarioRepo(db), settings, capInr, dryRun: o.dryRun });
   const bySymbol = new Map(report.results.filter((r) => r.output).map((r) => [r.symbol, r.output!]));
   const n = (k: string) => report.results.filter((r) => r.kind === k).length;
-  console.error(`scenarios: ${prompt.id}@${prompt.version} ${targets.length} stock(s): new ${n('new')}, cached ${n('cached')}, failed ${n('failed')}, not run ${n('not_run')}; worst case ₹${report.reserveInr.toFixed(2)}; llm calls ${report.calls}; spent ₹${report.costInr.toFixed(2)}`);
+  console.error(`scenarios: ${prompt.id}@${prompt.version} ${targets.length} stock(s): new ${n('new')}, cached ${n('cached')}, failed ${n('failed')}, not run ${n('not_run')}; worst case ${money(report.reserveInr)}; llm calls ${report.calls}; spent ${money(report.costInr)}`);
   for (const r of report.results.filter((x) => x.error)) console.error(`  ${r.symbol}: FAILED ${r.error}`);
   if (report.stopped) console.error(`scenarios: STOPPED: ${report.stopped}`);
   return { report, bySymbol };
@@ -973,11 +1011,11 @@ async function scenariosCmd(db: Db, v: { date?: string; stocks?: string; 'budget
   const symbols = named ?? scenarioTargets(signals, now, { cardThreshold: ds.cardThreshold }).map((t) => t.stock.symbol);
   const { report } = await scenarios(db, signals, now, { symbols, cardThreshold: ds.cardThreshold, spend: new RunSpendRepo(new PrismaSpendRepo(db)), capInr: cap, dryRun: v['dry-run'] });
   if (!report) return 1;
-  console.log(`worst-case reservation: ₹${report.reserveInr.toFixed(2)} for ${report.results.length} stock(s); cap ₹${cap ?? loadLlmSettings().budget_inr_daily} (this run)`);
+  console.log(`worst-case reservation: ${money(report.reserveInr)} for ${report.results.length} stock(s); cap ₹${cap ?? loadLlmSettings().budget_inr_daily} (this run)`);
   if (v['dry-run']) return 0;
   const valid = report.results.filter((r) => r.output);
   const hits = valid.flatMap((r) => [...r.output!.bull, ...r.output!.base, ...r.output!.bear].map((l) => l.text).concat(r.output!.what_to_check)).flatMap(priceTargetHits);
-  console.log(`schema-valid: ${valid.length}/${report.results.length}; D9 regex hits: ${hits.length}; llm calls: ${report.calls}; spent ₹${report.costInr.toFixed(2)} (this run)`);
+  console.log(`schema-valid: ${valid.length}/${report.results.length}; D9 regex hits: ${hits.length}; llm calls: ${report.calls}; spent ${money(report.costInr)} (this run)`);
   const out = v.out ?? `data/scenarios/${forDate}.md`;
   mkdirSync(dirname(out), { recursive: true });
   writeFileSync(out, renderScenariosMarkdown(valid.map((r) => ({ symbol: r.symbol, output: r.output! })), `# scenario_writer, ${forDate} (ce scenarios, ${new Date().toISOString()})`));
@@ -1010,7 +1048,7 @@ async function evalCmd(db: Db, blobs: LocalBlobStore, v: { model?: string; 'dry-
   console.log(`scored ${r.scored}/${labelled} labelled filings`);
   console.log(`signal recall ${pct(r.recall)} (${r.matched}/${r.expected}); precision ${pct(r.precision)} (${r.matched}/${r.predicted}); evidence-match ${pct(r.evidenceMatch)} (${r.evidenceOk}/${r.predicted})`);
   console.log(`metrics within 0.5 % of stored XBRL: ${r.metricsOk}/${r.metricsExpected}`);
-  console.log(`₹${r.newInr.toFixed(2)} new spend; llm calls ${r.calls}; analyses cached ${r.cached}${dryRun ? `; to call ${r.toCall}, worst case ₹${r.worstCaseInr.toFixed(2)} (dry run, nothing sent)` : ''}`);
+  console.log(`new spend ${money(r.newInr)}; llm calls ${r.calls}; analyses cached ${r.cached}${dryRun ? `; to call ${r.toCall}, worst case ${money(r.worstCaseInr)} (dry run, nothing sent)` : ''}`);
   return r.failed.length || errors.length ? 1 : 0;
 }
 
@@ -1101,7 +1139,7 @@ async function backfillDryRun(db: Db, blobs: LocalBlobStore, quarters: number, v
   const clientSpecs = loadTenantClients(tenants, prompts);
   const clients = tenants.flatMap((t) => (clientSpecs.get(t.id) ?? []).map((c) => ({ tenant: t.id, stocks: t.stockIds.length, prompt: c.prompt, corePrompt: prompts.find((p) => p.id === c.extends), stockIds: t.stockIds, sourceDocs: c.sourceDocs })));
   const plan = planBackfillLlm({ stocks, quarters, settings, bytesPerPage, maxDocBytes, core: prompts, clients, scenario: digest.find((p) => p.id === 'scenario_writer') ?? null, stored, cached, ...(useReal ? { docs: realDocs, cachedKeys } : {}) });
-  const usd = (inr: number) => (inr / settings.usd_inr / settings.gst_factor).toFixed(1);
+  const fig = (inr: number) => fmtFigures(settings, figuresFromInrGst(settings, inr));
   const nseSecs = (n: number) => `${Math.ceil(n / 0.2 / 60)} min at 0.2 req/s`;
   console.log(`backfill dry run (0 requests, 0 LLM calls): ${stocks} active stocks × ${quarters} quarters, filed since ${since} (IST); ${useReal
     ? `input per call = each extracted document's real text (first max_input_pages pages): ${realDocs.length} analysable docs (${new Set(realDocs.map((d) => d.sha256)).size} sha256), largest ${Math.max(...docBytes)} B, median ${[...docBytes].sort((a, b) => a - b)[Math.floor(docBytes.length / 2)]} B`
@@ -1119,12 +1157,25 @@ async function backfillDryRun(db: Db, blobs: LocalBlobStore, quarters: number, v
   const sc = plan.rows.find((r) => r.stage === 'scenarios');
   console.log(`| 7 | scenarios | scenarios --budget-inr <N> | 0 | ${sc?.calls ?? 0} calls, worst ₹${(sc?.worstInr ?? 0).toFixed(0)} (per-run cap; under budget_inr_daily the backfill day's spend would block it) |`);
   console.log('| 8 | digest | digest | 0 | 0 (scenarios from the cache) |');
-  console.log('\n| stage | prompt | calls | cached | worst ₹ / call | worst ₹ |\n|---|---|---|---|---|---|');
+  const gst = `${Math.round(settings.gst * 100)}% GST`;
+  console.log(`\n| stage | prompt | calls | cached | worst ₹ / call | worst ₹ (incl ${gst}, standard) |\n|---|---|---|---|---|---|`);
   for (const r of plan.rows) console.log(`| ${r.stage} | ${r.item} | ${r.calls} | ${r.cached} | ${r.perCallInr.toFixed(2)} | ${r.worstInr.toFixed(0)} |`);
-  console.log(`| total | | ${plan.calls} | | | ${plan.worstInr.toFixed(0)} (≈ $${usd(plan.worstInr)}) |`);
+  console.log(`| total | | ${plan.calls} | | | ${plan.worstInr.toFixed(0)} |`);
+  // D81: the analyse + client calls can go as one Message Batch (batch_price × the standard price); scenarios stay direct
+  const scenWorst = sc?.worstInr ?? 0;
+  const batchAnalyse = plan.analyseWorstInr * settings.batch_price;
+  console.log(`\nworst case at ₹${settings.usd_inr}/$ and ${gst}, standard (run analyse --backfill):`);
+  console.log(`  analyse + client: ${fig(plan.analyseWorstInr)}`);
+  console.log(`  scenarios:        ${fig(scenWorst)}`);
+  console.log(`  total:            ${fig(plan.worstInr)}`);
+  console.log(`worst case with batch (run analyse --backfill --batch: ${Math.round(settings.batch_price * 100)} % of the API price; scenarios sent directly):`);
+  console.log(`  analyse + client: ${fig(batchAnalyse)}`);
+  console.log(`  scenarios:        ${fig(scenWorst)}`);
+  console.log(`  total:            ${fig(batchAnalyse + scenWorst)}`);
   const need = Math.ceil(plan.analyseWorstInr / 100) * 100;
-  console.log(`\nbudget_inr_backfill now ₹${settings.budget_inr_backfill}${settings.budget_inr_backfill >= plan.analyseWorstInr ? ' (covers the analyse worst case)' : `: below the analyse worst case ₹${plan.analyseWorstInr.toFixed(0)}; the run would stop at the cap with a backlog`}`);
-  console.log(`change to approve (config/settings.yaml): budget_inr_backfill: ${settings.budget_inr_backfill} → budget_inr_backfill: ${need}`);
+  const needBatch = Math.ceil(batchAnalyse / 100) * 100;
+  console.log(`\nbudget_inr_backfill now ₹${settings.budget_inr_backfill} (compared with the incl-GST ₹)${settings.budget_inr_backfill >= plan.analyseWorstInr ? ' (covers the analyse worst case)' : `: below the analyse worst case ₹${plan.analyseWorstInr.toFixed(0)} (batch ₹${batchAnalyse.toFixed(0)}); the run would stop at the cap with a backlog`}`);
+  console.log(`change to approve (config/settings.yaml): budget_inr_backfill: ${settings.budget_inr_backfill} → budget_inr_backfill: ${need} (standard) or ${needBatch} (batch)`);
   console.log(`stop: ${BILLING_STOP}`);
   console.log(`      ${BUDGET_STOP}`);
   console.log('do not use `ce backfill --quarters N` (non-dry) for this: its discover is the per-stock BSE listing (1 api.bseindia.com request per stock, over the D35 cap of 10)');
@@ -1190,16 +1241,16 @@ async function promptTest(db: Db, blobs: LocalBlobStore, v: { tenant?: string; p
   const spend = new RunSpendRepo(new PrismaSpendRepo(db));
   const llm = new AnthropicLLMClient({ settings: { ...settings, budget_inr_daily: cap }, spend });
   const r = await runPromptTest({ client, cores, tenantId: tenant.id, docs, repo, llm, analyses: new PrismaAnalysisRepo(db), settings, capInr: cap });
-  console.log(`worst-case reservation: ₹${r.reserveInr.toFixed(2)} for ${docs.length} call(s); cap ₹${cap} (this run)`);
+  console.log(`worst-case reservation: ${money(r.reserveInr)} for ${docs.length} call(s); cap ₹${cap} (this run)`);
   if (r.stopped) {
-    console.error(`STOPPED: worst case ₹${r.reserveInr.toFixed(2)} > cap ₹${cap}; no call sent`);
+    console.error(`STOPPED: worst case ₹${r.reserveInr.toFixed(2)} incl GST > cap ₹${cap}; no call sent`);
     return 1;
   }
   for (const s of r.sections) console.log(`  ${s.docLabel}: answered ${s.counts.answered}, not addressed ${s.counts.notAddressed}, quote failed ${s.counts.quoteFailed}; display facts ${s.facts.length} (dropped ${s.droppedFacts})`);
   for (const f of r.failed) console.log(`  ${f.doc}: FAILED ${f.error}`);
   for (const d of r.coreMissing) console.log(`  ${d}: no cached core output (client prompt ran without it)`);
   const after = { signals: await db.signal.count(), sends: await db.digest.count() };
-  console.log(`llm calls: ${r.calls}; spent ₹${r.spentInr.toFixed(2)} (this run)`);
+  console.log(`llm calls: ${r.calls}; spent ${money(r.spentInr)} (this run)`);
   console.log(`signal rows written: ${after.signals - before.signals}; digest rows written: ${after.sends - before.sends}`);
   const out = v.out ?? `data/prompt-tests/${tenant.id}-${client.id}.md`;
   mkdirSync(dirname(out), { recursive: true });

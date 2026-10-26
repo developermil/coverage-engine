@@ -53,6 +53,13 @@ export type AnalyseOutcome =
 /** Pages as the model sees them; evidence_page refers to these markers (1-based, as extracted). */
 export const docText = (pages: string[]) => pages.map((t, i) => `[page ${i + 1}]\n${t.trim()}`).join('\n\n');
 
+/** What a core prompt receives: the stock, the previous metrics and the first max_input_pages pages (direct and batch path). */
+export const coreInputs = (prompt: PromptSpec, stock: { name: string; nseSymbol: string | null }, textByPage: string[], prevMetrics: Record<string, unknown>) => ({
+  stock: { name: stock.name, nse_symbol: stock.nseSymbol ?? '' },
+  metrics: { prev: prevMetrics },
+  doc: { text: docText(textByPage.slice(0, prompt.maxInputPages)) },
+});
+
 /**
  * §1 Analyse: one document with one prompt. Cached by (doc_sha256, prompt@version, model, scope) (D10/D21), so the
  * duplicate filing and every re-run cost 0 calls, and a version bump re-runs only that prompt.
@@ -77,9 +84,8 @@ export async function analyseDocument(opts: {
     if (parsed.success) return { kind: 'cached', output: parsed.data, calls: 0 };
     log(`analyse: cached output for ${doc.sha256.slice(0, 12)} no longer validates; re-running`);
   }
-  const pages = opts.textByPage.slice(0, prompt.maxInputPages);
-  if (opts.textByPage.length > pages.length) log(`analyse: doc ${doc.id}: only the first ${pages.length} of ${opts.textByPage.length} pages sent (max_input_pages)`);
-  const inputs = { stock: { name: opts.stock.name, nse_symbol: opts.stock.nseSymbol ?? '' }, metrics: { prev: opts.prevMetrics }, doc: { text: docText(pages) } };
+  if (opts.textByPage.length > prompt.maxInputPages) log(`analyse: doc ${doc.id}: only the first ${prompt.maxInputPages} of ${opts.textByPage.length} pages sent (max_input_pages)`);
+  const inputs = coreInputs(prompt, opts.stock, opts.textByPage, opts.prevMetrics);
   try {
     const r = await llm.completeJson(prompt, inputs, schema);
     // A refusal re-run server-side (fallbacks) is answered by another model: the row and its key carry that model.
