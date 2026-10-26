@@ -23,6 +23,10 @@ export class MemoryStockRepo implements StockRepo {
     const row = this.rows.find((r) => r.id === id);
     if (row) row.active = active;
   }
+  async setSector(id: number, sector: string) {
+    const row = this.rows.find((r) => r.id === id);
+    if (row) row.sector = sector;
+  }
   async listActive() {
     return this.rows.filter((r) => r.active).sort((a, b) => a.nseSymbol.localeCompare(b.nseSymbol));
   }

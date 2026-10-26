@@ -1,8 +1,9 @@
 import { type StockIds, validateIds } from './ids.ts';
 
-export interface StockRow extends StockIds {
+export interface StockRow extends Omit<StockIds, 'sector'> {
   id: number;
   active: boolean;
+  sector?: string | null;
 }
 
 export interface StockRepo {
@@ -11,6 +12,7 @@ export interface StockRepo {
   findByBse(bseCode: string): Promise<StockRow | null>;
   insert(ids: StockIds): Promise<StockRow>;
   setActive(id: number, active: boolean): Promise<void>;
+  setSector(id: number, sector: string): Promise<void>;
   listActive(): Promise<StockRow[]>;
 }
 
@@ -58,8 +60,24 @@ export class Watchlist {
         await this.add(ids);
         added++;
       }
+      if (existing && ids.sector && existing.sector !== ids.sector) await this.repo.setSector(existing.id, ids.sector);
     }
     return { added, unchanged };
+  }
+
+  /** Sets stock.sector from the CSV industry on rows already stored (matched by ISIN); inserts nothing, sends nothing. */
+  async setSectors(rows: StockIds[]): Promise<{ updated: number; unchanged: number; missing: number }> {
+    const n = { updated: 0, unchanged: 0, missing: 0 };
+    for (const ids of rows) {
+      const stock = await this.repo.findByIsin(ids.isin);
+      if (!stock) n.missing++;
+      else if (!ids.sector || stock.sector === ids.sector) n.unchanged++;
+      else {
+        await this.repo.setSector(stock.id, ids.sector);
+        n.updated++;
+      }
+    }
+    return n;
   }
 
   /** Returns the row with this ISIN, or throws if the NSE symbol/BSE code belongs to another ISIN. */

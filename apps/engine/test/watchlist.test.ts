@@ -88,12 +88,32 @@ describe('analyst watchlist import (B-31)', () => {
   const header = 'bse_code,nse_symbol,isin,name,industry';
   const NSDL = '544467,,INE301O01023,N S D L,Depositories  Clearing Houses and Other Intermediaries';
 
-  it('reads the analyst column order and ignores the industry column', () => {
+  it('reads the analyst column order and keeps the industry as the sector', () => {
     const rows = parseAnalystCsv(`${header}\n500180,HDFCBANK,INE040A01034,HDFC Bank,Private Sector Bank\n${NSDL}\n`);
     expect(rows).toEqual([
-      { nseSymbol: 'HDFCBANK', bseCode: '500180', isin: 'INE040A01034', name: 'HDFC Bank' },
-      { nseSymbol: '', bseCode: '544467', isin: 'INE301O01023', name: 'N S D L' },
+      { nseSymbol: 'HDFCBANK', bseCode: '500180', isin: 'INE040A01034', name: 'HDFC Bank', sector: 'Private Sector Bank' },
+      { nseSymbol: '', bseCode: '544467', isin: 'INE301O01023', name: 'N S D L', sector: 'Depositories  Clearing Houses and Other Intermediaries' },
     ]);
+  });
+
+  it('stores the industry as stock.sector on import, and fills it on rows already loaded', async () => {
+    const wl = new Watchlist(new MemoryStockRepo());
+    await wl.add({ nseSymbol: 'HDFCBANK', bseCode: '500180', isin: 'INE040A01034', name: 'HDFC Bank' }); // loaded before, no sector
+    const rows = parseAnalystCsv(`${header}\n500180,HDFCBANK,INE040A01034,HDFC Bank,Private Sector Bank\n${NSDL}\n`);
+    expect(await wl.load(rows)).toEqual({ added: 1, unchanged: 1 });
+    expect((await wl.list()).map((s) => [s.bseCode, s.sector])).toEqual([
+      ['544467', 'Depositories  Clearing Houses and Other Intermediaries'],
+      ['500180', 'Private Sector Bank'],
+    ]);
+  });
+
+  it('setSectors fills the sectors of stored stocks by ISIN (no insert, no request) and counts what changed', async () => {
+    const wl = new Watchlist(new MemoryStockRepo());
+    await wl.add({ nseSymbol: 'HDFCBANK', bseCode: '500180', isin: 'INE040A01034', name: 'HDFC Bank' });
+    const rows = parseAnalystCsv(`${header}\n500180,HDFCBANK,INE040A01034,HDFC Bank,Private Sector Bank\n${NSDL}\n`);
+    expect(await wl.setSectors(rows)).toEqual({ updated: 1, unchanged: 0, missing: 1 });
+    expect(await wl.setSectors(rows)).toEqual({ updated: 0, unchanged: 1, missing: 1 });
+    expect((await wl.list()).map((s) => s.sector)).toEqual(['Private Sector Bank']);
   });
 
   it('rejects a wrong header, a bad ISIN and a duplicate BSE code', () => {

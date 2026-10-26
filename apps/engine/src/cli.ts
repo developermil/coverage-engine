@@ -75,6 +75,7 @@ const USAGE = `usage (any command takes --db <name>: the same server as DATABASE
   ce watchlist import <analyst.csv> [--date <YYYY-MM-DD>]  (bse_code,nse_symbol,isin,name,industry; every ISIN checked on
                                                        the BSE bhavcopy of that day or the last trading day before; a code
                                                        not traded then is checked up to 5 trading days back)
+  ce watchlist sectors <analyst.csv>                   (CSV industry → stock.sector of stored stocks, by ISIN; DB only, 0 requests)
   ce watchlist add --nse <SYMBOL> --bse <CODE> [--isin <ISIN>] [--name <NAME>]   (ISIN/name looked up on BSE)
   ce watchlist rm <SYMBOL|CODE|ISIN>
   ce discover [--since <YYYY-MM-DD>] [--compare SYM,..] [--save <rows.json>]
@@ -492,6 +493,12 @@ async function main(argv: string[]): Promise<number> {
         }
         const { added, unchanged } = await wl.load(rows);
         console.error(`watchlist: ${added} added, ${unchanged} unchanged; ${rows.filter((r) => !r.nseSymbol).length} BSE-only (no NSE symbol)`);
+        return 0;
+      }
+      case 'sectors': {
+        if (!arg) break;
+        const n = await wl.setSectors(parseAnalystCsv(readFileSync(arg, 'utf8')));
+        console.error(`sectors: ${n.updated} updated, ${n.unchanged} unchanged, ${n.missing} not stored`);
         return 0;
       }
       case 'add': {
