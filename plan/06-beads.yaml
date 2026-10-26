@@ -342,13 +342,13 @@
   depends: [B-05]
 
 - id: B-20
-  title: Scale to 200 stocks — parallel fetch, perf
+  title: Scale to 200 stocks — parallel fetch, perf   # D74: restated for the 50-stock BFSI pilot
   tier: P0
   est_min: 90
   req: [R1, R13, G1-goal]
-  spec: "§1, D7"
-  deliverable: bounded concurrency per source, batch DB writes, timings in job_run; 8-quarter metric backfill for all 200 (history needed by rev_accel and YoY rules)
-  done_when: "Full daily cycle on 200 stocks (non-results day, warm cache) ≤ 60 min wall, per-source rate limit never exceeded (asserted from logs); ≥ 190/200 non-financial stocks have ≥ 8 quarters of metrics"
+  spec: "§1, D7, D74"
+  deliverable: bounded concurrency per source, batch DB writes, timings in job_run; 8-quarter metric backfill for the 50 pilot stocks (`ce backfill-history`, D74; history needed by rev_accel and YoY rules)
+  done_when: "Full daily cycle on the 50 pilot stocks (non-results day, warm cache) ≤ 60 min wall, per-source rate limit never exceeded (asserted from logs); ≥ 45/50 pilot stocks have ≥ 8 quarters of XBRL metrics (bank/NBFC/insurer parsers)"   # D74 (was: "Full daily cycle on 200 stocks (non-results day, warm cache) ≤ 60 min wall, per-source rate limit never exceeded (asserted from logs); ≥ 190/200 non-financial stocks have ≥ 8 quarters of metrics")
   if_fails: split stocks into 2 shifts
   depends: [B-17]
 
