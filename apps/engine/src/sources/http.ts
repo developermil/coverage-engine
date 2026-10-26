@@ -220,7 +220,13 @@ export class PoliteClient {
     for (const c of res.headers.getSetCookie()) {
       const [pair = '', ...attrs] = c.split(';');
       const i = pair.indexOf('=');
-      if (i > 0) this.jar.set(pair.slice(0, i).trim(), { value: pair.slice(i + 1).trim(), expiresAt: cookieExpiry(attrs, this.opts.now()) });
+      if (i <= 0) continue;
+      const name = pair.slice(0, i).trim();
+      const now = this.opts.now();
+      const expiresAt = cookieExpiry(attrs, now);
+      // RFC 6265 §5.3: an expiry at or before now deletes the cookie (D73); kept, it would expire the stored session at once
+      if (expiresAt !== null && expiresAt <= now) this.jar.delete(name);
+      else this.jar.set(name, { value: pair.slice(i + 1).trim(), expiresAt });
     }
   }
 

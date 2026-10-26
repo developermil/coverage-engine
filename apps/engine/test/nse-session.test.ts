@@ -68,6 +68,25 @@ describe('NSE session cookie reuse (D54)', () => {
     expect(b.logs.join('\n')).not.toMatch(/abc|xyz/);
   });
 
+  // Live, 26 Oct 09:47 UTC: the stored expiresAt was the save instant itself, i.e. now + Max-Age 0 from an API answer.
+  it('a cookie deleted by an API answer (Max-Age=0 or a past Expires) is dropped and does not expire the session', async () => {
+    const clock = { now: T0 };
+    const store = memory();
+    const deleting = (url: string) =>
+      url === HOME
+        ? home()
+        : new Response('[]', { headers: [['set-cookie', 'AKA_A2=; Path=/; Max-Age=0'], ['set-cookie', 'old=; Expires=Thu, 01 Jan 1970 00:00:00 GMT']] });
+    const a = run(clock, deleting);
+    await new NseSource(a.http, undefined, { session: store, now: () => clock.now }).announcements('', ...day('20261023'));
+    expect(store.saved!.cookies).toEqual({ nsit: 'abc', bm_sv: 'xyz' });
+    expect(store.saved!.expiresAt).toBe(T0 + 3600_000);
+
+    clock.now = T0 + 30 * 60_000;
+    const b = run(clock, fine);
+    await new NseSource(b.http, undefined, { session: store, now: () => clock.now }).announcements('', ...day('20261023'));
+    expect([b.warmUps(), b.api()]).toEqual([0, 1]);
+  });
+
   it('an expired cookie (or none stored) warms up again', async () => {
     const clock = { now: T0 };
     const store = memory();
