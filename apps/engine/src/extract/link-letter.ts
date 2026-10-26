@@ -34,7 +34,9 @@ export function linkLetter(pages: string[], annotated: string[] = []): LinkLette
   const annotatedPdfs = annotatedAll.filter(isPdf);
   if (annotatedPdfs.length) {
     const seen = new Set<string>();
-    const candidates = [...pdfs, ...annotatedPdfs].filter((u) => {
+    // A printed URL the layout cut mid-token (FEDERALBNK #855: `….pdf/5360` + newline + `f0c3-…`) is a prefix of its annotation.
+    const whole = pdfs.filter((u) => !annotatedPdfs.some((a) => a.length > u.length && a.startsWith(u)));
+    const candidates = [...whole, ...annotatedPdfs].filter((u) => {
       const key = new URL(u).href;
       return !seen.has(key) && seen.add(key);
     });
@@ -66,7 +68,8 @@ function isCompany(u: string): boolean {
     return false;
   }
 }
-const isPdf = (u: string) => /^https?:\/\//i.test(u) && /\.pdf$/i.test(new URL(u).pathname);
+/** A path ending in .pdf, or (Liferay, session-25 answer 2) a .pdf segment followed by exactly one more segment. */
+const isPdf = (u: string) => /^https?:\/\//i.test(u) && /\.pdf(\/[^/]+)?$/i.test(new URL(u).pathname);
 
 /**
  * An Outlook SafeLinks wrapper (a company employee pasted the link from their mail) names the real URL in its `url` query
