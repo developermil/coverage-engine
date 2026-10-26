@@ -72,4 +72,21 @@ describe('signals stage on Postgres (B-16c done_when)', () => {
     expect([r3.quant, r3.inserted, r4.inserted]).toEqual([1, 1, 0]);
     expect(await db.signal.findFirst({ where: { kind: 'quant' } })).toMatchObject({ ruleId: 'pat_surprise', evidence: { doc_id: d1.id } });
   });
+
+  it('D72: a document whose page 1 names another company gets document.error and no qual signal', async () => {
+    const stock = await db.stock.create({ data: { isin: 'INE414G01012', name: 'Muthoot Finance Limited', nseSymbol: 'MUTHOOTFIN', bseCode: '533398' } });
+    const pages = ['Shriram Finance Limited\nScrip Code: 511218\nNSE Symbol: SHRIRAMFIN', PAGES[1]!];
+    const json = Buffer.from(JSON.stringify(pages));
+    const { path: textRef } = await blobs.put(createHash('sha256').update(json).digest('hex'), json);
+    const sha = 'b'.repeat(64);
+    const d = await db.document.create({ data: { stockId: stock.id, source: 'nse', sourceId: 'm1', docType: 'RESULTS', url: 'https://example.test/Mathew_1.pdf', filedAt: new Date('2026-10-23T09:07:24Z'), sha256: sha, status: 'analysed', extraction: { create: { textRef } } } });
+    await db.analysis.create({ data: { documentId: d.id, docSha256: sha, promptId: 'results_summary', promptVersion: 2, model: 'claude-sonnet-5-5', output: { qual_signals: [qual('We expect demand to recover gradually in rural markets, supported by good monsoon.')] }, tokensIn: 1, tokensOut: 1, costInr: 0 } });
+    const before = await db.signal.count({ where: { stockId: stock.id } });
+    const r = await runSignals({ repo: new PrismaSignalsRepo(db, blobs), config: loadSignalsConfig(), log: () => {} });
+    const after = await db.document.findUniqueOrThrow({ where: { id: d.id } });
+    console.log(`D72: flagged=${r.flaggedDocs} qual signals for the stock ${before} -> ${await db.signal.count({ where: { stockId: stock.id } })}; error="${after.error}"`);
+    expect(r.flaggedDocs).toBe(1);
+    expect(await db.signal.count({ where: { stockId: stock.id } })).toBe(0);
+    expect(after).toMatchObject({ status: 'analysed', error: 'stock_mismatch: page 1 has BSE 511218 (stock 533398); NSE SHRIRAMFIN (stock MUTHOOTFIN)' });
+  });
 });

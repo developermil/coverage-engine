@@ -42,7 +42,8 @@ export async function loadDigestData(
   });
 
   const docInclude = { stock: { select: { nseSymbol: true, bseCode: true } } } as const;
-  const failed = await db.document.findMany({ where: { status: 'failed' }, include: docInclude, orderBy: { id: 'asc' } });
+  // D72: a document whose page 1 names another company is listed with the failed ones (its qual signals were skipped)
+  const failed = await db.document.findMany({ where: { OR: [{ status: 'failed' }, { error: { startsWith: 'stock_mismatch' } }] }, include: docInclude, orderBy: { id: 'asc' } });
   // B-07b: a RESULTS filing whose XBRL fetch failed is listed too (retried by the next run)
   const xbrlFailed = await db.document.findMany({ where: { xbrlStatus: 'failed' }, include: docInclude, orderBy: { id: 'asc' } });
   // B-11b: transcript link letters whose transcript is not stored (link only, or failed and retried next run)
