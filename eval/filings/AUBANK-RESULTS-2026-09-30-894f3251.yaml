@@ -1,4 +1,4 @@
-# B-25 eval label draft (ce eval draft, 2026-10-26T13:24:28.279Z). Copy rows from proposed into expected_signals
+# B-25 eval label draft (ce eval draft, 2026-10-26T21:58:18.791Z). Copy rows from proposed into expected_signals
 # (fix type / polarity / page / quote as needed), add missed ones, then set labelled_by and labelled_at.
 stock: AUBANK
 doc_sha256: 894f3251bafa9d60781c06ddb2ced762ee61c320a0a640608af7f6a28ad67b4e
@@ -7,7 +7,21 @@ quarter: 2026-09-30
 document_id: 24
 url: https://nsearchives.nseindia.com/corporate/SUMIT1_24102026152406_BM_Outcome.pdf
 expected_signals: []
-expected_metrics: {}
-proposed: null
+expected_metrics:
+  pat_owners: 8576899000
+  gnpa_pct: 0.0199
+  nnpa_pct: 0.0081
+  interest_earned: 56118091000
+  eps_diluted: 11.3
+proposed:
+  - type: mgmt_change
+    polarity: positive
+    page: 5
+    quote: Further the Bank has submitted its application for the final
+    severity: 2
+    summary: RBI replaced the NOFHC stipulation for the Universal Bank transition
+      and the bank applied for the final licence, a step toward Universal Bank
+      status.
+    quote_found: true
 labelled_by: null
 labelled_at: null

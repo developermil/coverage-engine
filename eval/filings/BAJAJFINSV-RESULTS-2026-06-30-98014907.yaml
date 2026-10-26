@@ -1,4 +1,4 @@
-# B-25 eval label draft (ce eval draft, 2026-10-26T13:24:28.436Z). Copy rows from proposed into expected_signals
+# B-25 eval label draft (ce eval draft, 2026-10-26T21:58:20.369Z). Copy rows from proposed into expected_signals
 # (fix type / polarity / page / quote as needed), add missed ones, then set labelled_by and labelled_at.
 stock: BAJAJFINSV
 doc_sha256: 98014907d7d80f9978162591236a06c2ace5b40cd421954bfa1cf34bc92a8bd8
@@ -8,6 +8,34 @@ document_id: 397
 url: https://nsearchives.nseindia.com/corporate/BAJAJFINSV_31072026115610_SEIntimationsjuly2026.pdf
 expected_signals: []
 expected_metrics: {}
-proposed: null
+proposed:
+  - type: new_segment
+    polarity: positive
+    page: 1
+    quote: the Board has granted its approval for pursuing re-insurance business
+      through a subsidiary of the Company to be incorporated.
+    severity: 2
+    summary: Board approved pursuing re-insurance business through a new subsidiary,
+      subject to IRDAI and other approvals.
+    quote_found: true
+  - type: new_segment
+    polarity: positive
+    page: 13
+    quote: has obtained regulatory approvals for PMS, a real estate fund and a
+      private equity fund which will shortly commence business.
+    severity: 2
+    summary: Bajaj Alternate Investment Management has regulatory approvals for PMS,
+      a real estate fund and a private equity fund, which will shortly commence
+      business.
+    quote_found: true
+  - type: demand_inflection
+    polarity: negative
+    page: 14
+    quote: Combined ratio stood at 104.7% in 01 FY27 v/s 103.6% in 01 FY26. largely
+      attributable to de- growth in fire segment due to pricing pressure.
+    severity: 2
+    summary: Bajaj General combined ratio worsened due to fire segment de-growth
+      under pricing pressure.
+    quote_found: true
 labelled_by: null
 labelled_at: null

@@ -1,4 +1,4 @@
-# B-25 eval label draft (ce eval draft, 2026-10-26T13:24:28.441Z). Copy rows from proposed into expected_signals
+# B-25 eval label draft (ce eval draft, 2026-10-26T21:58:20.465Z). Copy rows from proposed into expected_signals
 # (fix type / polarity / page / quote as needed), add missed ones, then set labelled_by and labelled_at.
 stock: BAJFINANCE
 doc_sha256: 60d403b77e84ce95713b0c6461a6d1025cf3a38f9e2d9818b64d0af1a82ac296
@@ -8,6 +8,40 @@ document_id: 89
 url: https://nsearchives.nseindia.com/corporate/BAJFINANCE_23102026145254_BFL_Investor_Call_outcome_Transcript_for_filing.pdf
 expected_signals: []
 expected_metrics: {}
-proposed: null
+proposed:
+  - type: guidance_up
+    polarity: positive
+    page: 12
+    quote: I would say probably between 26%, 27% growth we should deliver now on a
+      full year basis.
+    severity: 3
+    summary: FY27 AUM growth guidance lifted to 26-27% given strong first half and
+      festive start.
+    quote_found: true
+  - type: guidance_down
+    polarity: negative
+    page: 13
+    quote: I would break in at this point in time, a marginal additional compression
+      versus what we had given as a guidance at the beginning of the year.
+    severity: 2
+    summary: NIM to see additional marginal compression beyond earlier 10-15 bps
+      guidance as repo rate rises.
+    quote_found: true
+  - type: tone_shift
+    polarity: neutral
+    page: 5
+    quote: It's pretty much for growth that we are looking to raise capital as we
+      move forward.
+    severity: 3
+    summary: Large capital raise announced for growth, with BHFL dilution deferred.
+    quote_found: true
+  - type: tone_shift
+    polarity: negative
+    page: 4
+    quote: We have since August stopped doing short-tenor schemes as a firm.
+    severity: 2
+    summary: Gold loan short-tenor schemes caused Stage 2 rise; discontinued,
+      accepting slower growth.
+    quote_found: true
 labelled_by: null
 labelled_at: null

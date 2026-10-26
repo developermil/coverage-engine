@@ -1,32 +1,14 @@
-# B-25 eval label draft (ce eval draft, 2026-10-26T12:22:29.098Z). Copy rows from proposed into expected_signals
+# B-25 eval label draft (ce eval draft, 2026-10-26T21:58:18.608Z). Copy rows from proposed into expected_signals
 # (fix type / polarity / page / quote as needed), add missed ones, then set labelled_by and labelled_at.
 stock: BAJAJHFL
 doc_sha256: d87d45d0a7f7445605edae2f4e4defbdc1373168c9ad43dab7414a2eb74564a4
 doc_type: TRANSCRIPT
 quarter: 2026-09-30
-document_id: 28
+document_id: 25
 url: https://nsearchives.nseindia.com/corporate/BHFL_24102026144427_Transcript_of_conferance_call_signed.pdf
 expected_signals: []
 expected_metrics: {}
 proposed:
-  - type: tone_shift
-    polarity: negative
-    page: 8
-    quote: Balance 6%-7% impact on the PBT is likely to be there, which will also
-      have an impact on opex to NTI in the next year.}
-    severity: 3
-    summary: Draft insurance commission guidelines could cut PBT by 6-7% after
-      offsets and leave opex to NTI flattish next year.
-    quote_found: true
-  - type: guidance_up
-    polarity: positive
-    page: 9
-    quote: I don't see a reason that why we should not be touching or crossing that
-      INR600 crores run rate.
-    severity: 2
-    summary: Sambhav is accelerating, with a year-end target above INR600 crores
-      monthly disbursal and a higher mix target.
-    quote_found: true
   - type: demand_inflection
     polarity: negative
     page: 21
@@ -34,8 +16,27 @@ proposed:
       do not flow through in the acquisition prices, and the BT pressure can be
       higher
     severity: 3
-    summary: Repo hike could raise balance-transfer attrition and cut AUM growth to
-      22-23% if acquisition pricing does not follow.
+    summary: Repo hike may cause banks to under-pass acquisition pricing, raising
+      balance-transfer attrition and cutting AUM growth to 22%-23%; guidance not
+      revised.
+    quote_found: true
+  - type: guidance_down
+    polarity: negative
+    page: 8
+    quote: Balance 6%-7% impact on the PBT is likely to be there, which will also
+      have an impact on opex to NTI in the next year.
+    severity: 3
+    summary: Draft insurance commission guidelines could hit PBT by 6%-7% after
+      offsets and leave opex to NTI flat next year.
+    quote_found: true
+  - type: new_segment
+    polarity: positive
+    page: 9
+    quote: In a longer term, longer term means I am saying 3 years, or 3.5 years, 4
+      years, we'll take it to 30% of our home loan mix.
+    severity: 3
+    summary: "Sambhav scale-up: INR600 crores monthly run rate by year-end, 20% of
+      home loan mix next year, 30% in the longer term."
     quote_found: true
 labelled_by: null
 labelled_at: null
