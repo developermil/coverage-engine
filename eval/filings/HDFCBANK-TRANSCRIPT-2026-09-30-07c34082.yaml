@@ -1,0 +1,40 @@
+# B-25 eval label draft (ce eval draft, 2026-10-26T12:22:29.174Z). Copy rows from proposed into expected_signals
+# (fix type / polarity / page / quote as needed), add missed ones, then set labelled_by and labelled_at.
+stock: HDFCBANK
+doc_sha256: 07c34082f55e8a5cc9785f4e06e2ac9a14b0d4962f40e00739a88514623fc3a2
+doc_type: TRANSCRIPT
+quarter: 2026-09-30
+document_id: 52
+url: https://nsearchives.nseindia.com/corporate/HDFCBANK_23102026224657_SEintimationTranscriptofearningscall17oct2026.pdf
+expected_signals: []
+expected_metrics: {}
+proposed:
+  - type: guidance_up
+    polarity: positive
+    page: 10
+    quote: The trajectory will be upward from the next quarter onwards.
+    severity: 4
+    summary: Management says NIM has bottomed and will rise from next quarter,
+      helped by the repo hike repricing the floating book.
+    quote_found: true
+  - type: mgmt_change
+    polarity: neutral
+    page: 17
+    quote: our dear colleague, Kaizad, has requested for an early retirement by end
+      of December.
+    severity: 5
+    summary: CEO Sashidhar Jagdishan departs, Anup Bagchi becomes MD and CEO, and
+      Kaizad Bharucha takes early retirement by end-December.
+    quote_found: true
+  - type: demand_inflection
+    polarity: positive
+    page: 4
+    quote: On the MSME and mid-market business, growth momentum is also improving
+      rapidly. September'26 EOP loan growth has grown 23.5% year-on-year
+      compared to 17% to 18% year-on-year growth levels seen in the last few
+      quarters.
+    severity: 3
+    summary: Retail and MSME loan growth is accelerating, supported by ECLGS 5.0.
+    quote_found: true
+labelled_by: null
+labelled_at: null
