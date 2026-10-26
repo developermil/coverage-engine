@@ -4,7 +4,7 @@ import { linkOnlyReason, type LinkFetchRepo, type LinkLetterDoc, type LinkStatus
 type Row = LinkLetterDoc & { url: string; label: string; linkStatus: LinkStatus | null; linkError: string | null };
 type Linked = { linkOfId: number; stockId: number; source: string; sourceId: string; docType: 'TRANSCRIPT'; url: string; sha256: string; blobPath: string; status: 'fetched' };
 
-/** In-memory LinkFetchRepo for tests (every row is an extracted BSE TRANSCRIPT document). */
+/** In-memory LinkFetchRepo for tests (every row is an extracted BSE or NSE TRANSCRIPT document). */
 export class MemoryLinkFetchRepo extends MemoryJobLog implements LinkFetchRepo {
   readonly rows: Row[] = [];
   readonly linked: Linked[] = [];

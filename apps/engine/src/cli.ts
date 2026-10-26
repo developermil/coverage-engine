@@ -108,7 +108,7 @@ const USAGE = `usage (any command takes --db <name>: the same server as DATABASE
   --no-cooldown (discover, run fetch, run xbrl-fetch)  (D66, capped live checks: no D25 cool-down; the first 403 on any exchange
                                                        host stops the run, 0 retries, nothing more sent)
   ce run extract                                      (fetched docs → text pages + needs_ocr; each sha256 parsed once)
-  ce run links                                        (B-11b, D23: each extracted BSE TRANSCRIPT that is a link letter → the one PDF URL
+  ce run links                                        (B-11b, D23/D79: each extracted BSE or NSE TRANSCRIPT link letter → the one PDF URL
                                                        it prints, fetched once (0.5 req/s per company host, no other link followed),
                                                        stored and extracted; no/several URLs or a dead link: footer 'link only')
   ce run analyse [--backfill]                         (every prompts/**/*.yaml on the extracted docs it applies to; LLM calls;
@@ -1108,7 +1108,7 @@ async function backfillDryRun(db: Db, blobs: LocalBlobStore, quarters: number, v
   const projectedDocs = Math.max(stocks * quarters * 3, toFetch.length);
   console.log(`| 2 | fetch | run fetch --no-cooldown | nsearchives.nseindia.com: ${toFetch.length} stored now; ≈ ${projectedDocs} after step 1 (results, transcript, deck per stock-quarter, + annual reports in the window) (${nseSecs(projectedDocs)}) | 0 |`);
   console.log('| 3 | extract | run extract | 0 | 0 |');
-  console.log('| 4 | links | run links | company hosts only (BSE link letters; 0 on NSE copies) | 0 |');
+  console.log('| 4 | links | run links | company hosts only (BSE and NSE link letters, D79; ≤ 1 PDF per letter + ≤ 3 redirects) | 0 |');
   const a = plan.rows.filter((r) => r.stage !== 'scenarios');
   console.log(`| 5 | analyse + client layer | run analyse --backfill | 0 | ${a.reduce((n, r) => n + r.calls, 0)} calls, worst ₹${plan.analyseWorstInr.toFixed(0)} (cap budget_inr_backfill ₹${settings.budget_inr_backfill}) |`);
   console.log('| 6 | signals | run signals | 0 | 0 |');

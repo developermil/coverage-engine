@@ -16,7 +16,7 @@ export class PrismaLinkFetchRepo extends PrismaJobLog implements LinkFetchRepo {
     const rows = await this.docs.findMany({
       where: {
         docType: 'TRANSCRIPT',
-        source: 'bse', // D23: BSE letters only
+        source: { in: ['bse', 'nse'] }, // D23 + D79: the exchanges' letters (BSE and NSE)
         status: { in: ['extracted', 'analysed'] },
         extraction: { needsOcr: false },
         OR: [{ linkStatus: null }, { linkStatus: 'failed' }],
