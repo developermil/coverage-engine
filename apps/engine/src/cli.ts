@@ -2,6 +2,7 @@ import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } fr
 import { dirname } from 'node:path';
 import { parseArgs } from 'node:util';
 import { createDb } from '@ce/db';
+import { applyDbOption } from './db-url.ts';
 import { runBackfill } from './backfill.ts';
 import { runClientAnalyse } from './analyse/client.ts';
 import { renderAnswersMarkdown } from './analyse/client-report.ts';
@@ -63,7 +64,7 @@ import { buildTenantDigests, coreWatchlist, loadTenantClients, loadTenants, read
 import { resolveFromBse } from './watchlist/resolve.ts';
 import { type StockRow, Watchlist, WatchlistError } from './watchlist/watchlist.ts';
 
-const USAGE = `usage:
+const USAGE = `usage (any command takes --db <name>: the same server as DATABASE_URL, another database, [a-z0-9_]+):
   ce watchlist list
   ce watchlist load [config/watchlist.csv]
   ce watchlist import <analyst.csv> [--date <YYYY-MM-DD>]  (bse_code,nse_symbol,isin,name,industry; every ISIN checked on
@@ -146,7 +147,7 @@ const OPTIONS = {
   until: { type: 'string' }, save: { type: 'string' }, from: { type: 'string' }, source: { type: 'string' }, 'include-linked': { type: 'boolean' },
   backfill: { type: 'boolean' }, out: { type: 'string' }, quarters: { type: 'string' },
   tenant: { type: 'string' }, prompt: { type: 'string' }, 'last-quarter': { type: 'boolean' }, docs: { type: 'string' }, ids: { type: 'string' }, stocks: { type: 'string' }, quarter: { type: 'string' }, 'max-requests': { type: 'string' }, 'budget-inr': { type: 'string' },
-  'no-cooldown': { type: 'boolean' },
+  'no-cooldown': { type: 'boolean' }, db: { type: 'string' },
 } as const;
 
 async function main(argv: string[]): Promise<number> {
@@ -600,7 +601,14 @@ async function locked(argv: string[]): Promise<number> {
   }
 }
 
-process.exitCode = await locked(process.argv.slice(2));
+try {
+  applyDbOption(process.argv.slice(2));
+  process.exitCode = await locked(process.argv.slice(2));
+} catch (err) {
+  if (!(err instanceof Error && err.message.startsWith('--db:'))) throw err;
+  console.error(err.message);
+  process.exitCode = 2;
+}
 
 /** B-19 probe: what NSE's all-company announcement list returns for one day (≤ 3 API requests + 1 warm-up). */
 async function nseProbe(date: string | undefined): Promise<number> {
