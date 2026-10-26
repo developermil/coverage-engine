@@ -20,7 +20,7 @@ import { loadDigestData } from './digest/prisma-repo.ts';
 import type { DigestJSON } from './digest/digest-json.ts';
 import { PrismaScenarioRepo } from './digest/prisma-scenario-repo.ts';
 import { priceTargetHits, renderScenariosMarkdown, runScenarios, type ScenarioOutput, type ScenarioRunReport, scenarioTargets, withScenarios } from './digest/scenario.ts';
-import { draftLabel, type EvalLabel, labelSheet, loadEvalLabels, pickFilings, runEval } from './eval/eval.ts';
+import { draftLabel, type EvalLabel, labelSheet, mergeDraft,loadEvalLabels, pickFilings, runEval } from './eval/eval.ts';
 import { PrismaEvalRepo } from './eval/prisma-repo.ts';
 import { PdfExtractor } from './extract/pdf.ts';
 import { g0LogRow, runG0 } from './gates/g0.ts';
@@ -108,7 +108,7 @@ const USAGE = `usage (any command takes --db <name>: the same server as DATABASE
   --no-cooldown (discover, run fetch, run xbrl-fetch)  (D66, capped live checks: no D25 cool-down; the first 403 on any exchange
                                                        host stops the run, 0 retries, nothing more sent)
   ce run extract                                      (fetched docs → text pages + needs_ocr; each sha256 parsed once)
-  ce run links                                        (B-11b, D23: each extracted BSE TRANSCRIPT that is a link letter → the one PDF URL
+  ce run links                                        (B-11b, D23/D79: each extracted BSE or NSE TRANSCRIPT link letter → the one PDF URL
                                                        it prints, fetched once (0.5 req/s per company host, no other link followed),
                                                        stored and extracted; no/several URLs or a dead link: footer 'link only')
   ce run analyse [--backfill]                         (every prompts/**/*.yaml on the extracted docs it applies to; LLM calls;
@@ -160,7 +160,8 @@ const USAGE = `usage (any command takes --db <name>: the same server as DATABASE
                                                        new ₹; a filing whose document is not stored is listed, not scored)
   ce eval draft [--n 30] [--dir eval/filings]          (B-25: n stored top-50 filings (results, transcripts, decks) → one YAML each with
                                                        the model's cached signals as 'proposed'; .review/eval-labels.md to mark; a file
-                                                       already labelled is never overwritten; DB only, 0 requests, 0 LLM calls)
+                                                       already labelled is never overwritten, an earlier 'proposed' is kept when the
+                                                       new one is empty; DB only, 0 requests, 0 LLM calls)
   ce audit --days <N> [--sample 20] [--seed <N>] [--max-api 10] [--no-cooldown]
                                                       (B-21: random active stocks' per-stock BSE listing (RESULTS / TRANSCRIPT / AR,
                                                        last N days) vs the stored docs, D35 union; misses printed; a stock over the
@@ -1033,6 +1034,7 @@ async function evalDraft(db: Db, blobs: LocalBlobStore, v: { n?: string; dir?: s
   mkdirSync(dir, { recursive: true });
   const rows: { file: string; label: EvalLabel }[] = [];
   let kept = 0;
+  let keptProposed = 0;
   for (const p of picked) {
     const d = p.doc;
     const core = prompts.filter((x) => x.appliesTo.includes(d.docType));
@@ -1046,19 +1048,21 @@ async function evalDraft(db: Db, blobs: LocalBlobStore, v: { n?: string; dir?: s
     });
     const file = quarterFile(label.quarter);
     const existing = existsSync(file) ? loadEvalLabels(dir).labels.find((l) => `${dir}/${l.file}` === file) : undefined;
-    if (existing?.label.labelled_by) {
+    const merged = mergeDraft(existing?.label, label);
+    if (merged === 'keep') {
       kept++;
-      rows.push({ file, label: existing.label });
+      rows.push({ file, label: existing!.label });
       continue;
     }
-    writeFileSync(file, `# B-25 eval label draft (ce eval draft, ${new Date().toISOString()}). Copy rows from proposed into expected_signals\n# (fix type / polarity / page / quote as needed), add missed ones, then set labelled_by and labelled_at.\n${stringify(label)}`);
-    rows.push({ file, label });
+    if (merged.proposed !== label.proposed) keptProposed++;
+    writeFileSync(file, `# B-25 eval label draft (ce eval draft, ${new Date().toISOString()}). Copy rows from proposed into expected_signals\n# (fix type / polarity / page / quote as needed), add missed ones, then set labelled_by and labelled_at.\n${stringify(merged)}`);
+    rows.push({ file, label: merged });
   }
   mkdirSync(dirname(EVAL_SHEET), { recursive: true });
   writeFileSync(EVAL_SHEET, labelSheet(rows));
   const byType = Map.groupBy(picked, (p) => p.docType);
   console.log(`eval draft: ${picked.length}/${n} filing(s) from ${candidates.length} stored top-50 filings (${[...byType].map(([t, l]) => `${t} ${l.length}`).join(', ')}); ${new Set(picked.map((p) => p.stock)).size} stocks`);
-  console.log(`  with proposed signals: ${rows.filter((r) => r.label.proposed).length}; not analysed yet: ${rows.filter((r) => !r.label.proposed).length}; proposed signals: ${rows.reduce((s, r) => s + (r.label.proposed?.length ?? 0), 0)}; already labelled (kept): ${kept}`);
+  console.log(`  with proposed signals: ${rows.filter((r) => r.label.proposed).length}; not analysed yet: ${rows.filter((r) => !r.label.proposed).length}; proposed signals: ${rows.reduce((s, r) => s + (r.label.proposed?.length ?? 0), 0)}; already labelled (kept): ${kept}; earlier proposed kept (new one empty): ${keptProposed}`);
   console.log(`  -> ${dir}/ and ${EVAL_SHEET}`);
   return 0;
 }
@@ -1108,7 +1112,7 @@ async function backfillDryRun(db: Db, blobs: LocalBlobStore, quarters: number, v
   const projectedDocs = Math.max(stocks * quarters * 3, toFetch.length);
   console.log(`| 2 | fetch | run fetch --no-cooldown | nsearchives.nseindia.com: ${toFetch.length} stored now; ≈ ${projectedDocs} after step 1 (results, transcript, deck per stock-quarter, + annual reports in the window) (${nseSecs(projectedDocs)}) | 0 |`);
   console.log('| 3 | extract | run extract | 0 | 0 |');
-  console.log('| 4 | links | run links | company hosts only (BSE link letters; 0 on NSE copies) | 0 |');
+  console.log('| 4 | links | run links | company hosts only (BSE and NSE link letters, D79; ≤ 1 PDF per letter + ≤ 3 redirects) | 0 |');
   const a = plan.rows.filter((r) => r.stage !== 'scenarios');
   console.log(`| 5 | analyse + client layer | run analyse --backfill | 0 | ${a.reduce((n, r) => n + r.calls, 0)} calls, worst ₹${plan.analyseWorstInr.toFixed(0)} (cap budget_inr_backfill ₹${settings.budget_inr_backfill}) |`);
   console.log('| 6 | signals | run signals | 0 | 0 |');

@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 import type { BlobStore } from '../src/blob/types.ts';
 import { HttpError, SourceBlockedError } from '../src/sources/http.ts';
@@ -47,7 +48,7 @@ function fetcher(bodies: Record<string, Uint8Array | Error>): LinkFetcher & { se
   };
 }
 
-async function setup(letters: Record<string, string | string[]>) {
+async function setup(letters: Record<string, string | string[]>, source = 'bse') {
   const blobs = new MemoryBlobs();
   const repo = new MemoryLinkFetchRepo();
   for (const [symbol, text] of Object.entries(letters)) {
@@ -55,7 +56,7 @@ async function setup(letters: Record<string, string | string[]>) {
     const { path } = await blobs.put(createHash('sha256').update(json).digest('hex'), json);
     const pdf = new TextEncoder().encode(`%PDF-1.4 letter ${symbol}`);
     const { path: blobPath } = await blobs.put(createHash('sha256').update(pdf).digest('hex'), pdf);
-    repo.add({ stockId: repo.rows.length + 1, source: 'bse', sourceId: `ann-${symbol}`, filedAt: new Date('2026-08-03T10:00:00Z'), url: `https://www.bseindia.com/${symbol}.pdf`, textRef: path, blobPath, label: symbol });
+    repo.add({ stockId: repo.rows.length + 1, source, sourceId: `ann-${symbol}`, filedAt: new Date('2026-08-03T10:00:00Z'), url: `https://www.bseindia.com/${symbol}.pdf`, textRef: path, blobPath, label: symbol });
   }
   return { blobs, repo };
 }
@@ -233,6 +234,42 @@ describe('B-11b transcript link-letter fetch (D23)', () => {
       await expect(polite(h.fetch).get('https://a.co.in/t.pdf')).rejects.toThrow(/exchange host www\.bseindia\.com refused/);
       await expect(polite(h.fetch).get('https://a.co.in/u.pdf')).rejects.toThrow(LinkRefusedError);
       expect(h.sent.map((x) => x.url)).toEqual(['https://a.co.in/t.pdf', 'https://a.co.in/u.pdf']);
+    });
+  });
+
+  describe('NSE transcript link letters (D79, refines D23)', () => {
+    // Page-1 text of two real NSE filings, copied from the ce_nse26 blob store (test/fixtures/letters/README.md).
+    const fixture = (name: string) => JSON.parse(readFileSync(new URL(`fixtures/letters/${name}`, import.meta.url), 'utf8')) as string[];
+
+    it('reads NSE letters with the same D23 rules: ABCAPITAL #181 and ICICIBANK #1143 print IR pages only → link only, 0 requests', async () => {
+      const { blobs, repo } = await setup({ ABCAPITAL: fixture('nse-abcapital-181.json'), ICICIBANK: fixture('nse-icicibank-1143.json') }, 'nse');
+      const f = fetcher({});
+      const r = await runLinkFetch({ repo, blobs, fetcher: f, readLinks: async () => [] });
+      expect(r).toMatchObject({ ok: true, nIn: 2, nOut: 0, linkOnly: 2, transcripts: 0 });
+      expect(f.sent).toEqual([]);
+      expect(repo.rows.map((d) => [d.linkStatus, d.linkError])).toEqual([
+        ['link_only', 'no PDF URL on the company domain: https://www.adityabirlacapital.com/investor-relations/quarterly-results'],
+        ['link_only', 'no PDF URL on the company domain: https://www.icici.bank.in/about-us/news-, https://www.icici.bank.in/about-us/qfr'], // a URL wrapped at a hyphen is cut there (D47 joins unchanged): still an IR page,
+      ]);
+    });
+
+    it('fetches an NSE letter\'s one company PDF; the stored transcript\'s source names the NSE filing', async () => {
+      const { blobs, repo } = await setup({ HINDPETRO: LETTERS.HINDPETRO }, 'nse');
+      const f = fetcher({ [HP_URL]: PDF });
+      const r = await runLinkFetch({ repo, blobs, fetcher: f, readLinks: async () => [] });
+      expect(r).toMatchObject({ nOut: 1, requests: { 'www.hindustanpetroleum.com': 1 } });
+      expect(repo.linked[0]).toMatchObject({ sourceId: 'nse:ann-HINDPETRO', linkOfId: 1, url: HP_URL });
+    });
+
+    it('a letter that points to an exchange host (printed or annotated) is refused: link only, nothing sent', async () => {
+      const NSE_PDF = 'https://nsearchives.nseindia.com/corporate/ABC_Transcript.pdf';
+      const { blobs, repo } = await setup({ ABC: letter(`The transcript is available at ${NSE_PDF}`), DEF: letter('Transcript: see link.') }, 'nse');
+      const f = fetcher({ [NSE_PDF]: PDF, 'https://www.bseindia.com/x/DEF_Transcript.pdf': PDF });
+      const readLinks = async (pdf: Uint8Array) => (Buffer.from(pdf).toString('latin1').includes('DEF') ? ['https://www.bseindia.com/x/DEF_Transcript.pdf'] : []);
+      const r = await runLinkFetch({ repo, blobs, fetcher: f, readLinks });
+      expect(r).toMatchObject({ nOut: 0, linkOnly: 2 });
+      expect(f.sent).toEqual([]);
+      expect(repo.rows.map((d) => d.linkError)).toEqual(['no PDF URL on the company domain', 'no PDF URL on the company domain']);
     });
   });
 });

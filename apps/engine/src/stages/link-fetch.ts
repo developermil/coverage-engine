@@ -5,7 +5,7 @@ import { pdfLinkUrls } from '../extract/pdf-links.ts';
 import { HttpError, PoliteClient, RedirectError, SourceBlockedError, SourceCoolingError, type PoliteClientOptions } from '../sources/http.ts';
 import type { JobLog, StageReport } from './job-log.ts';
 
-/** A BSE TRANSCRIPT filing with a text layer, whose link outcome is not known yet (or failed). */
+/** A BSE or NSE (D79) TRANSCRIPT filing with a text layer, whose link outcome is not known yet (or failed). */
 export interface LinkLetterDoc {
   id: number;
   stockId: number;
@@ -20,7 +20,7 @@ export interface LinkLetterDoc {
 export type LinkStatus = 'transcript' | 'fetched' | 'link_only' | 'failed';
 
 export interface LinkFetchRepo extends JobLog {
-  /** `extracted`/`analysed` BSE TRANSCRIPT documents (not needs_ocr) whose link_status is null or failed, by id. */
+  /** `extracted`/`analysed` BSE and NSE (D79) TRANSCRIPT documents (not needs_ocr) whose link_status is null or failed, by id. */
   listLinkPending(): Promise<LinkLetterDoc[]>;
   markLink(id: number, status: LinkStatus, error: string | null): Promise<void>;
   /**
@@ -106,7 +106,7 @@ const message = (err: unknown) => (err instanceof Error ? err.message : String(e
 const isDeadLink = (err: unknown) => err instanceof LinkRefusedError || (err instanceof HttpError && err.status >= 400 && err.status < 500);
 
 /**
- * B-11b (D23): each BSE TRANSCRIPT filing's extracted text is read once. A link letter's one printed PDF URL (linkLetter) is
+ * B-11b (D23, D79): each BSE or NSE TRANSCRIPT filing's extracted text is read once. A link letter's one printed PDF URL (linkLetter) is
  * fetched once, no other link followed; a PDF is stored by sha256 as its own TRANSCRIPT document (the extract stage takes it
  * from there) and the letter is marked fetched, so analyse reads the transcript, not the letter. No URL, several, a dead link
  * or a non-PDF answer: link_only with the reason (digest footer). A 5xx or network error is failed (retried next run, listed).
