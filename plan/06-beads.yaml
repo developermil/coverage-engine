@@ -216,6 +216,28 @@
   if_fails: ship the 4 core rules; split the bead; BFSI rules stay P0   # D49 (was: "BFSI rules to P1")
   depends: [B-08]
 
+- id: B-13c
+  title: Shareholding-pattern XBRL parser (promoter %, pledged %)
+  tier: P1   # D70: post-MVP; promoter_change stays silent until this lands (D68 (4))
+  est_min: 60
+  req: [R6]
+  spec: "§5 table (promoter_change), D5, D68"
+  deliverable: parse the quarterly shareholding-pattern XBRL into metric rows promoter_pct and promoter_pledged_pct (fractions, method xbrl)
+  done_when: "On ≥ 3 real shareholding-pattern fixtures, promoter_pct and promoter_pledged_pct equal the printed values (n/n); promoter_change fires on a fixture pair with a ≥ 1 pp move (test)"
+  if_fails: promoter_pct only; pledge to P2
+  depends: [B-13]
+
+- id: B-13d
+  title: Cash-flow XBRL parser (cfo_ytd)
+  tier: P1   # D70: post-MVP; cfo_divergence stays silent until this lands (D68 (4))
+  est_min: 45
+  req: [R6]
+  spec: "§5 table (cfo_divergence), D5, D68 (3)"
+  deliverable: read net cash from operating activities (year to date, as filed at Sep and Mar) from results XBRL into cfo_ytd; cfo_divergence skips banks, NBFCs/HFCs and insurers (CFO/PAT not meaningful for them)
+  done_when: "On ≥ 3 real non-financial results fixtures (Sep and Mar), cfo_ytd equals the printed value (n/n); cfo_divergence returns no signal for a bank, an NBFC and an insurer whose CFO/PAT < 0.5 (3/3 tests)"
+  if_fails: manual skip list of BFSI stocks instead of an industry check
+  depends: [B-13]
+
 - id: B-14
   title: Budget guard + priority queue
   tier: P0

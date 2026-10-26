@@ -6,10 +6,10 @@ import { MemoryAnalysisRepo, type ResultsSummary } from '../src/analyse/analyse.
 import type { SignalRow } from '../src/digest/build.ts';
 import type { DigestFooter } from '../src/digest/digest-json.ts';
 import { FakeLLMClient } from '../src/llm/fake.ts';
-import { loadPrompt } from '../src/llm/prompt.ts';
+import { loadPrompt, loadPrompts } from '../src/llm/prompt.ts';
 import { runAnalyse } from '../src/stages/analyse.ts';
 import { MemoryAnalyseStageRepo } from '../src/stages/memory-analyse-repo.ts';
-import { buildTenantDigests, coreWatchlist, loadTenants, readWatchlistIsins, resolveTenants } from '../src/tenants/tenants.ts';
+import { buildTenantDigests, coreWatchlist, loadTenantClients, loadTenants, readWatchlistIsins, resolveTenants } from '../src/tenants/tenants.ts';
 
 // B-26: tenants share one core analysis per document (scope 'core'); each tenant's digest holds only its stocks.
 
@@ -111,5 +111,11 @@ describe('tenants (B-26)', () => {
     expect(t.flatMap((x) => x.delivery.email)).toEqual([]); // addresses are personal data: .env, never the repo
     expect(readWatchlistIsins(t[0]!.watchlistPath)).toHaveLength(50);
     expect(readWatchlistIsins(t[1]!.watchlistPath)).toHaveLength(20);
+  });
+
+  it('config/tenants.yaml activates the BFSI checklists v3 for analyst-bfsi-01 only (D69); milind has none', () => {
+    const active = loadTenantClients(loadTenants(), loadPrompts());
+    expect((active.get('analyst-bfsi-01') ?? []).map((c) => `${c.id}@${c.version}`)).toEqual(['bfsi_checklist_results@3', 'bfsi_checklist_transcript@3']);
+    expect(active.get('milind') ?? []).toEqual([]);
   });
 });
