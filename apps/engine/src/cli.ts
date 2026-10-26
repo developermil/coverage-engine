@@ -116,7 +116,8 @@ const USAGE = `usage (any command takes --db <name>: the same server as DATABASE
                                                        stored and extracted; no/several URLs or a dead link: footer 'link only')
   ce run analyse [--backfill]                         (every prompts/**/*.yaml on the extracted docs it applies to; LLM calls;
                                                        RESULTS > TRANSCRIPT > AR > other until the cap; --backfill: budget_inr_backfill)
-  ce run analyse [--backfill] --batch | --collect     (D81, backfill / nightly sweep only: --batch sends every pending call as one Message
+  ce run analyse [--backfill] --batch [--ids <id,..>] [--budget-inr <N>] [--dry-run] | --collect [--budget-inr <N>]
+                                                      (D81, backfill / nightly sweep only: --batch sends every pending call as one Message
                                                        Batch at the batch price (50 %), reserved against the cap, stores the batch id and
                                                        exits; --collect reads ended batches: same zod check and cache keys, no repair; a
                                                        failed/expired item stays pending; client calls go in once their core is stored)
@@ -306,18 +307,19 @@ async function main(argv: string[]): Promise<number> {
         return r.ok;
       },
       /** D81: `--batch` submits every pending call as one Message Batch (batch price) and exits; `--collect` stores the results. */
-      analyseBatch: async (backfill: boolean, mode: 'batch' | 'collect') => {
+      analyseBatch: async (backfill: boolean, mode: 'batch' | 'collect', x: { ids?: number[]; dryRun?: boolean; capInr?: number } = {}) => {
         const { prompts, skipped } = loadPromptRegistry();
-        for (const x of skipped) console.error(`WARNING: prompt file skipped: ${x}`);
+        for (const w of skipped) console.error(`WARNING: prompt file skipped: ${w}`);
         const settings = loadLlmSettings();
-        const cap = budgetFor(settings, backfill);
+        const cap = x.capInr ?? budgetFor(settings, backfill);
         const clients = loadTenantClients(loadTenants(), prompts);
         const tenants = [...clients.values()].some((c) => c.length) ? (await new PrismaTenantRepo(db).load()).map((t) => ({ ...t, clients: clients.get(t.id) ?? [] })) : [];
         const o = { prompts, tenants, settings: { ...settings, budget_inr_daily: cap }, api: new AnthropicBatchApi(), batches: new PrismaBatchRepo(db), repo: new PrismaAnalyseStageRepo(db, blobs), analyses: new PrismaAnalysisRepo(db), spend: new PrismaSpendRepo(db) };
         const fig = (inr: number) => fmtFigures(settings, figuresFromInrGst(settings, inr), 2);
         if (mode === 'batch') {
-          const r = await submitBatch(o);
-          console.error(`analyse --batch: ${r.batchId ? `batch ${r.batchId} submitted` : 'nothing submitted'}: ${r.submitted} call(s); cached ${r.cached}; in an open batch ${r.open}; client calls waiting for their core output ${r.waitingForCore}; backlog (cap) ${r.backlog}`);
+          const r = await submitBatch({ ...o, ids: x.ids, dryRun: x.dryRun });
+          const what = x.dryRun ? 'DRY RUN, nothing sent' : r.batchId ? `batch ${r.batchId} submitted` : 'nothing submitted';
+          console.error(`analyse --batch${x.ids ? ` --ids ${x.ids.join(',')}` : ''}: ${what}: ${r.submitted} call(s); cached ${r.cached}; in an open batch ${r.open}; client calls waiting for their core output ${r.waitingForCore}; backlog (cap) ${r.backlog}`);
           console.error(`  worst case, batch price:  ${fig(r.reserveInr)}`);
           console.error(`  worst case, sent directly: ${fig(r.reserveStandardInr)}`);
           console.error(`  cap ₹${cap} incl ${Math.round(settings.gst * 100)}% GST${backfill ? ' (backfill)' : ''}; collect with: ce run analyse${backfill ? ' --backfill' : ''} --collect`);
@@ -509,7 +511,12 @@ async function main(argv: string[]): Promise<number> {
     if (group === 'run' && cmd === 'extract') return exit(await stage.extract());
     if (group === 'run' && cmd === 'links') return exit(await stage.links());
     if (group === 'run' && cmd === 'analyse' && values.batch && values.collect) throw new WatchlistError('run analyse: --batch or --collect, not both');
-    if (group === 'run' && cmd === 'analyse' && (values.batch || values.collect)) return exit(await stage.analyseBatch(values.backfill === true, values.collect ? 'collect' : 'batch'));
+    if (group === 'run' && cmd === 'analyse' && (values.batch || values.collect)) {
+      const ids = values.ids?.split(',').map((i) => positiveInt(i, '--ids', 0));
+      const capInr = values['budget-inr'] === undefined ? undefined : Number(values['budget-inr']);
+      if (capInr !== undefined && !(capInr > 0)) throw new WatchlistError('--budget-inr <N>: a positive number of ₹ (incl GST)');
+      return exit(await stage.analyseBatch(values.backfill === true, values.collect ? 'collect' : 'batch', { ids, dryRun: values['dry-run'] === true, capInr }));
+    }
     if (group === 'run' && cmd === 'analyse') return exit(await stage.analyse(values.backfill === true));
     if (group === 'run' && cmd === 'signals') return exit(await stage.signals());
     if (group === 'run' && cmd === 'xbrl') {

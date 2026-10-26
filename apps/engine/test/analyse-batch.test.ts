@@ -80,6 +80,25 @@ describe('Batch API mode for the backfill (D81)', () => {
     expect(await s.batches.open()).toEqual([]);
   });
 
+  it('--ids: only those documents go in; --dry-run: the same calls and worst case, nothing sent or stored (live proof, session 26)', async () => {
+    const s = setup(5);
+    const dry = await submitBatch({ ...s, prompts: [CORE], ids: [2, 4], dryRun: true });
+    expect(dry).toMatchObject({ batchId: null, submitted: 2, backlog: 0 });
+    expect(dry.reserveInr).toBeGreaterThan(0);
+    expect([s.api.created.length, (await s.batches.open()).length]).toEqual([0, 0]);
+    const sub = await submitBatch({ ...s, prompts: [CORE], ids: [2, 4] });
+    expect([sub.submitted, sub.reserveInr]).toEqual([2, dry.reserveInr]);
+    expect(s.api.created[0]!.map((r) => JSON.stringify(r.params.messages).match(/bank (\d)/)![1])).toEqual(['2', '4']);
+  });
+
+  it('batch requests carry no `fallbacks` (400 from the Batches API, 27 Oct); everything else as a direct call (D85)', async () => {
+    const s = setup(1);
+    await submitBatch({ ...s, prompts: [CORE] });
+    const params = s.api.created[0]![0]!.params as Record<string, unknown>;
+    expect('fallbacks' in params).toBe(false);
+    expect(params).toMatchObject({ model: 'claude-sonnet-5-5', system: CORE.system });
+  });
+
   it('a partial failure: 1 of 3 items errors → it stays pending (no row, next submit sends it again), 2 are stored', async () => {
     const s = setup(3, (id) => (id === 'r1' ? { type: 'errored', error: { type: 'api_error', message: 'overloaded' } } : message(OUTPUT)));
     await submitBatch({ ...s, prompts: [CORE] });
@@ -151,6 +170,32 @@ describe('Batch API mode for the backfill (D81)', () => {
     expect(err).toBeInstanceOf(LlmFatalError);
     expect(s.analyses.rows).toHaveLength(1);
     expect(s.api.created).toHaveLength(1);
+  });
+
+  it('client layer on a document its core prompt never reads (deck for a results checklist, D66/D67): sent with no core output, as a direct call (D86)', async () => {
+    const DECK_CLIENT = parseClientPrompt(`id: acme_deck
+layer: client
+extends: results_summary
+version: 1
+source_docs: [INVESTOR_PPT, RESULTS]
+questions:
+  - { id: growth, text: "Growth outlook?" }
+output_sections: [checklist_answers]
+system: |
+  Answer each question from the document only.
+user: |
+  {{stock.name}} questions: {{questions}}
+  Core analysis: {{core.output | json}}
+  {{doc.text}}
+`, [CORE]);
+    const repo = new MemoryAnalyseStageRepo();
+    repo.add({ sha256: '9'.padStart(64, '0'), docType: 'INVESTOR_PPT', stock: { name: 'Bank 1', nseSymbol: 'B1' }, stockId: 1, pages: ['Q2 FY27 deck.'], filedAt: new Date('2026-10-20T10:00:00Z'), pageCount: 1 });
+    const s = { ...setup(0, () => message(ANSWERS)), repo };
+    const tenants = [{ id: 'acme', stockIds: [1], clients: [DECK_CLIENT] }];
+    const sub = await submitBatch({ ...s, prompts: [CORE], tenants });
+    expect(sub).toMatchObject({ submitted: 1, waitingForCore: 0 });
+    await collectBatch({ ...s, prompts: [CORE], tenants });
+    expect(s.analyses.rows.map((r) => [r.promptId, r.scope])).toEqual([['acme_deck', 'acme']]);
   });
 
   it('client layer: a client call goes in once its core output is cached (its input), same scope and layer as a direct call', async () => {

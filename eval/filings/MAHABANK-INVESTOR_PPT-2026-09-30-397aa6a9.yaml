@@ -1,4 +1,4 @@
-# B-25 eval label draft (ce eval draft, 2026-10-26T13:24:28.413Z). Copy rows from proposed into expected_signals
+# B-25 eval label draft (ce eval draft, 2026-10-26T21:58:19.975Z). Copy rows from proposed into expected_signals
 # (fix type / polarity / page / quote as needed), add missed ones, then set labelled_by and labelled_at.
 stock: MAHABANK
 doc_sha256: 397aa6a9f806d26c5e9610bdbd7bd1d7d6ed8656b782469cadbd552c37e83843
@@ -8,6 +8,31 @@ document_id: 96
 url: https://nsearchives.nseindia.com/corporate/MAHABANK_26102026152651_LettertoSE_InvestorPresentation26102026.pdf
 expected_signals: []
 expected_metrics: {}
-proposed: null
+proposed:
+  - type: tone_shift
+    polarity: negative
+    page: 7
+    quote: CASA % 50.35 49.54 52.51 48.51 46.47
+    severity: 2
+    summary: "Deposit mix is weakening: CASA ratio fell from 50.35% a year ago to
+      46.47%, and term deposits grew 31.22% against CASA growth of 11.92%."
+    quote_found: true
+  - type: tone_shift
+    polarity: negative
+    page: 12
+    quote: Recovery in written off accounts 281 305 737 163 503 1,042 107 1,423
+    severity: 2
+    summary: Quarterly profit was supported by a sharp rise in recoveries from
+      written-off accounts to Rs 737 crore, while treasury income was negative
+      at Rs (32) crore and fee income declined.
+    quote_found: true
+  - type: demand_inflection
+    polarity: positive
+    page: 6
+    quote: Overseas Advances 888 3,517 6,142 8,106 18,095
+    severity: 2
+    summary: Overseas advances jumped to Rs 18,095 crore from Rs 888 crore a year
+      earlier, lifting global advance growth to 29.61%.
+    quote_found: true
 labelled_by: null
 labelled_at: null

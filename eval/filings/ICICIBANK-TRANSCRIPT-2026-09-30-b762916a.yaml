@@ -1,4 +1,4 @@
-# B-25 eval label draft (ce eval draft, 2026-10-26T13:24:28.358Z). Copy rows from proposed into expected_signals
+# B-25 eval label draft (ce eval draft, 2026-10-26T21:58:19.461Z). Copy rows from proposed into expected_signals
 # (fix type / polarity / page / quote as needed), add missed ones, then set labelled_by and labelled_at.
 stock: ICICIBANK
 doc_sha256: b762916a40dc6ed34e0a8d758cffef63ea53f6acffd17fae400a67116e0db4a2
@@ -8,6 +8,36 @@ document_id: 56
 url: https://nsearchives.nseindia.com/corporate/ICICI2022_23102026175603_NSEBSE23102026.pdf
 expected_signals: []
 expected_metrics: {}
-proposed: null
+proposed:
+  - type: tone_shift
+    polarity: negative
+    page: 34
+    quote: The FCNR (B) deposits were raised during Q2. So, the full impact of this
+      on the average balance sheet will come in Q3, and we will see a further
+      moderation in margins
+    severity: 3
+    summary: Management guides to further NIM moderation in Q3 from the full FCNR(B)
+      impact, with recovery only from Q4.
+    quote_found: true
+  - type: demand_inflection
+    polarity: positive
+    page: 30
+    quote: What is driving it, I think, is a mix of factors. Working capital
+      requirements, some shift from bond markets, some shift from foreign
+      currency borrowing markets, and some amount of investment activity.
+    severity: 3
+    summary: Loan growth accelerated; corporate demand is shifting from bond and
+      foreign-currency markets to bank borrowing and investment activity.
+    quote_found: true
+  - type: guidance_up
+    polarity: positive
+    page: 26
+    quote: the full impact would reflect in the third quarter, after which we expect
+      the margins to start moving back up, even based on the current level of
+      policy rates.
+    severity: 2
+    summary: Management expects NIMs to rise after Q3 even at current policy rates,
+      with a house view of two more repo hikes.
+    quote_found: true
 labelled_by: null
 labelled_at: null

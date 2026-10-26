@@ -1,4 +1,4 @@
-# B-25 eval label draft (ce eval draft, 2026-10-26T13:24:28.430Z). Copy rows from proposed into expected_signals
+# B-25 eval label draft (ce eval draft, 2026-10-26T21:58:20.274Z). Copy rows from proposed into expected_signals
 # (fix type / polarity / page / quote as needed), add missed ones, then set labelled_by and labelled_at.
 stock: AXISBANK
 doc_sha256: d9d2f129006807b45a4c883bcee80e23c06b6390013ca3a97606badd7fd440f3
@@ -8,6 +8,33 @@ document_id: 290
 url: https://nsearchives.nseindia.com/corporate/AXISBANK1_17102026131104_PressRelease_IR_PPT_Q2FY27Signed.pdf
 expected_signals: []
 expected_metrics: {}
-proposed: null
+proposed:
+  - type: demand_inflection
+    polarity: positive
+    page: 16
+    quote: Total Advances excl. loans from the Bank for FCNR (B) deposits 13,29,968
+      19.1% 5.4%
+    severity: 3
+    summary: Loan growth accelerated, with advances up 23% YOY and 9% QOQ and
+      corporate loans up 34% YOY; a large part of it is FCNR(B)-linked lending,
+      and ex-FCNR advances grew 19% YOY.
+    quote_found: true
+  - type: tone_shift
+    polarity: negative
+    page: 20
+    quote: 3.46% 3.36%
+    severity: 3
+    summary: NIM fell sequentially to 3.36% from 3.46% in Q1FY27, driven by the
+      dilutive impact of FCNR (B) deposits and an interest reversal.
+    quote_found: true
+  - type: demand_inflection
+    polarity: positive
+    page: 3
+    quote: GNPA at 1.16% down 30 bps YOY and 12 bps QOQ, NNPA at 0.35% down 9 bps
+      YOY and 4 bps QOQ
+    severity: 2
+    summary: "Asset quality is improving: GNPA and NNPA are lower both YOY and QOQ,
+      and slippage and credit cost are down."
+    quote_found: true
 labelled_by: null
 labelled_at: null

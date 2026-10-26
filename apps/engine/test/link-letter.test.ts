@@ -1,3 +1,4 @@
+import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 import { linkLetter } from '../src/extract/link-letter.ts';
 
@@ -91,5 +92,21 @@ describe('D23 transcript link letters (B-11)', () => {
     it('with no annotations the printed-URL rules are unchanged', () => {
       expect(linkLetter(LETTER, [])).toEqual(linkLetter(LETTER));
     });
+  });
+});
+
+describe('Liferay document URLs (session-25 answer 2, FEDERALBNK #855)', () => {
+  const FED = JSON.parse(readFileSync(new URL('./fixtures/letters/nse-federalbnk-855.json', import.meta.url), 'utf8')) as string[];
+  const FULL = 'https://www.federal.bank.in/documents/10180/1152740829/Earnings+Call+Transcript_Q1FY27.pdf/5360f0c3-9d07-091f-f8ad-a8aa21e5c875?t=1784721703642';
+
+  it('a .pdf path segment followed by exactly one more segment is a PDF URL', () => {
+    const page = ['Transcript: https://ir.example.com/documents/10180/99/Earnings+Call.pdf/5360f0c3-9d07?t=1 thanks'];
+    expect(linkLetter(page)).toEqual({ kind: 'link', url: 'https://ir.example.com/documents/10180/99/Earnings+Call.pdf/5360f0c3-9d07?t=1' });
+    expect(linkLetter(['https://ir.example.com/documents/Earnings+Call.pdf/a/b'])).toMatchObject({ kind: 'link_only' });
+    expect(linkLetter(['https://ir.example.com/Earnings+Call.pdfx/a'])).toMatchObject({ kind: 'link_only' });
+  });
+
+  it('#855 (real page text): the printed URL the layout cut is a prefix of the annotated one, so that one is fetched', () => {
+    expect(linkLetter(FED, [FULL])).toEqual({ kind: 'link', url: FULL });
   });
 });

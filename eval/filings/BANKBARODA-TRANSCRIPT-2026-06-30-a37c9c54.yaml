@@ -1,4 +1,4 @@
-# B-25 eval label draft (ce eval draft, 2026-10-26T13:24:28.458Z). Copy rows from proposed into expected_signals
+# B-25 eval label draft (ce eval draft, 2026-10-26T21:58:20.743Z). Copy rows from proposed into expected_signals
 # (fix type / polarity / page / quote as needed), add missed ones, then set labelled_by and labelled_at.
 stock: BANKBARODA
 doc_sha256: a37c9c5499e96df723a0281e1df3ada419122a7e692a204e04f2bfa7bafe2d43
@@ -8,6 +8,46 @@ document_id: 552
 url: https://nsearchives.nseindia.com/corporate/BANKBARODA_30072026181329_SETranscript.pdf
 expected_signals: []
 expected_metrics: {}
-proposed: null
+proposed:
+  - type: tone_shift
+    polarity: negative
+    page: 5
+    quote: The ROA, considering this quarter impact slightly would be under watch,
+      but we'll give a full year guidance when we get into Q2 as far as the ROA
+      guidance is concerned.
+    severity: 4
+    summary: USD 600 million NMC settlement fully charged to Q1 P&L, cutting net
+      profit to Rs 1,278 crore and ROA to 0.25%; ROA guidance put on watch.
+    quote_found: true
+  - type: tone_shift
+    polarity: negative
+    page: 11
+    quote: we have almost an impact of roughly around INR 12,500 crores, out of
+      which, as you said, the floating provision of INR 2,500 crores is already
+      there.
+    severity: 3
+    summary: ECL transition impact of about Rs 12,000 crore, with 110 bps hit to
+      CRAR and 15-20 bps higher credit cost, larger than earlier indicated as
+      the project loan pullback shrank.
+    quote_found: true
+  - type: auditor_flag
+    polarity: neutral
+    page: 5
+    quote: The settlement has been reviewed by our statutory auditor, the Central
+      Statutory Auditor, and captured in their audit report.
+    severity: 2
+    summary: NMC settlement was reviewed by the central statutory auditor and
+      captured in the audit report.
+    quote_found: true
+  - type: new_segment
+    polarity: positive
+    page: 15
+    quote: we are tying up with one of the foreign banks in terms of merger and
+      acquisition finance and currently we are evaluating 3-4 deals jointly with
+      them.
+    severity: 2
+    summary: Tie-up with a foreign bank for merger and acquisition finance,
+      evaluating 3-4 deals jointly.
+    quote_found: true
 labelled_by: null
 labelled_at: null
