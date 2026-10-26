@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { MemoryAnalysisRepo } from '../src/analyse/analyse.ts';
-import { draftLabel, type EvalDoc, type EvalLabel, EvalLabelSchema, type EvalRepo, labelSheet, loadEvalLabels, matchSignals, pickFilings, quarterOf, runEval } from '../src/eval/eval.ts';
+import { draftLabel, mergeDraft, type EvalDoc, type EvalLabel, EvalLabelSchema, type EvalRepo, labelSheet, loadEvalLabels, matchSignals, pickFilings, quarterOf, runEval } from '../src/eval/eval.ts';
 import { loadLlmSettings } from '../src/config/settings.ts';
 import { FakeLLMClient } from '../src/llm/fake.ts';
 import { loadPrompt } from '../src/llm/prompt.ts';
@@ -144,5 +144,32 @@ describe('ce eval draft (B-25)', () => {
   it('the sheet still lists a filing with no proposed signal, so a missed one can be added', () => {
     const label = draftLabel({ stock: 'XYZFIN', sha256: sha('b'), docType: 'TRANSCRIPT', documentId: 2, url: 'https://x/b.pdf', filedAt: new Date('2026-10-23T09:00:00Z'), proposed: null, textByPage: PAGES_B, metrics: {} });
     expect(labelSheet([{ file: 'b.yaml', label }])).toContain('| XYZFIN TRANSCRIPT 2026-09-30 | [doc](https://x/b.pdf) | (not analysed yet) |');
+  });
+
+  describe('re-running the draft (session-25 step 2)', () => {
+    const base = { stock: 'ABCBANK', sha256: sha('a'), docType: 'RESULTS' as const, documentId: 1, url: 'https://x/a.pdf', filedAt: new Date('2026-10-23T09:00:00Z'), textByPage: PAGES_A, metrics: { pat: 100.4 } };
+    const old = draftLabel({ ...base, proposed: RESULTS_OUT.qual_signals });
+
+    it('keeps an existing proposed when the new one is null or empty', () => {
+      for (const proposed of [null, []]) {
+        const fresh = draftLabel({ ...base, proposed });
+        expect(mergeDraft(old, fresh)).toEqual({ ...fresh, proposed: old.proposed });
+      }
+    });
+
+    it('a new non-empty proposed replaces the old one; with no file the draft is written as is', () => {
+      const fresh = draftLabel({ ...base, proposed: RESULTS_OUT.qual_signals.slice(0, 1) });
+      expect(mergeDraft(old, fresh)).toEqual(fresh);
+      expect(mergeDraft(undefined, fresh)).toEqual(fresh);
+      const none = draftLabel({ ...base, proposed: null });
+      expect(mergeDraft(undefined, none)).toEqual(none);
+    });
+
+    it('a labelled file (non-empty expected_signals, or a labeller) is never overwritten', () => {
+      const fresh = draftLabel({ ...base, proposed: null });
+      const withExpected: EvalLabel = { ...old, expected_signals: [{ type: old.proposed![0]!.type, polarity: old.proposed![0]!.polarity, page: 1, quote: 'q' }] };
+      expect(mergeDraft(withExpected, fresh)).toBe('keep');
+      expect(mergeDraft({ ...old, labelled_by: 'milind', labelled_at: '2026-10-26' }, fresh)).toBe('keep');
+    });
   });
 });

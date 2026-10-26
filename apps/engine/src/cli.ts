@@ -20,7 +20,7 @@ import { loadDigestData } from './digest/prisma-repo.ts';
 import type { DigestJSON } from './digest/digest-json.ts';
 import { PrismaScenarioRepo } from './digest/prisma-scenario-repo.ts';
 import { priceTargetHits, renderScenariosMarkdown, runScenarios, type ScenarioOutput, type ScenarioRunReport, scenarioTargets, withScenarios } from './digest/scenario.ts';
-import { draftLabel, type EvalLabel, labelSheet, loadEvalLabels, pickFilings, runEval } from './eval/eval.ts';
+import { draftLabel, type EvalLabel, labelSheet, mergeDraft,loadEvalLabels, pickFilings, runEval } from './eval/eval.ts';
 import { PrismaEvalRepo } from './eval/prisma-repo.ts';
 import { PdfExtractor } from './extract/pdf.ts';
 import { g0LogRow, runG0 } from './gates/g0.ts';
@@ -160,7 +160,8 @@ const USAGE = `usage (any command takes --db <name>: the same server as DATABASE
                                                        new ₹; a filing whose document is not stored is listed, not scored)
   ce eval draft [--n 30] [--dir eval/filings]          (B-25: n stored top-50 filings (results, transcripts, decks) → one YAML each with
                                                        the model's cached signals as 'proposed'; .review/eval-labels.md to mark; a file
-                                                       already labelled is never overwritten; DB only, 0 requests, 0 LLM calls)
+                                                       already labelled is never overwritten, an earlier 'proposed' is kept when the
+                                                       new one is empty; DB only, 0 requests, 0 LLM calls)
   ce audit --days <N> [--sample 20] [--seed <N>] [--max-api 10] [--no-cooldown]
                                                       (B-21: random active stocks' per-stock BSE listing (RESULTS / TRANSCRIPT / AR,
                                                        last N days) vs the stored docs, D35 union; misses printed; a stock over the
@@ -1033,6 +1034,7 @@ async function evalDraft(db: Db, blobs: LocalBlobStore, v: { n?: string; dir?: s
   mkdirSync(dir, { recursive: true });
   const rows: { file: string; label: EvalLabel }[] = [];
   let kept = 0;
+  let keptProposed = 0;
   for (const p of picked) {
     const d = p.doc;
     const core = prompts.filter((x) => x.appliesTo.includes(d.docType));
@@ -1046,19 +1048,21 @@ async function evalDraft(db: Db, blobs: LocalBlobStore, v: { n?: string; dir?: s
     });
     const file = quarterFile(label.quarter);
     const existing = existsSync(file) ? loadEvalLabels(dir).labels.find((l) => `${dir}/${l.file}` === file) : undefined;
-    if (existing?.label.labelled_by) {
+    const merged = mergeDraft(existing?.label, label);
+    if (merged === 'keep') {
       kept++;
-      rows.push({ file, label: existing.label });
+      rows.push({ file, label: existing!.label });
       continue;
     }
-    writeFileSync(file, `# B-25 eval label draft (ce eval draft, ${new Date().toISOString()}). Copy rows from proposed into expected_signals\n# (fix type / polarity / page / quote as needed), add missed ones, then set labelled_by and labelled_at.\n${stringify(label)}`);
-    rows.push({ file, label });
+    if (merged.proposed !== label.proposed) keptProposed++;
+    writeFileSync(file, `# B-25 eval label draft (ce eval draft, ${new Date().toISOString()}). Copy rows from proposed into expected_signals\n# (fix type / polarity / page / quote as needed), add missed ones, then set labelled_by and labelled_at.\n${stringify(merged)}`);
+    rows.push({ file, label: merged });
   }
   mkdirSync(dirname(EVAL_SHEET), { recursive: true });
   writeFileSync(EVAL_SHEET, labelSheet(rows));
   const byType = Map.groupBy(picked, (p) => p.docType);
   console.log(`eval draft: ${picked.length}/${n} filing(s) from ${candidates.length} stored top-50 filings (${[...byType].map(([t, l]) => `${t} ${l.length}`).join(', ')}); ${new Set(picked.map((p) => p.stock)).size} stocks`);
-  console.log(`  with proposed signals: ${rows.filter((r) => r.label.proposed).length}; not analysed yet: ${rows.filter((r) => !r.label.proposed).length}; proposed signals: ${rows.reduce((s, r) => s + (r.label.proposed?.length ?? 0), 0)}; already labelled (kept): ${kept}`);
+  console.log(`  with proposed signals: ${rows.filter((r) => r.label.proposed).length}; not analysed yet: ${rows.filter((r) => !r.label.proposed).length}; proposed signals: ${rows.reduce((s, r) => s + (r.label.proposed?.length ?? 0), 0)}; already labelled (kept): ${kept}; earlier proposed kept (new one empty): ${keptProposed}`);
   console.log(`  -> ${dir}/ and ${EVAL_SHEET}`);
   return 0;
 }

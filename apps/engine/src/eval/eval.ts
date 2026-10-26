@@ -253,6 +253,16 @@ export function draftLabel(d: {
   };
 }
 
+/**
+ * Re-running `ce eval draft` over an existing file: a labelled file (non-empty expected_signals, or labelled_by set) is
+ * kept as it is; otherwise the new draft is written, keeping the old `proposed` when the new one is null or empty.
+ */
+export function mergeDraft(existing: EvalLabel | undefined, fresh: EvalLabel): EvalLabel | 'keep' {
+  if (!existing) return fresh;
+  if (existing.labelled_by || existing.expected_signals.length) return 'keep';
+  return fresh.proposed?.length || !existing.proposed?.length ? fresh : { ...fresh, proposed: existing.proposed };
+}
+
 const cell = (s: string) => s.replace(/\|/g, '\\|').replace(/\s+/g, ' ').trim();
 
 /** `.review/eval-labels.md`: one row per proposed signal (or one per filing with none) for ✓ / ✗ / fix marks. */
