@@ -1,0 +1,13 @@
+# B-25 eval label draft (ce eval draft, 2026-10-26T13:24:28.336Z). Copy rows from proposed into expected_signals
+# (fix type / polarity / page / quote as needed), add missed ones, then set labelled_by and labelled_at.
+stock: YESBANK
+doc_sha256: 0bd3f5332ccfad9bc1ef860b51ffd6320efeb853bdadf5718419308314d190cd
+doc_type: TRANSCRIPT
+quarter: 2026-09-30
+document_id: 41
+url: https://nsearchives.nseindia.com/corporate/YESBANK_23102026214522_SE_Intimation_signed_23102026.pdf
+expected_signals: []
+expected_metrics: {}
+proposed: null
+labelled_by: null
+labelled_at: null

@@ -1,0 +1,13 @@
+# B-25 eval label draft (ce eval draft, 2026-10-26T13:24:28.470Z). Copy rows from proposed into expected_signals
+# (fix type / polarity / page / quote as needed), add missed ones, then set labelled_by and labelled_at.
+stock: FEDERALBNK
+doc_sha256: e5f3e0f86b1b08e5edc1110e20ea1a58f56502f8501714beb495b787e2478860
+doc_type: RESULTS
+quarter: 2026-09-30
+document_id: 804
+url: https://nsearchives.nseindia.com/corporate/FEDERALBNK_16102026132028_FBL_BM_Outcome_Q2_S.pdf
+expected_signals: []
+expected_metrics: {}
+proposed: null
+labelled_by: null
+labelled_at: null

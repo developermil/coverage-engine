@@ -1,0 +1,13 @@
+# B-25 eval label draft (ce eval draft, 2026-10-26T13:24:28.436Z). Copy rows from proposed into expected_signals
+# (fix type / polarity / page / quote as needed), add missed ones, then set labelled_by and labelled_at.
+stock: BAJAJFINSV
+doc_sha256: 98014907d7d80f9978162591236a06c2ace5b40cd421954bfa1cf34bc92a8bd8
+doc_type: RESULTS
+quarter: 2026-06-30
+document_id: 397
+url: https://nsearchives.nseindia.com/corporate/BAJAJFINSV_31072026115610_SEIntimationsjuly2026.pdf
+expected_signals: []
+expected_metrics: {}
+proposed: null
+labelled_by: null
+labelled_at: null

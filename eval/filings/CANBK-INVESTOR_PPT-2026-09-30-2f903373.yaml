@@ -1,0 +1,13 @@
+# B-25 eval label draft (ce eval draft, 2026-10-26T13:24:28.447Z). Copy rows from proposed into expected_signals
+# (fix type / polarity / page / quote as needed), add missed ones, then set labelled_by and labelled_at.
+stock: CANBK
+doc_sha256: 2f90337366a15977e8c453096df436a41d088c9bb61ccca943e77c73229b4512
+doc_type: INVESTOR_PPT
+quarter: 2026-09-30
+document_id: 645
+url: https://nsearchives.nseindia.com/corporate/CANBK_14102026121259_LettertoSE14102026IPsD.pdf
+expected_signals: []
+expected_metrics: {}
+proposed: null
+labelled_by: null
+labelled_at: null
