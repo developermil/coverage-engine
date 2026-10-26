@@ -1,10 +1,17 @@
 import Anthropic from '@anthropic-ai/sdk';
-import { BETAS, fatal, type messageParams } from './anthropic.ts';
+import { BETAS, fatal, messageParams } from './anthropic.ts';
 
-/** One request of a Message Batch: our custom_id and the same Messages API params a direct call sends (D81). */
+/** One request of a Message Batch: our custom_id and the same Messages API params a direct call sends (D81), minus `fallbacks` (D85). */
 export interface BatchRequest {
   customId: string;
-  params: ReturnType<typeof messageParams>;
+  params: Omit<ReturnType<typeof messageParams>, 'fallbacks'>;
+}
+
+/** D85: a direct call's params without `fallbacks`, which the Batches API rejects (400, 27 Oct). */
+export function batchParams(...args: Parameters<typeof messageParams>): BatchRequest['params'] {
+  const params: Partial<ReturnType<typeof messageParams>> = messageParams(...args);
+  delete params.fallbacks;
+  return params as BatchRequest['params'];
 }
 
 /** One line of a batch's results, as the Message Batches API returns it. */

@@ -91,6 +91,14 @@ describe('Batch API mode for the backfill (D81)', () => {
     expect(s.api.created[0]!.map((r) => JSON.stringify(r.params.messages).match(/bank (\d)/)![1])).toEqual(['2', '4']);
   });
 
+  it('batch requests carry no `fallbacks` (400 from the Batches API, 27 Oct); everything else as a direct call (D85)', async () => {
+    const s = setup(1);
+    await submitBatch({ ...s, prompts: [CORE] });
+    const params = s.api.created[0]![0]!.params as Record<string, unknown>;
+    expect('fallbacks' in params).toBe(false);
+    expect(params).toMatchObject({ model: 'claude-sonnet-5-5', system: CORE.system });
+  });
+
   it('a partial failure: 1 of 3 items errors → it stays pending (no row, next submit sends it again), 2 are stored', async () => {
     const s = setup(3, (id) => (id === 'r1' ? { type: 'errored', error: { type: 'api_error', message: 'overloaded' } } : message(OUTPUT)));
     await submitBatch({ ...s, prompts: [CORE] });

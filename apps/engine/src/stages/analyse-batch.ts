@@ -3,8 +3,8 @@ import type { z } from 'zod';
 import { analysisSchema, type AnalysisKey, type AnalysisRepo, coreInputs } from '../analyse/analyse.ts';
 import { clientInputs, clientReads, type ClientTenant } from '../analyse/client.ts';
 import type { LlmSettings } from '../config/settings.ts';
-import { messageParams, parseAnswer, requestBytes } from '../llm/anthropic.ts';
-import type { BatchApi, BatchRequest } from '../llm/batch.ts';
+import { parseAnswer, requestBytes } from '../llm/anthropic.ts';
+import { type BatchApi, batchParams, type BatchRequest } from '../llm/batch.ts';
 import { clientOutputZod } from '../llm/client-prompt.ts';
 import { render } from '../llm/prompt.ts';
 import { costInr, istDate, type SpendRepo, worstCaseInr } from '../llm/spend.ts';
@@ -163,7 +163,7 @@ export async function submitBatch(o: Opts): Promise<SubmitReport> {
     const items: BatchItem[] = [];
     let reserveStandardInr = 0;
     for (const c of calls) {
-      const params = messageParams(settings, c.item.model, c.prompt, c.messages);
+      const params = batchParams(settings, c.item.model, c.prompt, c.messages); // D85: no `fallbacks`; a refusal stays pending
       const bytes = requestBytes(c.prompt, c.messages);
       const reserve = worstCaseInr(settings, c.item.model, bytes, params.max_tokens, { batch: true });
       if (used + reserve > cap) break; // F4: the rest waits, highest priority first
