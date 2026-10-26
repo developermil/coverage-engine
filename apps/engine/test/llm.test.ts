@@ -3,7 +3,7 @@ import { describe, expect, it } from 'vitest';
 import { z } from 'zod';
 import { AnthropicLLMClient, type CreateMessage } from '../src/llm/anthropic.ts';
 import { loadLlmSettings } from '../src/config/settings.ts';
-import { MemorySpendRepo } from '../src/llm/spend.ts';
+import { costFigures, costInr, fmtFigures, MemorySpendRepo } from '../src/llm/spend.ts';
 import { loadPrompt, parsePrompt, render } from '../src/llm/prompt.ts';
 import { LlmBudgetError, LlmFatalError, LlmSchemaError } from '../src/llm/types.ts';
 
@@ -42,7 +42,15 @@ describe('config/settings.yaml (B-09)', () => {
     expect(settings.models.analysis).toBe('claude-sonnet-5-5');
     expect(settings.prices_usd_per_mtok['claude-sonnet-5-5']).toEqual({ input: 2, output: 10 });
     expect(settings.budget_inr_daily).toBe(200);
-    expect([settings.usd_inr, settings.gst_factor]).toEqual([88, 1.18]);
+    expect([settings.usd_inr, settings.gst, settings.batch_price]).toEqual([95, 0.18, 0.5]); // Milind, 26 Oct: ₹95/$
+  });
+
+  it('every estimate has three figures: $ (API, pre-GST), ₹ at usd_inr, ₹ incl 18% GST; batch = 50 % of the API price', () => {
+    // 1 M input + 0.1 M output on Sonnet 5.5 = $2 + $1 = $3
+    expect(costFigures(settings, 'claude-sonnet-5-5', 1e6, 1e5)).toMatchObject({ usd: 3, inr: 285, inrGst: expect.closeTo(336.3, 9) });
+    expect(costFigures(settings, 'claude-sonnet-5-5', 1e6, 1e5, { batch: true })).toMatchObject({ usd: 1.5, inr: 142.5, inrGst: expect.closeTo(168.15, 9) });
+    expect(costInr(settings, 'claude-sonnet-5-5', 1e6, 1e5).inr).toBeCloseTo(336.3, 9); // caps compare the incl-GST figure
+    expect(fmtFigures(settings, { usd: 3, inr: 285, inrGst: 336.3 })).toBe('$3.00 (API, pre-GST) · ₹285 at ₹95/$ · ₹336 incl 18% GST');
   });
 });
 
@@ -80,9 +88,9 @@ describe('AnthropicLLMClient (B-09, D4)', () => {
     const { llm, sent, spend } = client([() => reply('{"n": 3}', { input_tokens: 100_000, output_tokens: 10_000 })]);
     const r = await llm.completeJson(PROMPT, { stock: { name: 'HUL' }, metrics: { prev: {} } }, Schema);
     expect(r.data).toEqual({ n: 3 });
-    // 0.1 MTok in × $2 + 0.01 MTok out × $10 = $0.30 → × ₹88 × 1.18 GST = ₹31.152
-    expect(r.costInr).toBeCloseTo(31.152, 6);
-    expect(await spend.spentInr('2026-10-23')).toBeCloseTo(31.152, 6);
+    // 0.1 MTok in × $2 + 0.01 MTok out × $10 = $0.30 → × ₹95 × 1.18 GST = ₹33.63 (was ₹31.152 at ₹88)
+    expect(r.costInr).toBeCloseTo(33.63, 6);
+    expect(await spend.spentInr('2026-10-23')).toBeCloseTo(33.63, 6);
     expect(sent[0]!.model).toBe('claude-sonnet-5-5');
     expect(sent[0]!.output_config?.format).toMatchObject({ type: 'json_schema' });
     expect(r.calls).toBe(1);
@@ -94,8 +102,8 @@ describe('AnthropicLLMClient (B-09, D4)', () => {
     const r = await llm.completeJson(PROMPT, { stock: { name: 'HUL' }, metrics: { prev: {} } }, Schema);
     expect(sent[0]!.model).toBe('claude-sonnet-5-5');
     expect(r.model).toBe('claude-opus-4-8');
-    // 0.1 × $5 + 0.01 × $25 = $0.75 → × 88 × 1.18 = ₹77.88
-    expect(r.costInr).toBeCloseTo(77.88, 6);
+    // 0.1 × $5 + 0.01 × $25 = $0.75 → × ₹95 × 1.18 = ₹84.075 (was ₹77.88 at ₹88)
+    expect(r.costInr).toBeCloseTo(84.075, 6);
   });
 
   it('schema failure → one repair retry with the zod error → ok', async () => {

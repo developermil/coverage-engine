@@ -3,7 +3,7 @@ import { clientOutputZod, type ClientPromptSpec, questionsText } from '../llm/cl
 import { LlmSchemaError, type LLMClient, type PromptSpec } from '../llm/types.ts';
 import { verifyQuotes } from '../signals/qual.ts';
 import type { DocType } from '../sources/types.ts';
-import type { AnalyseStageRepo } from '../stages/analyse.ts';
+import type { AnalyseDoc, AnalyseStageRepo } from '../stages/analyse.ts';
 import { quarterEndBefore } from '../stages/xbrl-fetch.ts';
 import { type AnalysisKey, type AnalysisRepo, docText } from './analyse.ts';
 
@@ -148,6 +148,21 @@ export interface ClientTenant {
   clients: ClientPromptSpec[];
 }
 
+/** A tenant's documents and, per client prompt, the ones it reads (direct and batch path). */
+export async function clientReads(t: ClientTenant, repo: Pick<AnalyseStageRepo, 'listToAnalyse'>): Promise<{ docs: AnalyseDoc[]; reads: Map<ClientPromptSpec, Set<AnalyseDoc>> }> {
+  const mine = new Set(t.stockIds);
+  const docs = (await repo.listToAnalyse([...new Set(t.clients.flatMap((c) => c.prompt.appliesTo))])).filter((d) => mine.has(d.stockId));
+  // D67 (2): a source_docs prompt reads one document per stock and quarter (a deck filed later replaces the results
+  // PDF: one call on the deck, never a second section); a document without a filing date is not grouped.
+  const reads = new Map(t.clients.map((c) => {
+    const mineDocs = docs.filter((d) => c.prompt.appliesTo.includes(d.docType));
+    if (!c.sourceDocs) return [c, new Set(mineDocs)] as const;
+    const dated = mineDocs.flatMap((d) => (d.filedAt ? [{ ...d, filedAt: d.filedAt, pages: d.pageCount, doc: d }] : []));
+    return [c, new Set([...mineDocs.filter((d) => !d.filedAt), ...onePerQuarter(dated, c.sourceDocs).map((x) => x.doc)])] as const;
+  }));
+  return { docs, reads };
+}
+
 /**
  * After the core pass: each tenant's client prompts on the documents of its stocks they apply to. The core output comes
  * from the core cache (the prompt the client extends, same model); budget and billing errors propagate like the core pass.
@@ -167,16 +182,7 @@ export async function runClientAnalyse(opts: {
   for (const t of opts.tenants) {
     const counts = (byTenant[t.id] = { new: 0, cached: 0, failed: 0 });
     if (!t.clients.length) continue;
-    const mine = new Set(t.stockIds);
-    const docs = (await opts.repo.listToAnalyse([...new Set(t.clients.flatMap((c) => c.prompt.appliesTo))])).filter((d) => mine.has(d.stockId));
-    // D67 (2): a source_docs prompt reads one document per stock and quarter (a deck filed later replaces the results
-    // PDF: one call on the deck, never a second section); a document without a filing date is not grouped.
-    const reads = new Map(t.clients.map((c) => {
-      const mineDocs = docs.filter((d) => c.prompt.appliesTo.includes(d.docType));
-      if (!c.sourceDocs) return [c, new Set(mineDocs)];
-      const dated = mineDocs.flatMap((d) => (d.filedAt ? [{ ...d, filedAt: d.filedAt, pages: d.pageCount, doc: d }] : []));
-      return [c, new Set([...mineDocs.filter((d) => !d.filedAt), ...onePerQuarter(dated, c.sourceDocs).map((x) => x.doc)])];
-    }));
+    const { docs, reads } = await clientReads(t, opts.repo);
     for (const doc of docs) {
       for (const client of t.clients.filter((c) => reads.get(c)!.has(doc))) {
         const core = opts.cores.find((p) => p.id === client.extends);

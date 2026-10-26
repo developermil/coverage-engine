@@ -297,3 +297,36 @@ model JobLock {
 
   @@map("job_lock")
 }
+
+// D81: Message Batches API submissions (`ce run analyse --batch`), read back by `--collect`.
+model LlmBatch {
+  id          String    @id // Anthropic's batch id
+  submittedAt DateTime  @map("submitted_at") @db.Timestamptz
+  reserveInr  Decimal   @map("reserve_inr") // D39 worst case at the batch price, held against the cap until collected
+  collectedAt DateTime? @map("collected_at") @db.Timestamptz
+
+  items LlmBatchItem[]
+
+  @@map("llm_batch")
+}
+
+model LlmBatchItem {
+  id            Int           @id @default(autoincrement())
+  batchId       String        @map("batch_id")
+  customId      String        @map("custom_id")
+  documentId    Int           @map("document_id")
+  docSha256     String        @map("doc_sha256")
+  promptId      String        @map("prompt_id")
+  promptVersion Int           @map("prompt_version")
+  model         String
+  scope         String
+  layer         AnalysisLayer
+  reserveInr    Decimal       @map("reserve_inr")
+  status        String        @default("pending") // pending | stored | failed (a failed item is sent again by a later run)
+  error         String?
+
+  batch LlmBatch @relation(fields: [batchId], references: [id])
+
+  @@unique([batchId, customId])
+  @@map("llm_batch_item")
+}

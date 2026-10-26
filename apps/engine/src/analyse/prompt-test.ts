@@ -2,7 +2,7 @@ import type { LlmSettings } from '../config/settings.ts';
 import type { ClientCardSection } from '../digest/digest-json.ts';
 import type { ClientPromptSpec } from '../llm/client-prompt.ts';
 import { render } from '../llm/prompt.ts';
-import { worstCaseInr } from '../llm/spend.ts';
+import { figuresFromInrGst, fmtFigures, worstCaseInr } from '../llm/spend.ts';
 import type { LLMClient, PromptSpec } from '../llm/types.ts';
 import type { DocType } from '../sources/types.ts';
 import type { AnalysisRepo } from './analyse.ts';
@@ -99,7 +99,7 @@ export async function runPromptTest(o: {
     const bytes = Buffer.byteLength(client.prompt.system + JSON.stringify([{ role: 'user', content: render(client.prompt.user, inputs) }]));
     const cached = await analyses.find({ docSha256: doc.sha256, promptId: client.id, promptVersion: client.version, model, scope: o.tenantId });
     const reserve = cached ? 0 : worstCaseInr(o.settings, model, bytes, client.prompt.maxOutputTokens ?? o.settings.max_output_tokens);
-    log(`  ${docLabel(doc)}: ${textByPage.length} pages, ${bytes} bytes in, core output ${coreRow ? 'cached' : 'not cached (none sent)'}, worst case ₹${reserve.toFixed(2)}${cached ? ' (cached)' : ''}`);
+    log(`  ${docLabel(doc)}: ${textByPage.length} pages, ${bytes} bytes in, core output ${coreRow ? 'cached' : 'not cached (none sent)'}, worst case ${fmtFigures(o.settings, figuresFromInrGst(o.settings, reserve), 2)}${cached ? ' (cached)' : ''}`);
     reserveInr += reserve;
     prepared.push({ doc, textByPage, coreOutput: coreRow?.output ?? null });
   }

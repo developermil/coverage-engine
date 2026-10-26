@@ -9,13 +9,41 @@ export interface SpendRepo {
 
 export const istDate = (d: Date) => new Date(d.getTime() + 330 * 60_000).toISOString().slice(0, 10);
 
-/** Usage tokens × configured USD price × FX rate × GST factor. Unknown models are priced at the dearest configured one. */
-export function costInr(settings: LlmSettings, model: string, inputTokens: number, outputTokens: number): { inr: number; priced: string } {
+/** An estimate's three figures: $ (API, pre-GST), ₹ at usd_inr, ₹ incl GST (the one caps compare). */
+export interface CostFigures {
+  usd: number;
+  inr: number;
+  inrGst: number;
+}
+
+/** `batch`: the Message Batches API price (D81, `batch_price` × the standard price). */
+export interface PriceOpts {
+  batch?: boolean;
+}
+
+/** Usage tokens × configured USD price (× batch_price for a batch), then ₹ at usd_inr and ₹ incl GST. Unknown models: dearest. */
+export function costFigures(settings: LlmSettings, model: string, inputTokens: number, outputTokens: number, o: PriceOpts = {}): CostFigures & { priced: string } {
   const prices = settings.prices_usd_per_mtok;
   let priced = model;
   if (!prices[priced]) priced = Object.keys(prices).sort((a, b) => prices[b]!.output - prices[a]!.output)[0]!;
   const p = prices[priced]!;
-  return { inr: ((inputTokens * p.input + outputTokens * p.output) / 1e6) * settings.usd_inr * settings.gst_factor, priced };
+  const usd = ((inputTokens * p.input + outputTokens * p.output) / 1e6) * (o.batch ? settings.batch_price : 1);
+  return { ...toFigures(settings, usd), priced };
+}
+
+export const toFigures = (settings: LlmSettings, usd: number): CostFigures => ({ usd, inr: usd * settings.usd_inr, inrGst: usd * settings.usd_inr * (1 + settings.gst) });
+/** ₹ incl GST back to the three figures (for totals summed in ₹). */
+export const figuresFromInrGst = (settings: LlmSettings, inrGst: number): CostFigures => toFigures(settings, inrGst / settings.usd_inr / (1 + settings.gst));
+
+/** One line, each figure labelled: "$3.00 (API, pre-GST) · ₹285 at ₹95/$ · ₹336 incl 18% GST". */
+export function fmtFigures(settings: LlmSettings, f: CostFigures, digits = 0): string {
+  return `$${f.usd.toFixed(2)} (API, pre-GST) · ₹${f.inr.toFixed(digits)} at ₹${settings.usd_inr}/$ · ₹${f.inrGst.toFixed(digits)} incl ${Math.round(settings.gst * 100)}% GST`;
+}
+
+/** The incl-GST ₹ of a call (logged spend, D39 reservations and caps). */
+export function costInr(settings: LlmSettings, model: string, inputTokens: number, outputTokens: number, o: PriceOpts = {}): { inr: number; priced: string } {
+  const f = costFigures(settings, model, inputTokens, outputTokens, o);
+  return { inr: f.inrGst, priced: f.priced };
 }
 
 /** Text sent to the model rarely tokenises at under 2 bytes a token (English ≈ 4, number-heavy filings ≈ 2.5–3). */
@@ -26,8 +54,8 @@ const BYTES_PER_TOKEN_FLOOR = 2;
  * never exceeds. A call is sent only if today's spend plus this stays within the cap. D40: `maxOutputTokens` is the
  * prompt's own cap when it has one.
  */
-export function worstCaseInr(settings: LlmSettings, model: string, inputBytes: number, maxOutputTokens = settings.max_output_tokens): number {
-  return costInr(settings, model, Math.ceil(inputBytes / BYTES_PER_TOKEN_FLOOR), maxOutputTokens).inr;
+export function worstCaseInr(settings: LlmSettings, model: string, inputBytes: number, maxOutputTokens = settings.max_output_tokens, o: PriceOpts = {}): number {
+  return costInr(settings, model, Math.ceil(inputBytes / BYTES_PER_TOKEN_FLOOR), maxOutputTokens, o).inr;
 }
 
 export class MemorySpendRepo implements SpendRepo {
