@@ -168,3 +168,25 @@ describe('XBRL → metric table (B-07)', () => {
     expect(logs).toEqual([expect.stringMatching(/stock 1 doc 1: skipped, unsupported bank XBRL: no owners' profit concept on a consolidated filing/)]);
   });
 });
+
+describe('March filings: the 3-month reporting period, not the fiscal year (night 26 Oct, 8 skips)', () => {
+  const bel = xml('bel-q4fy26-consolidated.xml');
+  // the year-to-date (FourD) DateOfStart/End facts moved before the quarter (OneD) ones, as a filing may order them
+  const ytdFirst = (() => {
+    const ytd = /\s*<in-capmkt:DateOfStartOfReportingPeriod contextRef="FourD">[^]*?<in-capmkt:DateOfEndOfReportingPeriod contextRef="FourD">[^<]*<\/in-capmkt:DateOfEndOfReportingPeriod>/.exec(bel)![0];
+    return bel.replace(ytd, '').replace('<in-capmkt:DateOfStartOfReportingPeriod contextRef="OneD">', `${ytd.trim()}\n  <in-capmkt:DateOfStartOfReportingPeriod contextRef="OneD">`);
+  })();
+
+  it('a file whose first DateOfStart fact is the fiscal year still reads the Jan–Mar quarter, same numbers as before', () => {
+    expect(ytdFirst.indexOf('contextRef="FourD">2025-04-01')).toBeLessThan(ytdFirst.indexOf('contextRef="OneD">2026-01-01'));
+    const a = asResults(parseResultsXbrl(ytdFirst));
+    const b = asResults(parseResultsXbrl(bel));
+    expect([a.periodStart, a.periodEnd]).toEqual(['2026-01-01', '2026-03-31']);
+    expect(a.metrics).toEqual(b.metrics);
+  });
+
+  it('a file with only the fiscal-year period stays skipped (no Q4 by subtraction)', () => {
+    const fyOnly = bel.replace(/<in-capmkt:DateOfStartOfReportingPeriod contextRef="OneD">[^<]*<\/in-capmkt:DateOfStartOfReportingPeriod>\s*<in-capmkt:DateOfEndOfReportingPeriod contextRef="OneD">[^<]*<\/in-capmkt:DateOfEndOfReportingPeriod>/, '');
+    expect(parseResultsXbrl(fyOnly)).toEqual({ kind: 'skipped', reason: 'not a quarter: 2025-04-01..2026-03-31' });
+  });
+});

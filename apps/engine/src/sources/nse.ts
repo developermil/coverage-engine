@@ -103,6 +103,27 @@ export interface NseResultsXbrl {
 
 const MONTHS: Record<string, string> = { jan: '01', feb: '02', mar: '03', apr: '04', may: '05', jun: '06', jul: '07', aug: '08', sep: '09', oct: '10', nov: '11', dec: '12' };
 
+/** The corporates-financial-results answer (live, or the list saved on 25 Oct) -> rows with an nsearchives XBRL link; null on another shape. */
+export function parseNseFinancialResults(data: unknown): NseResultsXbrl[] | null {
+  const rows = Array.isArray(data) ? data : (data as { data?: unknown } | null)?.data;
+  if (!Array.isArray(rows)) return null;
+  return (rows as Record<string, unknown>[]).flatMap((r) => {
+    const xbrlUrl = String(r.xbrl ?? '').trim();
+    const end = /^(\d{2})-([A-Za-z]{3})-(\d{4})$/.exec(String(r.toDate ?? '').trim());
+    const mm = end && MONTHS[end[2]!.toLowerCase()];
+    if (!NSEARCHIVES.test(xbrlUrl) || !end || !mm) return [];
+    const filed = /^(\d{2})-([A-Za-z]{3})-(\d{4}) (\d{2}:\d{2})(:\d{2})?/.exec(String(r.filingDate ?? '').trim());
+    const fm = filed && MONTHS[filed[2]!.toLowerCase()];
+    return [{
+      symbol: String(r.symbol ?? '').trim(),
+      consolidated: /^consolidated$/i.test(String(r.consolidated ?? '').trim()),
+      periodEnd: `${end[3]}-${mm}-${end[1]}`,
+      filedAt: filed && fm ? new Date(`${filed[3]}-${fm}-${filed[1]}T${filed[4]}${filed[5] ?? ':00'}+05:30`) : null,
+      xbrlUrl,
+    }];
+  });
+}
+
 /** IST wall clock from sort_date ("YYYY-MM-DD HH:MM:SS") or an_dt ("DD-Mon-YYYY HH:MM:SS"). */
 export function nseTime(r: Pick<NseRow, 'sort_date' | 'an_dt'>): Date | null {
   const s = /^(\d{4})-(\d{2})-(\d{2})[ T](\d{2}:\d{2}:\d{2})/.exec(r.sort_date ?? '');
@@ -222,23 +243,9 @@ export class NseSource implements FilingSource {
     } catch {
       throw new Error(`NSE financial results: non-JSON response: ${body.slice(0, 120)}`);
     }
-    const rows = Array.isArray(data) ? data : (data as { data?: unknown }).data;
-    if (!Array.isArray(rows)) throw new Error(`NSE financial results: unexpected shape: ${body.slice(0, 120)}`);
-    return (rows as Record<string, unknown>[]).flatMap((r) => {
-      const xbrlUrl = String(r.xbrl ?? '').trim();
-      const end = /^(\d{2})-([A-Za-z]{3})-(\d{4})$/.exec(String(r.toDate ?? '').trim());
-      const mm = end && MONTHS[end[2]!.toLowerCase()];
-      if (!NSEARCHIVES.test(xbrlUrl) || !end || !mm) return [];
-      const filed = /^(\d{2})-([A-Za-z]{3})-(\d{4}) (\d{2}:\d{2})(:\d{2})?/.exec(String(r.filingDate ?? '').trim());
-      const fm = filed && MONTHS[filed[2]!.toLowerCase()];
-      return [{
-        symbol: String(r.symbol ?? '').trim(),
-        consolidated: /^consolidated$/i.test(String(r.consolidated ?? '').trim()),
-        periodEnd: `${end[3]}-${mm}-${end[1]}`,
-        filedAt: filed && fm ? new Date(`${filed[3]}-${fm}-${filed[1]}T${filed[4]}${filed[5] ?? ':00'}+05:30`) : null,
-        xbrlUrl,
-      }];
-    });
+    const rows = parseNseFinancialResults(data);
+    if (!rows) throw new Error(`NSE financial results: unexpected shape: ${body.slice(0, 120)}`);
+    return rows;
   }
 
   /** One results XBRL instance from nsearchives (B-07c). Any other host is refused without a request. */

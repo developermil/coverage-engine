@@ -37,7 +37,7 @@ import { ingestPrices } from './prices/ingest.ts';
 import { PrismaPriceRepo } from './prices/prisma-repo.ts';
 import { intervalMs, loadSourcesConfig } from './config/sources.ts';
 import { BseSource, bseClient, istDay, istDayStart, verifyWithLookback } from './sources/bse.ts';
-import { NseRefusedError, type NseRow, NseSource, nseClient, nseSession } from './sources/nse.ts';
+import { NseRefusedError, type NseRow, NseSource, nseClient, nseSession, parseNseFinancialResults } from './sources/nse.ts';
 import { BlockStop, noCooldown, type PoliteClientOptions, RequestCapError } from './sources/http.ts';
 import type { FilingSource } from './sources/types.ts';
 import { runAnalyse } from './stages/analyse.ts';
@@ -48,7 +48,7 @@ import { runExtract } from './stages/extract.ts';
 import { PrismaDedupeRepo } from './stages/prisma-dedupe-repo.ts';
 import { runFetch } from './stages/fetch.ts';
 import { fetchQuarterXbrl, runXbrlFetch } from './stages/xbrl-fetch.ts';
-import { type HistoryPlan, runHistoryBackfill, splitPlan, WWW_HOST } from './stages/history-backfill.ts';
+import { type HistoryPlan, NSE_ARCHIVES_HOST, runHistoryBackfill, splitPlan, WWW_HOST } from './stages/history-backfill.ts';
 import { FileListCache, FileSkipLedger, PrismaHistoryRepo } from './stages/prisma-history-repo.ts';
 import { probeXbrl } from './stages/xbrl-probe.ts';
 import { PoliteLinkFetcher, runLinkFetch } from './stages/link-fetch.ts';
@@ -149,7 +149,7 @@ const USAGE = `usage (any command takes --db <name>: the same server as DATABASE
                                                       (each stock's latest listed results XBRL, raw, saved to --out (default
                                                        test/fixtures/xbrl/bfsi) for a parser bead; BSE only; the list is shared
                                                        with backfill-history's cache of the IST day; caps default 1 per stock each)
-  ce backfill-history [--quarters 8] [--stocks SYM,..] [--max-api 10] [--max-www 100] [--dry-run [--groups N]]
+  ce backfill-history [--quarters 8] [--stocks SYM,..] [--max-api 10] [--max-www 100] [--max-nse 60] [--nse-results <file>] [--dry-run [--groups N]]
                                                       (B-20, D74: each stock's last N listed quarters of results XBRL (BSE only,
                                                        D57); resumable: only missing quarters, lists reused for the IST day, parser
                                                        skips kept in data/backfill/skips.json; per-run caps per host; --dry-run
@@ -209,7 +209,7 @@ const OPTIONS = {
   backfill: { type: 'boolean' }, out: { type: 'string' }, quarters: { type: 'string' },
   tenant: { type: 'string' }, prompt: { type: 'string' }, 'last-quarter': { type: 'boolean' }, docs: { type: 'string' }, ids: { type: 'string' }, stocks: { type: 'string' }, quarter: { type: 'string' }, 'max-requests': { type: 'string' }, 'budget-inr': { type: 'string' },
   'no-cooldown': { type: 'boolean' }, db: { type: 'string' }, 'dry-run': { type: 'boolean' }, 'no-scenarios': { type: 'boolean' },
-  'max-api': { type: 'string' }, 'max-www': { type: 'string' }, groups: { type: 'string' },
+  'max-api': { type: 'string' }, 'max-www': { type: 'string' }, 'max-nse': { type: 'string' }, 'nse-results': { type: 'string' }, groups: { type: 'string' },
   days: { type: 'string' }, sample: { type: 'string' }, seed: { type: 'string' },
   model: { type: 'string' }, n: { type: 'string' }, dir: { type: 'string' }, 'bytes-per-page': { type: 'string' }, 'max-doc-bytes': { type: 'string' },
   batch: { type: 'boolean' }, collect: { type: 'boolean' },
@@ -900,7 +900,7 @@ async function xbrlProbe(db: Db, v: { stocks?: string; 'max-api'?: string; 'max-
 }
 
 /** Plan math for `ce backfill-history` (printed by a dry run and before a real one): requests by host, time, runs. */
-function printHistoryPlan(plan: HistoryPlan, stocks: number, caps: { maxApi: number; maxWww: number }) {
+function printHistoryPlan(plan: HistoryPlan, stocks: number, caps: { maxApi: number; maxWww: number }, nseFile: string | null) {
   const api = plan.apiRequests;
   const www = plan.wwwRequests;
   const extra = plan.wwwStandaloneMax;
@@ -908,15 +908,25 @@ function printHistoryPlan(plan: HistoryPlan, stocks: number, caps: { maxApi: num
   console.log(`backfill-history plan: ${plan.quarters} quarters (window ${plan.window.at(-1)} … ${plan.window[0]}); stocks ${stocks}: complete ${plan.complete.length}, no BSE code ${plan.noBseCode.length}, to fetch ${plan.items.length}`);
   console.log(`  ${API_HOST} list requests: ${api} (1 per stock to fetch; ${plan.items.length - api} listed earlier today)`);
   console.log(`  ${WWW_HOST} XBRL files: ${www} (+ at most ${extra} lenders' standalone files, D58)`);
+  console.log(`  ${NSE_ARCHIVES_HOST} XBRL files (pre-Integrated quarters, D82): ${plan.nseRequests} (+ at most as many standalone files)${nseFile ? ` from ${nseFile}` : '; no saved NSE results list'}`);
   console.log(`  time at 0.2 req/s: ${h((api + www) / 0.2)} h (${h((api + www + extra) / 0.2)} h with every standalone file); at the configured pacing (api 5 s, www and source 2 s): ≥ ${h(Math.max(api * 5, (api + www) * 2))} h`);
   console.log(`  with --max-api ${caps.maxApi} --max-www ${caps.maxWww}: ≥ ${Math.max(Math.ceil(api / caps.maxApi), Math.ceil((www + extra) / caps.maxWww))} run(s)`);
 }
 
 /** B-20 (D74): the pilot stocks' last N quarters of results XBRL (BSE only, D57), capped per host, resumable. */
-async function backfillHistory(db: Db, v: { quarters?: string; stocks?: string; 'max-api'?: string; 'max-www'?: string; 'dry-run'?: boolean; groups?: string }, over: Partial<PoliteClientOptions>): Promise<number> {
+async function backfillHistory(
+  db: Db,
+  v: { quarters?: string; stocks?: string; 'max-api'?: string; 'max-www'?: string; 'max-nse'?: string; 'nse-results'?: string; 'dry-run'?: boolean; groups?: string },
+  over: Partial<PoliteClientOptions>,
+): Promise<number> {
   const quarters = positiveInt(v.quarters, '--quarters', 8);
   const maxApi = positiveInt(v['max-api'], '--max-api', 10); // D35's cap; BSE blocked after ~12–14 api calls
   const maxWww = positiveInt(v['max-www'], '--max-www', 100);
+  const maxNse = positiveInt(v['max-nse'], '--max-nse', 60);
+  // D82: pre-Integrated quarters (to Dec 2024) from NSE's saved results list; no list request is sent for it
+  const nseFile = v['nse-results'] ?? 'data/b07c/nse-results-list-20261025.json';
+  const nseList = existsSync(nseFile) ? parseNseFinancialResults(JSON.parse(readFileSync(nseFile, 'utf8'))) : null;
+  if (v['nse-results'] && !nseList) throw new WatchlistError(`--nse-results ${nseFile}: not a saved NSE results list`);
   const symbols = v.stocks?.split(',');
   const rows = await db.stock.findMany({ where: { active: true, ...(symbols && { nseSymbol: { in: symbols } }) }, orderBy: { id: 'asc' }, select: { id: true, nseSymbol: true, bseCode: true, sector: true } });
   const missing = symbols?.filter((sym) => !rows.some((r) => r.nseSymbol === sym)) ?? [];
@@ -927,11 +937,18 @@ async function backfillHistory(db: Db, v: { quarters?: string; stocks?: string; 
   const lists = new FileListCache(join(dir, 'lists', istDate(now).replaceAll('-', '')));
   const skips = new FileSkipLedger(join(dir, 'skips.json'));
   const bseHttp = bseClient(undefined, {}, over);
-  const opts = { repo: new PrismaHistoryRepo(db), metrics: new PrismaMetricRepo(db), bse: new BseSource(bseHttp), stocks, quarters, now, lists, skips, maxApi, maxWww };
+  const nseHttp = nseList ? nseClient(undefined, over) : null;
+  const nseSrc = nseHttp ? new NseSource(nseHttp, undefined, { session: nseSession() }) : null;
+  const nse = nseList && nseSrc ? { list: nseList, download: (url: string) => nseSrc.downloadXbrl(url) } : undefined;
+  const saveSkipped = (name: string, text: string) => {
+    mkdirSync(join(dir, 'skipped'), { recursive: true });
+    writeFileSync(join(dir, 'skipped', name), text);
+  };
+  const opts = { repo: new PrismaHistoryRepo(db), metrics: new PrismaMetricRepo(db), bse: new BseSource(bseHttp), stocks, quarters, now, lists, skips, maxApi, maxWww, maxNse, nse, saveSkipped };
   try {
     if (v['dry-run']) {
       const { plan } = await runHistoryBackfill({ ...opts, dryRun: true });
-      printHistoryPlan(plan, stocks.length, { maxApi, maxWww });
+      printHistoryPlan(plan, stocks.length, { maxApi, maxWww }, nseList ? nseFile : null);
       if (v.groups !== undefined) {
         const groups = splitPlan(plan, positiveInt(v.groups, '--groups', 5));
         groups.forEach((g, i) => console.log(`  group ${i + 1}: api ${g.api}, www ${g.www} (+ at most ${g.standaloneMax} standalone) --stocks ${g.items.map((x) => x.stock.name).join(',')}`));
@@ -939,14 +956,15 @@ async function backfillHistory(db: Db, v: { quarters?: string; stocks?: string; 
       return 0;
     }
     const r = await runHistoryBackfill(opts);
-    printHistoryPlan(r.plan, stocks.length, { maxApi, maxWww });
+    printHistoryPlan(r.plan, stocks.length, { maxApi, maxWww }, nseList ? nseFile : null);
     const n = (st: string) => r.outcomes.filter((o) => o.status === st).length;
     console.error(`backfill-history: job_run ${r.jobRunId} ok=${r.ok} stocks_to_fetch=${r.nIn} ingested=${r.nOut} skipped=${n('skipped')} not_listed=${n('not_listed')} capped=${n('capped')} failed=${n('failed')} metric_rows=${r.rows}`);
     for (const o of r.outcomes.filter((x) => x.status !== 'ingested')) console.error(`  ${o.name} ${o.periodEnd}: ${o.status}${o.note ? ` (${o.note})` : ''}`);
     console.log(`stocks with >= ${quarters} xbrl quarters: ${r.covered}/${stocks.length}`);
     return r.ok ? 0 : 1;
   } finally {
-    console.log([WWW_HOST, API_HOST].map((host) => `${host} requests: ${bseHttp.requests(host)}`).join('; '));
+    const nseCount = nseHttp ? `; ${NSE_HOSTS.map((h) => `${h} requests: ${nseHttp.requests(h)}`).join('; ')}` : '';
+    console.log([WWW_HOST, API_HOST].map((host) => `${host} requests: ${bseHttp.requests(host)}`).join('; ') + nseCount);
   }
 }
 

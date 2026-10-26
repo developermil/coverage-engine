@@ -193,3 +193,48 @@ describe('backfill-history run groups (night split)', () => {
     expect(groups.flatMap((g) => g.items.map((i) => i.stock.name)).sort()).toEqual(list.map((s) => s.name).sort());
   });
 });
+
+describe('backfill-history: pre-Integrated quarters from the saved NSE results list (night 26 Oct, 11 BSE 404s)', () => {
+  const NSE = 'https://nsearchives.nseindia.com/corporate/xbrl';
+  const nseList = [
+    { symbol: 'S1', consolidated: true, periodEnd: '2024-12-31', filedAt: null, xbrlUrl: `${NSE}/BANKING_1_cons_2024-12-31.xml` },
+    { symbol: 'S1', consolidated: false, periodEnd: '2024-12-31', filedAt: null, xbrlUrl: `${NSE}/BANKING_1_std_2024-12-31.xml` },
+  ];
+  const fakeNse = () => {
+    const urls: string[] = [];
+    return { urls, list: nseList, download: async (url: string) => (urls.push(url), xbrlFor(/_(\d{4}-\d{2}-\d{2})\.xml$/.exec(url)![1]!)) };
+  };
+
+  it('a stock-quarter in the saved NSE list is fetched from nsearchives (consolidated first), not from BSE; planned and counted apart', async () => {
+    const s = setup(1);
+    const f = fakeBse();
+    const nse = fakeNse();
+    const dry = await run(s, f.bse, { nse, dryRun: true });
+    expect([dry.plan.wwwRequests, dry.plan.nseRequests]).toEqual([7, 1]);
+    const r = await run(s, f.bse, { nse });
+    expect([f.www(), nse.urls]).toEqual([7, [`${NSE}/BANKING_1_cons_2024-12-31.xml`]]);
+    expect(r.requests['nsearchives.nseindia.com']).toBe(1);
+    expect(r.covered).toBe(1);
+  });
+
+  it('an Integrated Filing name on BSE is still fetched from BSE even when NSE lists the quarter', async () => {
+    const s = setup(1);
+    const f = fakeBse();
+    const ifBse: XbrlBseSource = {
+      listResultsXbrl: async (c) => (await f.bse.listResultsXbrl(c)).map((q) => ({ ...q, url: q.url.replace('/XBRLFILES/', '/XBRLFILES/IFBankingDuplicateUploadDocument/') })),
+      downloadXbrl: (q) => f.bse.downloadXbrl(q),
+    };
+    const nse = fakeNse();
+    await run(s, ifBse, { nse });
+    expect([f.www(), nse.urls.length]).toEqual([8, 0]);
+  });
+
+  it('a skipped file is saved for diagnosis (the night kept none of its 8)', async () => {
+    const s = setup(1);
+    const f = fakeBse();
+    const saved: string[] = [];
+    const bad: XbrlBseSource = { ...f.bse, downloadXbrl: async (q) => (q.url.includes('2025-03-31') ? '<xbrl>not results</xbrl>' : f.bse.downloadXbrl(q)) };
+    await run(s, bad, { saveSkipped: (name, text) => void saved.push(`${name}:${text.length}`) });
+    expect(saved).toEqual(['500100-2025-03-31.xml:24']);
+  });
+});

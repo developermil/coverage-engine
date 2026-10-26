@@ -1,6 +1,7 @@
 import { ingestXbrl } from '../metrics/ingest.ts';
 import type { MetricRepo, MetricRow } from '../metrics/repo.ts';
 import type { XbrlQuarter } from '../sources/bse.ts';
+import type { NseResultsXbrl } from '../sources/nse.ts';
 import { SourceBlockedError, SourceCoolingError } from '../sources/http.ts';
 import { parseResultsXbrl } from '../xbrl/parse.ts';
 import type { JobLog, StageReport } from './job-log.ts';
@@ -10,6 +11,20 @@ const IST_MS = 330 * 60_000;
 const QUARTER_ENDS = ['12-31', '09-30', '06-30', '03-31'];
 export const API_HOST = 'api.bseindia.com';
 export const WWW_HOST = 'www.bseindia.com';
+export const NSE_ARCHIVES_HOST = 'nsearchives.nseindia.com';
+
+/**
+ * Pre-Integrated quarters (to Dec 2024) from NSE's saved all-company results list (D56 (5): it is frozen at Q3 FY25): BSE's
+ * `Banking_`/`NBFC_`/`Main_Ind_As_` files answered 404 on 26 Oct (11 of 11). No list request; one nsearchives request per file.
+ */
+export interface NseHistory {
+  list: NseResultsXbrl[];
+  download(url: string): Promise<string>;
+}
+
+/** BSE Integrated Filing names (from Mar 2025): always fetched from BSE. */
+const INTEGRATED = /\/IF[A-Za-z]+DuplicateUploadDocument\/|Integrated_Finance/;
+const nseKey = (symbol: string, periodEnd: string) => `${symbol}|${periodEnd}`;
 
 export interface HistoryStock {
   stockId: number;
@@ -65,15 +80,17 @@ export interface HistoryPlan {
   wwwRequests: number;
   /** Lenders' standalone files (fetched only when the consolidated file lacks NPA ratios): at most this many more. */
   wwwStandaloneMax: number;
+  /** Pre-Integrated quarters planned on nsearchives (saved NSE results list); + at most as many standalone files. */
+  nseRequests: number;
 }
 
 /**
  * B-20 (D74): which (stock, quarter) pairs lack XBRL metrics. A stock is complete when N of the last N + 1 quarter ends are
  * stored; else it costs one BSE list request (0 when listed earlier the same IST day) and one www request per missing quarter.
  */
-export function planHistory(o: { stocks: HistoryStock[]; stored: Map<number, Set<string>>; quarters: number; now: Date; lists: ListCache; skips: SkipLedger }): HistoryPlan {
+export function planHistory(o: { stocks: HistoryStock[]; stored: Map<number, Set<string>>; quarters: number; now: Date; lists: ListCache; skips: SkipLedger; nse?: Set<string> }): HistoryPlan {
   const window = lastQuarterEnds(o.now, o.quarters + 1);
-  const plan: HistoryPlan = { quarters: o.quarters, window, complete: [], noBseCode: [], items: [], apiRequests: 0, wwwRequests: 0, wwwStandaloneMax: 0 };
+  const plan: HistoryPlan = { quarters: o.quarters, window, complete: [], noBseCode: [], items: [], apiRequests: 0, wwwRequests: 0, wwwStandaloneMax: 0, nseRequests: 0 };
   for (const s of o.stocks) {
     const have = o.stored.get(s.stockId) ?? new Set<string>();
     if (window.filter((q) => have.has(q)).length >= o.quarters) {
@@ -88,8 +105,10 @@ export function planHistory(o: { stocks: HistoryStock[]; stored: Map<number, Set
     const missing = window.slice(0, o.quarters).filter((q) => !have.has(q) && o.skips.get(skipKey(s, q)) === undefined);
     plan.items.push({ stock: s, missing, listCached });
     if (!listCached) plan.apiRequests++;
-    plan.wwwRequests += missing.length;
-    if (LENDER.test(s.sector ?? '')) plan.wwwStandaloneMax += missing.length;
+    const onNse = missing.filter((q) => o.nse?.has(nseKey(s.name, q))).length;
+    plan.nseRequests += onNse;
+    plan.wwwRequests += missing.length - onNse;
+    if (LENDER.test(s.sector ?? '')) plan.wwwStandaloneMax += missing.length - onNse;
   }
   return plan;
 }
@@ -189,10 +208,17 @@ export async function runHistoryBackfill(o: {
   concurrency?: number;
   dryRun?: boolean;
   log?: (m: string) => void;
+  nse?: NseHistory;
+  /** nsearchives requests per run (default `maxWww`). */
+  maxNse?: number;
+  /** Keeps the text of a file the parser skipped (`<scrip>-<period end>.xml`), so the reason can be checked offline. */
+  saveSkipped?: (name: string, text: string) => void;
 }): Promise<HistoryReport> {
   const { repo, metrics, bse, lists, skips, log = console.warn } = o;
   const stored = await repo.storedXbrlQuarters(o.stocks.map((s) => s.stockId));
-  const plan = planHistory({ stocks: o.stocks, stored, quarters: o.quarters, now: o.now, lists, skips });
+  const nseRows = new Map<string, NseResultsXbrl[]>();
+  for (const r of o.nse?.list ?? []) (nseRows.get(nseKey(r.symbol, r.periodEnd)) ?? nseRows.set(nseKey(r.symbol, r.periodEnd), []).get(nseKey(r.symbol, r.periodEnd))!).push(r);
+  const plan = planHistory({ stocks: o.stocks, stored, quarters: o.quarters, now: o.now, lists, skips, nse: new Set(nseRows.keys()) });
   const requests: Record<string, number> = {};
   const outcomes: HistoryReport['outcomes'] = [];
   if (o.dryRun) return { jobRunId: 0, ok: true, nIn: plan.items.length, nOut: 0, error: null, plan, requests, outcomes, rows: 0, covered: plan.complete.length, stopped: null };
@@ -232,22 +258,30 @@ export async function runHistoryBackfill(o: {
     const buffer = new StockBuffer(metrics);
     for (const periodEnd of target) {
       if (have.has(periodEnd) || skips.get(skipKey(s, periodEnd)) !== undefined) continue;
-      const q = listed.find((x) => x.periodEnd === periodEnd)!;
-      if (!slot(WWW_HOST, o.maxWww)) {
-        out(periodEnd, 'capped', stop ? 'stopped' : `${WWW_HOST} cap ${o.maxWww}`);
+      const listedQ = listed.find((x) => x.periodEnd === periodEnd)!;
+      const rows = INTEGRATED.test(listedQ.url) ? undefined : nseRows.get(nseKey(s.name, periodEnd));
+      const cons = rows?.find((r) => r.consolidated);
+      const std = rows?.find((r) => !r.consolidated);
+      const nseRef = (url: string) => ({ url, ixbrlUrl: null });
+      const q: XbrlQuarter = rows?.length ? { ...listedQ, ...nseRef((cons ?? std)!.xbrlUrl), standalone: cons && std ? nseRef(std.xbrlUrl) : null } : listedQ;
+      const [host, cap] = rows?.length ? [NSE_ARCHIVES_HOST, o.maxNse ?? o.maxWww] : [WWW_HOST, o.maxWww];
+      const download = (ref: { url: string; ixbrlUrl: string | null }) => (rows?.length && o.nse ? o.nse.download(ref.url) : bse.downloadXbrl(ref));
+      if (!slot(host, cap)) {
+        out(periodEnd, 'capped', stop ? 'stopped' : `${host} cap ${cap}`);
         continue;
       }
       try {
-        const xmls = [await bse.downloadXbrl(q)];
+        const xmls = [await download(q)];
         let note: string | null = null;
         if (q.standalone && lacksNpaRatios(xmls[0]!, s.sector)) {
-          if (slot(WWW_HOST, o.maxWww)) xmls.push(await bse.downloadXbrl(q.standalone));
-          else note = `standalone file not fetched: ${WWW_HOST} cap ${o.maxWww}`;
+          if (slot(host, cap)) xmls.push(await download(q.standalone));
+          else note = `standalone file not fetched: ${host} cap ${cap}`;
         }
         const r = await ingestXbrl({ repo: buffer, stockId: s.stockId, sourceDocId: null, xmls, industry: s.sector ?? undefined, log });
         if (r.kind === 'written') out(periodEnd, 'ingested', note);
         else {
           skips.set(skipKey(s, periodEnd), r.reason);
+          o.saveSkipped?.(`${s.bseCode}-${periodEnd}.xml`, xmls[0]!);
           out(periodEnd, 'skipped', r.reason);
         }
       } catch (err) {

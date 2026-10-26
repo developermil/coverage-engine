@@ -136,8 +136,16 @@ export function readInstance(xml: string): Instance | XbrlSkipped {
     .map((c) => facts(c)[0])
     .map((f) => contexts.find((c) => f !== undefined && typeof f !== 'string' && c.id === f['@_contextRef'] && !c.dims && c.start && c.end))
     .find((c) => c !== undefined);
-  const periodStart = first('DateOfStartOfReportingPeriod') ?? reportCtx?.start;
-  const periodEnd = first('DateOfEndOfReportingPeriod') ?? reportCtx?.end;
+  // March filings carry the period facts twice (quarter OneD and year-to-date FourD), in either order: the 3-month pair wins.
+  const periods = facts('DateOfStartOfReportingPeriod').map((f) => {
+    const ctx = typeof f === 'string' ? undefined : f['@_contextRef'];
+    const end = facts('DateOfEndOfReportingPeriod').find((e) => typeof e !== 'string' && e['@_contextRef'] === ctx);
+    return { start: text(f), end: end === undefined ? first('DateOfEndOfReportingPeriod') : text(end) };
+  });
+  const span = (p: { start?: string; end?: string }) => (Date.parse(p.end ?? '') - Date.parse(p.start ?? '')) / 86_400_000 + 1;
+  const period = periods.find((p) => span(p) >= 80 && span(p) <= 100) ?? periods[0];
+  const periodStart = period?.start ?? reportCtx?.start;
+  const periodEnd = period?.end ?? first('DateOfEndOfReportingPeriod') ?? reportCtx?.end;
   if (!periodStart || !periodEnd) return { kind: 'skipped', reason: 'no reporting period (DateOfStart/EndOfReportingPeriod)' };
   const days = (Date.parse(periodEnd) - Date.parse(periodStart)) / 86_400_000 + 1;
   if (days < 80 || days > 100) return { kind: 'skipped', reason: `not a quarter: ${periodStart}..${periodEnd}` };
