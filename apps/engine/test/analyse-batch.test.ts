@@ -172,6 +172,32 @@ describe('Batch API mode for the backfill (D81)', () => {
     expect(s.api.created).toHaveLength(1);
   });
 
+  it('client layer on a document its core prompt never reads (deck for a results checklist, D66/D67): sent with no core output, as a direct call (D86)', async () => {
+    const DECK_CLIENT = parseClientPrompt(`id: acme_deck
+layer: client
+extends: results_summary
+version: 1
+source_docs: [INVESTOR_PPT, RESULTS]
+questions:
+  - { id: growth, text: "Growth outlook?" }
+output_sections: [checklist_answers]
+system: |
+  Answer each question from the document only.
+user: |
+  {{stock.name}} questions: {{questions}}
+  Core analysis: {{core.output | json}}
+  {{doc.text}}
+`, [CORE]);
+    const repo = new MemoryAnalyseStageRepo();
+    repo.add({ sha256: '9'.padStart(64, '0'), docType: 'INVESTOR_PPT', stock: { name: 'Bank 1', nseSymbol: 'B1' }, stockId: 1, pages: ['Q2 FY27 deck.'], filedAt: new Date('2026-10-20T10:00:00Z'), pageCount: 1 });
+    const s = { ...setup(0, () => message(ANSWERS)), repo };
+    const tenants = [{ id: 'acme', stockIds: [1], clients: [DECK_CLIENT] }];
+    const sub = await submitBatch({ ...s, prompts: [CORE], tenants });
+    expect(sub).toMatchObject({ submitted: 1, waitingForCore: 0 });
+    await collectBatch({ ...s, prompts: [CORE], tenants });
+    expect(s.analyses.rows.map((r) => [r.promptId, r.scope])).toEqual([['acme_deck', 'acme']]);
+  });
+
   it('client layer: a client call goes in once its core output is cached (its input), same scope and layer as a direct call', async () => {
     const s = setup(1, (_id, params) => message(JSON.stringify(params).includes('questions') && JSON.stringify(params).includes('Growth outlook') ? ANSWERS : OUTPUT));
     const tenants = [{ id: 'acme', stockIds: [1], clients: [CLIENT] }];

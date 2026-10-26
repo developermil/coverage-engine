@@ -132,7 +132,9 @@ async function pendingCalls(o: Opts, openKeys: Set<string>) {
         if (!(await pending(key, clientOutputZod(client)))) continue;
         const core = o.prompts.find((p) => p.id === client.extends);
         const coreRow = core ? await analyses.find({ docSha256: doc.sha256, promptId: core.id, promptVersion: core.version, model: modelOf(settings, core), scope: 'core' }) : null;
-        if (core && !coreRow) {
+        // D86: wait only for a core output that will exist; a core prompt that never reads this document type (results
+        // checklist on the quarter's deck, D66/D67) gives no core output, and the direct path then sends the call with none
+        if (core && !coreRow && core.appliesTo.includes(doc.docType)) {
           waitingForCore++;
           seen.delete(keyOf(key));
           continue;
