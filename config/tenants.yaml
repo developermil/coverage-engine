@@ -4,6 +4,10 @@ tenants:
   - id: analyst-bfsi-01
     name: Analyst BFSI 01 (pilot, top 50 BFSI)
     watchlist: config/watchlists/analyst-bfsi-01-top50.csv
+    # D69: activated after Milind marked v2 27/30 right (26 Oct); client prompt files, relative to the repo root
+    prompts:
+      - tenants/analyst-bfsi-01/prompts/bfsi_checklist_results.yaml
+      - tenants/analyst-bfsi-01/prompts/bfsi_checklist_transcript.yaml
   - id: milind
     name: Milind
     watchlist: config/watchlist.csv

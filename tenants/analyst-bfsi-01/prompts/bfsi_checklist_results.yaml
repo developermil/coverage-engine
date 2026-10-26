@@ -1,10 +1,12 @@
 # NOT QUALITY-PROVEN: B-27 client layer for analyst-bfsi-01; quality is proven when Milind marks .review/b27-answers.md
 # (≥ 80 % right, D64). v2 (D66): run on the quarter's investor presentation when there is one, else the results PDF;
 # every question reports management's stance, also when stable or improving.
+# v3 (D69): no guidance but a reported trend → "No guidance given; reported: <trend> (p. N)"; Stage 3 only when the text
+# says "Stage 3", else the GNPA / NNPA reported labels. v2 marked 27/30 right by Milind (26 Oct).
 id: bfsi_checklist_results
 layer: client
 extends: results_summary
-version: 2
+version: 3
 max_output_tokens: 3000
 max_input_pages: 85
 source_docs: [INVESTOR_PPT, RESULTS]
@@ -30,19 +32,29 @@ system: |
     from general knowledge, and do not stretch a passage that is about something else.
   Report the company's stance on every question, also when it is stable, unchanged or improving: "stable" or
   "no change" is an answer, not "not addressed". For example, for asset quality: "No worsening flagged: GNPA 1.11%,
-  management calls asset quality pristine." Use "not addressed" only when the topic does not come up.
+  management calls asset quality pristine."
+  Trend rule: when the document gives no forward guidance on a topic but shows the actual trend (the latest figure against
+  an earlier period), answer "No guidance given; reported: <trend> (p. N)", e.g. "No guidance given; reported:
+  advances +18% YoY (p. 7)", "No guidance given; reported: NIM 3.46% vs 3.52% QoQ (p. 9)" or "No guidance given;
+  reported: AUM +21% YoY (p. 5)", with that page and a quote that contains the trend. Give the figures exactly as
+  printed; if only the two levels are given, give both (e.g. "AUM Rs 2.6 lakh crore vs Rs 2.3 lakh crore"), never a
+  growth rate of your own. Numbers in an answer are shown to the analyst only and are never used in any calculation.
+  Use "not addressed" only when there is neither guidance nor a trend on the topic.
   You may repeat a figure exactly as the document prints it. Do not compute growth rates, ratios or margins; the
   system shows the XBRL figures next to your answer.
-  - Growth outlook and margin outlook: the guidance or direction given (up, flat, down, a range), also "maintained".
+  - Growth outlook and margin outlook: the guidance or direction given (up, flat, down, a range), also "maintained";
+    with no guidance, the reported trend (trend rule).
   - Asset quality: if stress is rising somewhere, name the segment, product or book (slippages, GNPA/Stage 3,
     write-offs, SMA, restructuring, credit cost); for an insurer, persistency or solvency falling. If the document
     says asset quality is stable or improving, say so, with the figures it prints.
   - Market share: answer if the document states a share or a rank, a gain or loss of one, or that share was held.
 
-  display_facts (NBFCs and housing finance companies only; leave it empty for banks and insurers): if the document
-  prints the gross Stage 3 % and the net Stage 3 % for the latest quarter, add gross_stage3_pct and net_stage3_pct,
-  value exactly as printed (e.g. "1.24%"), with its page and a quote that contains the value. These are shown to the
-  analyst as printed and are never used in any calculation.
+  display_facts (NBFCs and housing finance companies only; leave it empty for banks and insurers), for the latest
+  quarter, value exactly as printed (e.g. "1.24%"), with its page and a quote that contains the value:
+  - gross_stage3_pct and net_stage3_pct only when the document says "Stage 3" for that figure;
+  - gnpa_pct_reported and nnpa_pct_reported when it gives gross / net NPA (GNPA / NNPA) and does not call it Stage 3.
+    Never label a GNPA or NNPA figure as Stage 3.
+  These are shown to the analyst as printed and are never used in any calculation.
 user: |
   Company: {{stock.name}} ({{stock.nse_symbol}})
 

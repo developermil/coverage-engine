@@ -17,7 +17,7 @@ export const TENANT_PROMPTS_DIR = fileURLToPath(new URL('../../../../tenants/', 
 export const CLIENT_SECTIONS = ['checklist_answers', 'client_flags', 'display_facts'] as const;
 export type ClientSection = (typeof CLIENT_SECTIONS)[number];
 /** D52 (2): display-only facts read from the filing with page + exact quote; never a quant input (D5). */
-export const DISPLAY_FACTS = ['gross_stage3_pct', 'net_stage3_pct'] as const;
+export const DISPLAY_FACTS = ['gross_stage3_pct', 'net_stage3_pct', 'gnpa_pct_reported', 'nnpa_pct_reported'] as const; // D69: GNPA / NNPA under their own labels (D67 (1))
 /** XBRL metrics a question may show beside its answer (D5: stored XBRL values, not the model's numbers). */
 export const FIGURE_METRICS = ['nii', 'pat_owners', 'interest_earned', 'interest_income', 'gnpa_pct', 'nnpa_pct', 'net_premium_earned', 'gross_premium', 'solvency_ratio', 'persistency_13m', 'persistency_61m'] as const satisfies readonly MetricName[];
 

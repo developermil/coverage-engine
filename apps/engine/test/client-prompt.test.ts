@@ -7,7 +7,7 @@ import { renderEmailHtml } from '../src/digest/email.ts';
 import { checklistFigures, renderAnswersMarkdown } from '../src/analyse/client-report.ts';
 import { chooseClientDocs, runPromptTest } from '../src/analyse/prompt-test.ts';
 import { loadLlmSettings } from '../src/config/settings.ts';
-import { loadClientPrompt, parseClientPrompt, TENANT_PROMPTS_DIR } from '../src/llm/client-prompt.ts';
+import { clientOutputZod, loadClientPrompt, parseClientPrompt, TENANT_PROMPTS_DIR } from '../src/llm/client-prompt.ts';
 import { FakeLLMClient } from '../src/llm/fake.ts';
 import { loadPrompt, loadPrompts } from '../src/llm/prompt.ts';
 import { MemorySpendRepo, RunSpendRepo, type SpendRepo } from '../src/llm/spend.ts';
@@ -192,15 +192,15 @@ describe('shipped BFSI checklist prompts (analyst-bfsi-01)', () => {
     expect(results.questions.find((q) => q.id === 'asset_quality_worsening')!.figures).toEqual(['gnpa_pct', 'nnpa_pct', 'solvency_ratio', 'persistency_13m']);
   });
 
-  it('v2 (D66): Q4 asks for the stance, every question reports stable/improving; results prefers the investor presentation, 85 pages', () => {
+  it('v2 (D66) kept in v3: Q4 asks for the stance, every question reports stable/improving; results prefers the investor presentation, 85 pages', () => {
     const cores = loadPrompts();
     const results = loadClientPrompt(`${TENANT_PROMPTS_DIR}/analyst-bfsi-01/prompts/bfsi_checklist_results.yaml`, cores);
     const transcript = loadClientPrompt(`${TENANT_PROMPTS_DIR}/analyst-bfsi-01/prompts/bfsi_checklist_transcript.yaml`, cores);
     for (const c of [results, transcript]) {
-      expect(c.version).toBe(2);
+      expect(c.version).toBe(3);
       expect(c.questions.find((q) => q.id === 'asset_quality_worsening')!.text).toBe('Asset quality: where is it worsening, or is it stable/improving?');
       expect(c.prompt.system).toMatch(/also when it is stable, unchanged or improving/);
-      expect(c.prompt.system).toMatch(/"not addressed" only when the topic does not come up/);
+      expect(c.prompt.system).toMatch(/"not addressed" only when there is neither guidance nor a trend/); // v3 (D69) replaces "only when the topic does not come up"
       expect(c.prompt.system).not.toMatch(/not an answer to where it is worsening/);
     }
     expect([results.prompt.appliesTo, results.prompt.maxInputPages]).toEqual([['INVESTOR_PPT', 'RESULTS'], 85]);
@@ -228,6 +228,61 @@ describe('shipped BFSI checklist prompts (analyst-bfsi-01)', () => {
     expect([q4.status, q4.page]).toEqual(['answered', 2]);
     expect(r.sections[0]!.pagesSent).toBe(2);
     expect(renderAnswersMarkdown(r.sections)).toMatch(/Display-only facts.*none found in the 2 pages sent/);
+  });
+  it('v3 (D69): the trend rule (no guidance but a reported trend) and the Stage 3 wording; 6 topics and the stance rule kept', () => {
+    const cores = loadPrompts();
+    for (const f of ['bfsi_checklist_results', 'bfsi_checklist_transcript']) {
+      const c = loadClientPrompt(`${TENANT_PROMPTS_DIR}/analyst-bfsi-01/prompts/${f}.yaml`, cores);
+      expect(c.version, f).toBe(3);
+      expect(c.questions, f).toHaveLength(6);
+      expect(c.prompt.system, f).toMatch(/No guidance given; reported: <trend> \(p\. N\)/);
+      expect(c.prompt.system, f).toMatch(/"not addressed" only when there is neither guidance nor a trend/);
+      expect(c.prompt.system, f).toMatch(/never used in any calculation/);
+      expect(c.prompt.system, f).toMatch(/gross_stage3_pct and net_stage3_pct only when the [a-z ]+ says "Stage 3"/);
+      expect(c.prompt.system, f).toMatch(/gnpa_pct_reported and nnpa_pct_reported/);
+      expect(c.prompt.system, f).toMatch(/also when it is stable, unchanged or improving/);
+    }
+  });
+
+  it('v3: GNPA / NNPA facts may be output under their reported labels; a "Stage 3" label on a GNPA quote is still relabelled (safety net)', () => {
+    const results = loadClientPrompt(`${TENANT_PROMPTS_DIR}/analyst-bfsi-01/prompts/bfsi_checklist_results.yaml`, loadPrompts());
+    const pages = ['Gross NPA stood at 0.29% and net NPA at 0.12% as at September 30, 2026.'];
+    const q = 'Gross NPA stood at 0.29% and net NPA at 0.12% as at September 30, 2026.';
+    const facts = [{ label: 'gnpa_pct_reported', value: '0.29%', page: 1, quote: q }, { label: 'net_stage3_pct', value: '0.12%', page: 1, quote: q }];
+    const out = { checklist_answers: [], display_facts: facts };
+    expect(clientOutputZod(results).safeParse(out).success).toBe(true);
+    expect(checkClientOutput(results, out, pages).facts.map((f) => f.label)).toEqual(['gnpa_pct_reported', 'nnpa_pct_reported']);
+  });
+
+  const v3Run = async (file: string, pages: string[], answer: Record<string, unknown> | null) => {
+    const cores = loadPrompts();
+    const c = loadClientPrompt(`${TENANT_PROMPTS_DIR}/analyst-bfsi-01/prompts/${file}.yaml`, cores);
+    const out = {
+      checklist_answers: c.questions.map((q) => (q.id === 'growth_outlook' && answer ? { question_id: q.id, addressed: true, ...answer } : { question_id: q.id, addressed: false, answer: '', page: 0, quote: '' })),
+      display_facts: [],
+    };
+    const doc = { id: 11, stockId: 1, sha256: 'c'.repeat(64), docType: 'INVESTOR_PPT' as const, url: 'u', filedAt: NOW, pages: pages.length, stock: { name: 'IndusInd Bank', nseSymbol: 'INDUSINDBK', symbol: 'INDUSINDBK' } };
+    const r = await runPromptTest({
+      client: c, cores, tenantId: 'analyst-bfsi-01', docs: [doc], llm: new FakeLLMClient([out]), analyses: new MemoryAnalysisRepo(), settings: loadLlmSettings(), capInr: 50, log: () => {},
+      repo: { textByPage: async () => pages, metrics: async () => [] },
+    });
+    if (r.stopped) throw new Error('stopped');
+    return r.sections[0]!.answers.find((a) => a.questionId === 'growth_outlook')!;
+  };
+
+  it('v3 fixture: no forward guidance but a reported trend → "No guidance given; reported: …" with page + matched quote (Milind: INDUSINDBK / SHRIRAMFIN growth missed)', async () => {
+    const pages = ['Q2 FY27 investor presentation. Disclaimer.', 'Net advances grew 9% YoY to Rs 3.6 lakh crore; deposits grew 11% YoY.'];
+    for (const f of ['bfsi_checklist_results', 'bfsi_checklist_transcript']) {
+      const a = await v3Run(f, pages, { answer: 'No guidance given; reported: advances +9% YoY (p. 2).', page: 2, quote: 'Net advances grew 9% YoY to Rs 3.6 lakh crore; deposits grew 11% YoY.' });
+      expect([a.status, a.page, a.answer], f).toEqual(['answered', 2, 'No guidance given; reported: advances +9% YoY (p. 2).']);
+    }
+  });
+
+  it('v3 fixture: neither guidance nor a trend → "not addressed"; a trend answer whose quote is not in the text → quote failed', async () => {
+    const pages = ['Q2 FY27 investor presentation. Disclaimer.', 'Board of directors and committee composition.'];
+    expect((await v3Run('bfsi_checklist_results', pages, null)).status).toBe('not_addressed');
+    const made = await v3Run('bfsi_checklist_results', pages, { answer: 'No guidance given; reported: advances +9% YoY (p. 2).', page: 2, quote: 'Net advances grew 9% YoY to Rs 3.6 lakh crore.' });
+    expect([made.status, made.answer]).toEqual(['quote_failed', null]);
   });
 });
 
