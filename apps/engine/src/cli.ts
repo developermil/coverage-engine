@@ -1,5 +1,5 @@
 import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
-import { dirname } from 'node:path';
+import { dirname, join } from 'node:path';
 import { parseArgs } from 'node:util';
 import { createDb } from '@ce/db';
 import { applyDbOption } from './db-url.ts';
@@ -40,6 +40,8 @@ import { runExtract } from './stages/extract.ts';
 import { PrismaDedupeRepo } from './stages/prisma-dedupe-repo.ts';
 import { runFetch } from './stages/fetch.ts';
 import { fetchQuarterXbrl, runXbrlFetch } from './stages/xbrl-fetch.ts';
+import { type HistoryPlan, runHistoryBackfill, WWW_HOST } from './stages/history-backfill.ts';
+import { FileListCache, FileSkipLedger, PrismaHistoryRepo } from './stages/prisma-history-repo.ts';
 import { PoliteLinkFetcher, runLinkFetch } from './stages/link-fetch.ts';
 import { PrismaLinkFetchRepo } from './stages/prisma-link-fetch-repo.ts';
 import { PrismaAnalyseStageRepo } from './stages/prisma-analyse-repo.ts';
@@ -126,7 +128,12 @@ const USAGE = `usage (any command takes --db <name>: the same server as DATABASE
                                                        cached by (stock, sorted signal ids, prompt@version, model); worst case
                                                        printed first, nothing sent over the cap (default budget_inr_daily, this
                                                        run only) or with --dry-run; scenarios → --out (markdown))
-  ce backfill --quarters <N>                        (discover from today − (N × 92 + 30) days → fetch → extract → analyse --backfill
+  ce backfill-history [--quarters 8] [--stocks SYM,..] [--max-api 10] [--max-www 100] [--dry-run]
+                                                      (B-20, D74: each stock's last N listed quarters of results XBRL (BSE only,
+                                                       D57); resumable: only missing quarters, lists reused for the IST day, parser
+                                                       skips kept in data/backfill/skips.json; per-run caps per host; --dry-run
+                                                       prints the request math and sends nothing)
+  ce backfill --quarters <N>                      (discover from today − (N × 92 + 30) days → fetch → extract → analyse --backfill
                                                        → signals → digest; per-document failures go on to the footer, D44;
                                                        a source block or billing/auth/budget STOP ends it)
   ce g0 --run <N>                                     (appends to handoffs/G0-runs.md)
@@ -157,14 +164,15 @@ const OPTIONS = {
   backfill: { type: 'boolean' }, out: { type: 'string' }, quarters: { type: 'string' },
   tenant: { type: 'string' }, prompt: { type: 'string' }, 'last-quarter': { type: 'boolean' }, docs: { type: 'string' }, ids: { type: 'string' }, stocks: { type: 'string' }, quarter: { type: 'string' }, 'max-requests': { type: 'string' }, 'budget-inr': { type: 'string' },
   'no-cooldown': { type: 'boolean' }, db: { type: 'string' }, 'dry-run': { type: 'boolean' }, 'no-scenarios': { type: 'boolean' },
+  'max-api': { type: 'string' }, 'max-www': { type: 'string' },
 } as const;
 
 async function main(argv: string[]): Promise<number> {
   const { positionals, values } = parseArgs({ args: argv, allowPositionals: true, options: OPTIONS });
   const [group, cmd, arg] = positionals;
   if (group === 'nse' && cmd === 'probe') return nseProbe(values.date);
-  const groups = ['watchlist', 'run', 'g0', 'discover', 'nse', 'dedupe', 'digest', 'backfill', 'doctor', 'tenants', 'serve', 'prompt', 'scenarios'];
-  const noCmd = ['g0', 'discover', 'dedupe', 'digest', 'backfill', 'doctor', 'serve', 'scenarios'];
+  const groups = ['watchlist', 'run', 'g0', 'discover', 'nse', 'dedupe', 'digest', 'backfill', 'backfill-history', 'doctor', 'tenants', 'serve', 'prompt', 'scenarios'];
+  const noCmd = ['g0', 'discover', 'dedupe', 'digest', 'backfill', 'backfill-history', 'doctor', 'serve', 'scenarios'];
   if (!groups.includes(group ?? '') || (!noCmd.includes(group!) && !cmd)) {
     console.error(USAGE);
     return 2;
@@ -365,6 +373,7 @@ async function main(argv: string[]): Promise<number> {
       if (values.date !== undefined && !/^\d{4}-\d{2}-\d{2}$/.test(values.date)) throw new WatchlistError('--date must be YYYY-MM-DD');
       return exit(await stage.digest(values.date, values.out));
     }
+    if (group === 'backfill-history') return await backfillHistory(db, values, over);
     if (group === 'backfill') {
       // D41 (6) / D42 / D44: discover → fetch → extract → analyse (backfill cap) → signals → digest; only stage-level errors stop it.
       const quarters = Number(values.quarters);
@@ -746,6 +755,58 @@ async function dedupe(db: Db): Promise<boolean> {
 }
 
 /** B-27 check: `ce run xbrl-fetch --stocks --quarter --max-requests`, one quarter's XBRL for named stocks under a hard BSE cap. */
+function positiveInt(v: string | undefined, flag: string, dflt: number): number {
+  const n = v === undefined ? dflt : Number(v);
+  if (!(Number.isInteger(n) && n > 0)) throw new WatchlistError(`${flag} must be a positive integer`);
+  return n;
+}
+
+/** Plan math for `ce backfill-history` (printed by a dry run and before a real one): requests by host, time, runs. */
+function printHistoryPlan(plan: HistoryPlan, stocks: number, caps: { maxApi: number; maxWww: number }) {
+  const api = plan.apiRequests;
+  const www = plan.wwwRequests;
+  const extra = plan.wwwStandaloneMax;
+  const h = (seconds: number) => (seconds / 3600).toFixed(2);
+  console.log(`backfill-history plan: ${plan.quarters} quarters (window ${plan.window.at(-1)} … ${plan.window[0]}); stocks ${stocks}: complete ${plan.complete.length}, no BSE code ${plan.noBseCode.length}, to fetch ${plan.items.length}`);
+  console.log(`  ${API_HOST} list requests: ${api} (1 per stock to fetch; ${plan.items.length - api} listed earlier today)`);
+  console.log(`  ${WWW_HOST} XBRL files: ${www} (+ at most ${extra} lenders' standalone files, D58)`);
+  console.log(`  time at 0.2 req/s: ${h((api + www) / 0.2)} h (${h((api + www + extra) / 0.2)} h with every standalone file); at the configured pacing (api 5 s, www and source 2 s): ≥ ${h(Math.max(api * 5, (api + www) * 2))} h`);
+  console.log(`  with --max-api ${caps.maxApi} --max-www ${caps.maxWww}: ≥ ${Math.max(Math.ceil(api / caps.maxApi), Math.ceil((www + extra) / caps.maxWww))} run(s)`);
+}
+
+/** B-20 (D74): the pilot stocks' last N quarters of results XBRL (BSE only, D57), capped per host, resumable. */
+async function backfillHistory(db: Db, v: { quarters?: string; stocks?: string; 'max-api'?: string; 'max-www'?: string; 'dry-run'?: boolean }, over: Partial<PoliteClientOptions>): Promise<number> {
+  const quarters = positiveInt(v.quarters, '--quarters', 8);
+  const maxApi = positiveInt(v['max-api'], '--max-api', 10); // D35's cap; BSE blocked after ~12–14 api calls
+  const maxWww = positiveInt(v['max-www'], '--max-www', 100);
+  const symbols = v.stocks?.split(',');
+  const rows = await db.stock.findMany({ where: { active: true, ...(symbols && { nseSymbol: { in: symbols } }) }, orderBy: { id: 'asc' }, select: { id: true, nseSymbol: true, bseCode: true, sector: true } });
+  const missing = symbols?.filter((sym) => !rows.some((r) => r.nseSymbol === sym)) ?? [];
+  if (missing.length) throw new WatchlistError(`not on the watchlist: ${missing.join(', ')}`);
+  const stocks = rows.map((r) => ({ stockId: r.id, name: r.nseSymbol ?? r.bseCode ?? `stock ${r.id}`, bseCode: r.bseCode, sector: r.sector }));
+  const now = new Date();
+  const dir = process.env.BACKFILL_DIR || 'data/backfill';
+  const lists = new FileListCache(join(dir, 'lists', istDate(now).replaceAll('-', '')));
+  const skips = new FileSkipLedger(join(dir, 'skips.json'));
+  const bseHttp = bseClient(undefined, {}, over);
+  const opts = { repo: new PrismaHistoryRepo(db), metrics: new PrismaMetricRepo(db), bse: new BseSource(bseHttp), stocks, quarters, now, lists, skips, maxApi, maxWww };
+  try {
+    if (v['dry-run']) {
+      printHistoryPlan((await runHistoryBackfill({ ...opts, dryRun: true })).plan, stocks.length, { maxApi, maxWww });
+      return 0;
+    }
+    const r = await runHistoryBackfill(opts);
+    printHistoryPlan(r.plan, stocks.length, { maxApi, maxWww });
+    const n = (st: string) => r.outcomes.filter((o) => o.status === st).length;
+    console.error(`backfill-history: job_run ${r.jobRunId} ok=${r.ok} stocks_to_fetch=${r.nIn} ingested=${r.nOut} skipped=${n('skipped')} not_listed=${n('not_listed')} capped=${n('capped')} failed=${n('failed')} metric_rows=${r.rows}`);
+    for (const o of r.outcomes.filter((x) => x.status !== 'ingested')) console.error(`  ${o.name} ${o.periodEnd}: ${o.status}${o.note ? ` (${o.note})` : ''}`);
+    console.log(`stocks with >= ${quarters} xbrl quarters: ${r.covered}/${stocks.length}`);
+    return r.ok ? 0 : 1;
+  } finally {
+    console.log([WWW_HOST, API_HOST].map((host) => `${host} requests: ${bseHttp.requests(host)}`).join('; '));
+  }
+}
+
 async function xbrlQuarter(db: Db, v: { stocks?: string; quarter?: string; 'max-requests'?: string }, over: Partial<PoliteClientOptions>): Promise<number> {
   const max = Number(v['max-requests']);
   if (!v.quarter || !/^\d{4}-(03-31|06-30|09-30|12-31)$/.test(v.quarter)) throw new WatchlistError('--quarter <YYYY-MM-DD>: a quarter end');
