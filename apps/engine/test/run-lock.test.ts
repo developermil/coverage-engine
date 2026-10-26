@@ -86,9 +86,9 @@ describe('single-instance lock for exchange jobs (ops)', () => {
   it('every command that sends exchange requests takes the lock; local-only commands do not', () => {
     const takes = [
       ['discover'], ['run', 'discover'], ['run', 'fetch'], ['run', 'xbrl'], ['run', 'prices'], ['g0'], ['nse', 'list'], ['nse', 'probe'],
-      ['watchlist', 'import'], ['watchlist', 'add'], ['demo'], ['backfill'],
+      ['watchlist', 'import'], ['watchlist', 'add'], ['demo'], ['backfill'], ['audit'],
     ];
     for (const p of takes) expect(exchangeJob(p), p.join(' ')).toBe(p.join(' '));
-    for (const p of [['dedupe'], ['run', 'valuation'], ['run', 'extract'], ['run', 'analyse'], ['run', 'signals'], ['digest'], ['watchlist', 'list'], ['watchlist', 'load'], ['watchlist', 'rm']]) expect(exchangeJob(p), p.join(' ')).toBeNull();
+    for (const p of [['dedupe'], ['run', 'valuation'], ['run', 'extract'], ['run', 'analyse'], ['run', 'signals'], ['digest'], ['watchlist', 'list'], ['watchlist', 'load'], ['watchlist', 'rm'], ['eval'], ['eval', 'draft']]) expect(exchangeJob(p), p.join(' ')).toBeNull();
   });
 });

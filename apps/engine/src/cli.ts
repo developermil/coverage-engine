@@ -1,9 +1,11 @@
 import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { parseArgs } from 'node:util';
+import { stringify } from 'yaml';
 import { createDb } from '@ce/db';
 import { applyDbOption } from './db-url.ts';
-import { runBackfill } from './backfill.ts';
+import { backfillSince, runBackfill } from './backfill.ts';
+import { BILLING_STOP, BUDGET_STOP, planBackfillLlm } from './backfill-plan.ts';
 import { runClientAnalyse } from './analyse/client.ts';
 import { renderAnswersMarkdown } from './analyse/client-report.ts';
 import { PrismaClientDocRepo } from './analyse/prisma-client.ts';
@@ -18,6 +20,8 @@ import { loadDigestData } from './digest/prisma-repo.ts';
 import type { DigestJSON } from './digest/digest-json.ts';
 import { PrismaScenarioRepo } from './digest/prisma-scenario-repo.ts';
 import { priceTargetHits, renderScenariosMarkdown, runScenarios, type ScenarioOutput, type ScenarioRunReport, scenarioTargets, withScenarios } from './digest/scenario.ts';
+import { draftLabel, type EvalLabel, labelSheet, loadEvalLabels, pickFilings, runEval } from './eval/eval.ts';
+import { PrismaEvalRepo } from './eval/prisma-repo.ts';
 import { PdfExtractor } from './extract/pdf.ts';
 import { g0LogRow, runG0 } from './gates/g0.ts';
 import { AnthropicLLMClient } from './llm/anthropic.ts';
@@ -34,6 +38,7 @@ import { NseRefusedError, type NseRow, NseSource, nseClient, nseSession } from '
 import { BlockStop, noCooldown, type PoliteClientOptions, RequestCapError } from './sources/http.ts';
 import type { FilingSource } from './sources/types.ts';
 import { runAnalyse } from './stages/analyse.ts';
+import { AUDIT_TYPES, runAudit, sampleStocks } from './stages/audit.ts';
 import { duplicateAnalyses, runDedupe, toAnalyse } from './stages/dedupe.ts';
 import { runDiscover, runMarketDiscover, unionCoverage } from './stages/discover.ts';
 import { runExtract } from './stages/extract.ts';
@@ -61,6 +66,7 @@ import { runSignals } from './stages/signals.ts';
 import { runDoctor } from './stages/doctor.ts';
 import { PrismaDoctorRepo } from './stages/prisma-doctor-repo.ts';
 import { loadSignalsConfig } from './signals/pat-surprise.ts';
+import type { QualSignal } from './signals/qual.ts';
 import { parseAnalystCsv, parseWatchlistCsv } from './watchlist/csv.ts';
 import { PrismaStockRepo } from './watchlist/prisma-repo.ts';
 import { runValuation } from './valuation/valuation.ts';
@@ -144,6 +150,21 @@ const USAGE = `usage (any command takes --db <name>: the same server as DATABASE
   ce backfill --quarters <N>                      (discover from today − (N × 92 + 30) days → fetch → extract → analyse --backfill
                                                        → signals → digest; per-document failures go on to the footer, D44;
                                                        a source block or billing/auth/budget STOP ends it)
+  ce backfill --quarters <N> --dry-run [--since <YYYY-MM-DD>] [--bytes-per-page 3000] [--max-doc-bytes 140000]
+                                                      (the NSE-first chain (D35) with requests per stage and the LLM calls and
+                                                       D39 worst case ₹ per prompt; 0 requests, 0 LLM calls)
+  ce eval [--model <id>] [--dry-run] [--dir eval/filings]
+                                                      (B-25: the core prompts on each labelled filing, from the analysis cache when
+                                                       (sha, prompt@version, model) is stored, else under budget_inr_daily (D39);
+                                                       signal recall / precision (D77 match), evidence-match %, metrics vs XBRL,
+                                                       new ₹; a filing whose document is not stored is listed, not scored)
+  ce eval draft [--n 30] [--dir eval/filings]          (B-25: n stored top-50 filings (results, transcripts, decks) → one YAML each with
+                                                       the model's cached signals as 'proposed'; .review/eval-labels.md to mark; a file
+                                                       already labelled is never overwritten; DB only, 0 requests, 0 LLM calls)
+  ce audit --days <N> [--sample 20] [--seed <N>] [--max-api 10] [--no-cooldown]
+                                                      (B-21: random active stocks' per-stock BSE listing (RESULTS / TRANSCRIPT / AR,
+                                                       last N days) vs the stored docs, D35 union; misses printed; a stock over the
+                                                       api cap is listed as not audited; the first 403 stops it)
   ce g0 --run <N>                                     (appends to handoffs/G0-runs.md)
   ce nse probe --date <YYYY-MM-DD>                    (B-19: homepage warm-up, then ≤ 3 all-company announcement calls:
                                                        that day, the day + the one before, and one symbol; prints the shape)
@@ -155,6 +176,9 @@ const USAGE = `usage (any command takes --db <name>: the same server as DATABASE
                                                        every exchange job under the run lock; runs until Ctrl+C)`;
 
 const G0_LOG = 'handoffs/G0-runs.md';
+const EVAL_DIR = 'eval/filings';
+const EVAL_SHEET = '.review/eval-labels.md';
+const pct = (x: number) => `${(x * 100).toFixed(1)} %`;
 const API_HOST = 'api.bseindia.com';
 const NSE_HOSTS = ['www.nseindia.com', 'nsearchives.nseindia.com'];
 type Db = ReturnType<typeof createDb>;
@@ -173,14 +197,16 @@ const OPTIONS = {
   tenant: { type: 'string' }, prompt: { type: 'string' }, 'last-quarter': { type: 'boolean' }, docs: { type: 'string' }, ids: { type: 'string' }, stocks: { type: 'string' }, quarter: { type: 'string' }, 'max-requests': { type: 'string' }, 'budget-inr': { type: 'string' },
   'no-cooldown': { type: 'boolean' }, db: { type: 'string' }, 'dry-run': { type: 'boolean' }, 'no-scenarios': { type: 'boolean' },
   'max-api': { type: 'string' }, 'max-www': { type: 'string' }, groups: { type: 'string' },
+  days: { type: 'string' }, sample: { type: 'string' }, seed: { type: 'string' },
+  model: { type: 'string' }, n: { type: 'string' }, dir: { type: 'string' }, 'bytes-per-page': { type: 'string' }, 'max-doc-bytes': { type: 'string' },
 } as const;
 
 async function main(argv: string[]): Promise<number> {
   const { positionals, values } = parseArgs({ args: argv, allowPositionals: true, options: OPTIONS });
   const [group, cmd, arg] = positionals;
   if (group === 'nse' && cmd === 'probe') return nseProbe(values.date);
-  const groups = ['watchlist', 'run', 'xbrl', 'g0', 'discover', 'nse', 'dedupe', 'digest', 'backfill', 'backfill-history', 'doctor', 'tenants', 'serve', 'prompt', 'scenarios'];
-  const noCmd = ['g0', 'discover', 'dedupe', 'digest', 'backfill', 'backfill-history', 'doctor', 'serve', 'scenarios'];
+  const groups = ['watchlist', 'run', 'xbrl', 'g0', 'discover', 'nse', 'dedupe', 'digest', 'backfill', 'backfill-history', 'doctor', 'tenants', 'serve', 'prompt', 'scenarios', 'eval', 'audit'];
+  const noCmd = ['g0', 'discover', 'dedupe', 'digest', 'backfill', 'backfill-history', 'doctor', 'serve', 'scenarios', 'eval', 'audit'];
   if (!groups.includes(group ?? '') || (!noCmd.includes(group!) && !cmd)) {
     console.error(USAGE);
     return 2;
@@ -377,6 +403,9 @@ async function main(argv: string[]): Promise<number> {
     }
     if (group === 'prompt' && cmd === 'test') return await promptTest(db, blobs, values);
     if (group === 'scenarios') return await scenariosCmd(db, values);
+    if (group === 'audit') return await audit(db, await wl.list(), values, over);
+    if (group === 'eval' && cmd === 'draft') return await evalDraft(db, blobs, values);
+    if (group === 'eval' && !cmd) return await evalCmd(db, blobs, values);
     if (group === 'digest') {
       if (values.date !== undefined && !/^\d{4}-\d{2}-\d{2}$/.test(values.date)) throw new WatchlistError('--date must be YYYY-MM-DD');
       return exit(await stage.digest(values.date, values.out));
@@ -387,6 +416,7 @@ async function main(argv: string[]): Promise<number> {
       // D41 (6) / D42 / D44: discover → fetch → extract → analyse (backfill cap) → signals → digest; only stage-level errors stop it.
       const quarters = Number(values.quarters);
       if (!(Number.isInteger(quarters) && quarters > 0)) throw new WatchlistError('--quarters <N> is required');
+      if (values['dry-run']) return await backfillDryRun(db, quarters, values);
       return exit(
         await runBackfill({
           quarters, now: new Date(), discover: stage.discover, fetch: () => stage.fetch(), extract: stage.extract, links: stage.links,
@@ -952,6 +982,162 @@ async function scenariosCmd(db: Db, v: { date?: string; stocks?: string; 'budget
   writeFileSync(out, renderScenariosMarkdown(valid.map((r) => ({ symbol: r.symbol, output: r.output! })), `# scenario_writer, ${forDate} (ce scenarios, ${new Date().toISOString()})`));
   console.log(`scenarios -> ${out}`);
   return report.stopped || valid.length < report.results.length ? 1 : 0;
+}
+
+
+/** B-25 `ce eval --model X`: scores the labelled filings; prints recall, precision, evidence match, metrics and new ₹. */
+async function evalCmd(db: Db, blobs: LocalBlobStore, v: { model?: string; 'dry-run'?: boolean; dir?: string }): Promise<number> {
+  const dir = v.dir ?? EVAL_DIR;
+  if (!existsSync(dir)) throw new WatchlistError(`${dir}: no eval labels (run ce eval draft first)`);
+  const { labels, errors } = loadEvalLabels(dir);
+  for (const e of errors) console.error(`  invalid label: ${e}`);
+  const settings = loadLlmSettings();
+  const model = v.model ?? settings.models.analysis;
+  // --model runs every core prompt on that model; the cache key carries it, so another model's analyses are not reused
+  const evalSettings = { ...settings, models: { analysis: model, triage: model } };
+  const dryRun = v['dry-run'] === true;
+  const llm = new AnthropicLLMClient({
+    settings: evalSettings, spend: new PrismaSpendRepo(db),
+    ...(dryRun && { create: () => Promise.reject(new Error('dry run: no call')) }),
+  });
+  const r = await runEval({ labels: labels.map((l) => l.label), repo: new PrismaEvalRepo(db, blobs), llm, prompts: loadPromptRegistry().prompts, analyses: new PrismaAnalysisRepo(db), settings: evalSettings, dryRun });
+  const labelled = r.labels - r.unlabelled;
+  console.log(`eval: model ${model}; ${labels.length} file(s) in ${dir}: ${labelled} labelled, ${r.unlabelled} not labelled yet, ${errors.length} invalid`);
+  for (const m of r.missing) console.log(`  missing: ${m}`);
+  for (const f of r.failed) console.log(`  failed: ${f}`);
+  for (const d of r.deferred) console.log(`  not run (budget): ${d}`);
+  console.log(`scored ${r.scored}/${labelled} labelled filings`);
+  console.log(`signal recall ${pct(r.recall)} (${r.matched}/${r.expected}); precision ${pct(r.precision)} (${r.matched}/${r.predicted}); evidence-match ${pct(r.evidenceMatch)} (${r.evidenceOk}/${r.predicted})`);
+  console.log(`metrics within 0.5 % of stored XBRL: ${r.metricsOk}/${r.metricsExpected}`);
+  console.log(`₹${r.newInr.toFixed(2)} new spend; llm calls ${r.calls}; analyses cached ${r.cached}${dryRun ? `; to call ${r.toCall}, worst case ₹${r.worstCaseInr.toFixed(2)} (dry run, nothing sent)` : ''}`);
+  return r.failed.length || errors.length ? 1 : 0;
+}
+
+/** B-25 `ce eval draft`: label drafts from the stored filings (DB only); a labelled file is never overwritten. */
+async function evalDraft(db: Db, blobs: LocalBlobStore, v: { n?: string; dir?: string }): Promise<number> {
+  const n = positiveInt(v.n, '--n', 30);
+  const dir = v.dir ?? EVAL_DIR;
+  const repo = new PrismaEvalRepo(db, blobs);
+  const pilot = loadTenants().find((t) => t.id === 'analyst-bfsi-01');
+  if (!pilot) throw new WatchlistError('no tenant analyst-bfsi-01 in config/tenants.yaml (its watchlist is the top-50)');
+  const top50 = new Set(readWatchlistIsins(pilot.watchlistPath));
+  const docs = await repo.list();
+  const meta = await repo.meta(docs.map((d) => d.id));
+  // one row per sha256 (D21: both copies share the analysis), top-50 stocks only
+  const bySha = new Map(docs.filter((d) => top50.has(meta.get(d.id)!.isin)).map((d) => [d.sha256, d] as const));
+  const candidates = [...bySha.values()].map((d) => ({ id: d.id, docType: d.docType, stock: d.stock.nseSymbol ?? d.stock.name, doc: d }));
+  const picked = pickFilings(candidates, n);
+  const settings = loadLlmSettings();
+  const prompts = loadPromptRegistry().prompts;
+  const analyses = new PrismaAnalysisRepo(db);
+  mkdirSync(dir, { recursive: true });
+  const rows: { file: string; label: EvalLabel }[] = [];
+  let kept = 0;
+  for (const p of picked) {
+    const d = p.doc;
+    const core = prompts.filter((x) => x.appliesTo.includes(d.docType));
+    const outs = await Promise.all(core.map((x) => analyses.find({ docSha256: d.sha256, promptId: x.id, promptVersion: x.version, model: settings.models[x.modelTier], scope: 'core' })));
+    // proposed only when every core prompt of the type has a cached output; else "not analysed yet"
+    const proposed = core.length && outs.every((o) => o) ? outs.flatMap((o) => (o!.output as { qual_signals?: QualSignal[] }).qual_signals ?? []) : null;
+    const quarterFile = (q: string) => `${dir}/${p.stock}-${d.docType}-${q}-${d.sha256.slice(0, 8)}.yaml`;
+    const label = draftLabel({
+      stock: p.stock, sha256: d.sha256, docType: d.docType as EvalLabel['doc_type'], documentId: d.id, url: meta.get(d.id)!.url, filedAt: d.filedAt!,
+      proposed, textByPage: await repo.text(d), metrics: await repo.metricsFor(d.stockId, d.filedAt!),
+    });
+    const file = quarterFile(label.quarter);
+    const existing = existsSync(file) ? loadEvalLabels(dir).labels.find((l) => `${dir}/${l.file}` === file) : undefined;
+    if (existing?.label.labelled_by) {
+      kept++;
+      rows.push({ file, label: existing.label });
+      continue;
+    }
+    writeFileSync(file, `# B-25 eval label draft (ce eval draft, ${new Date().toISOString()}). Copy rows from proposed into expected_signals\n# (fix type / polarity / page / quote as needed), add missed ones, then set labelled_by and labelled_at.\n${stringify(label)}`);
+    rows.push({ file, label });
+  }
+  mkdirSync(dirname(EVAL_SHEET), { recursive: true });
+  writeFileSync(EVAL_SHEET, labelSheet(rows));
+  const byType = Map.groupBy(picked, (p) => p.docType);
+  console.log(`eval draft: ${picked.length}/${n} filing(s) from ${candidates.length} stored top-50 filings (${[...byType].map(([t, l]) => `${t} ${l.length}`).join(', ')}); ${new Set(picked.map((p) => p.stock)).size} stocks`);
+  console.log(`  with proposed signals: ${rows.filter((r) => r.label.proposed).length}; not analysed yet: ${rows.filter((r) => !r.label.proposed).length}; proposed signals: ${rows.reduce((s, r) => s + (r.label.proposed?.length ?? 0), 0)}; already labelled (kept): ${kept}`);
+  console.log(`  -> ${dir}/ and ${EVAL_SHEET}`);
+  return 0;
+}
+
+/**
+ * `ce backfill --quarters N --dry-run`: the chain to run, NSE first (D35), with requests per stage and the LLM calls and
+ * D39 worst case per prompt. Sends nothing. Docs not discovered yet are projected (see planBackfillLlm).
+ */
+async function backfillDryRun(db: Db, quarters: number, v: { since?: string; 'bytes-per-page'?: string; 'max-doc-bytes'?: string }): Promise<number> {
+  if (v.since !== undefined && !/^\d{4}-\d{2}-\d{2}$/.test(v.since)) throw new WatchlistError('--since must be YYYY-MM-DD');
+  const since = v.since ?? istDate(backfillSince(new Date(), quarters));
+  const bytesPerPage = positiveInt(v['bytes-per-page'], '--bytes-per-page', 3000);
+  const maxDocBytes = positiveInt(v['max-doc-bytes'], '--max-doc-bytes', 140_000); // ce_b27's largest extracted filing: 135,091 bytes (85-page deck)
+  const settings = loadLlmSettings();
+  const { prompts, digest } = loadPromptRegistry();
+  const stocks = await db.stock.count({ where: { active: true } });
+  const docs = await db.document.findMany({ where: { filedAt: { gte: new Date(`${since}T00:00:00+05:30`) } }, select: { docType: true, status: true, dupOfId: true, source: true } });
+  const stored = Object.fromEntries([...Map.groupBy(docs.filter((d) => d.dupOfId === null), (d) => d.docType)].map(([t, l]) => [t, l.length]));
+  const toFetch = docs.filter((d) => d.status === 'discovered' && d.dupOfId === null && !['OTHER', 'CONCALL_AUDIO'].includes(d.docType));
+  const analyses = await db.analysis.findMany({ select: { promptId: true, promptVersion: true } });
+  const cached = Object.fromEntries([...Map.groupBy(analyses, (a) => `${a.promptId}@${a.promptVersion}`)].map(([k, l]) => [k, l.length]));
+  // the tenants as `ce tenants sync` would store them (synced or not on this database)
+  const { tenants } = resolveTenants(loadTenants(), await new PrismaTenantRepo(db).stocks());
+  const clientSpecs = loadTenantClients(tenants, prompts);
+  const clients = tenants.flatMap((t) => (clientSpecs.get(t.id) ?? []).map((c) => ({ tenant: t.id, stocks: t.stockIds.length, prompt: c.prompt, corePrompt: prompts.find((p) => p.id === c.extends) })));
+  const plan = planBackfillLlm({ stocks, quarters, settings, bytesPerPage, maxDocBytes, core: prompts, clients, scenario: digest.find((p) => p.id === 'scenario_writer') ?? null, stored, cached });
+  const usd = (inr: number) => (inr / settings.usd_inr / settings.gst_factor).toFixed(1);
+  const nseSecs = (n: number) => `${Math.ceil(n / 0.2 / 60)} min at 0.2 req/s`;
+  console.log(`backfill dry run (0 requests, 0 LLM calls): ${stocks} active stocks × ${quarters} quarters, filed since ${since} (IST); input per call ≤ min(max_input_pages × ${bytesPerPage}, ${maxDocBytes}) bytes`);
+  console.log(`stored in the window: ${Object.entries(stored).map(([t, n]) => `${t} ${n}`).join(', ') || 'none'}; not fetched yet (non-OTHER, not audio, not linked): ${toFetch.length}`);
+  console.log('\n| # | stage | command (ce --db <name> …) | exchange requests | LLM |\n|---|---|---|---|---|');
+  console.log(`| 1 | discover (NSE, D35) | nse list --since ${since} | www.nseindia.com ${stocks} + ≤ 1 warm-up (${nseSecs(stocks + 1)}) | 0 |`);
+  const projectedDocs = Math.max(stocks * quarters * 3, toFetch.length);
+  console.log(`| 2 | fetch | run fetch --no-cooldown | nsearchives.nseindia.com: ${toFetch.length} stored now; ≈ ${projectedDocs} after step 1 (results, transcript, deck per stock-quarter, + annual reports in the window) (${nseSecs(projectedDocs)}) | 0 |`);
+  console.log('| 3 | extract | run extract | 0 | 0 |');
+  console.log('| 4 | links | run links | company hosts only (BSE link letters; 0 on NSE copies) | 0 |');
+  const a = plan.rows.filter((r) => r.stage !== 'scenarios');
+  console.log(`| 5 | analyse + client layer | run analyse --backfill | 0 | ${a.reduce((n, r) => n + r.calls, 0)} calls, worst ₹${plan.analyseWorstInr.toFixed(0)} (cap budget_inr_backfill ₹${settings.budget_inr_backfill}) |`);
+  console.log('| 6 | signals | run signals | 0 | 0 |');
+  const sc = plan.rows.find((r) => r.stage === 'scenarios');
+  console.log(`| 7 | scenarios | scenarios --budget-inr <N> | 0 | ${sc?.calls ?? 0} calls, worst ₹${(sc?.worstInr ?? 0).toFixed(0)} (per-run cap; under budget_inr_daily the backfill day's spend would block it) |`);
+  console.log('| 8 | digest | digest | 0 | 0 (scenarios from the cache) |');
+  console.log('\n| stage | prompt | calls | cached | worst ₹ / call | worst ₹ |\n|---|---|---|---|---|---|');
+  for (const r of plan.rows) console.log(`| ${r.stage} | ${r.item} | ${r.calls} | ${r.cached} | ${r.perCallInr.toFixed(2)} | ${r.worstInr.toFixed(0)} |`);
+  console.log(`| total | | ${plan.calls} | | | ${plan.worstInr.toFixed(0)} (≈ $${usd(plan.worstInr)}) |`);
+  const need = Math.ceil(plan.analyseWorstInr / 100) * 100;
+  console.log(`\nbudget_inr_backfill now ₹${settings.budget_inr_backfill}${settings.budget_inr_backfill >= plan.analyseWorstInr ? ' (covers the analyse worst case)' : `: below the analyse worst case ₹${plan.analyseWorstInr.toFixed(0)}; the run would stop at the cap with a backlog`}`);
+  console.log(`change to approve (config/settings.yaml): budget_inr_backfill: ${settings.budget_inr_backfill} → budget_inr_backfill: ${need}`);
+  console.log(`stop: ${BILLING_STOP}`);
+  console.log(`      ${BUDGET_STOP}`);
+  console.log('do not use `ce backfill --quarters N` (non-dry) for this: its discover is the per-stock BSE listing (1 api.bseindia.com request per stock, over the D35 cap of 10)');
+  return 0;
+}
+
+/** B-21 `ce audit`: per-stock BSE listing of a seeded random sample vs the stored documents (capped, read-only). */
+async function audit(db: Db, stocks: StockRow[], v: { days?: string; sample?: string; seed?: string; 'max-api'?: string }, over: Partial<PoliteClientOptions>): Promise<number> {
+  const days = positiveInt(v.days, '--days', 5);
+  const n = positiveInt(v.sample, '--sample', 20);
+  const seed = v.seed === undefined ? Date.now() % 2 ** 31 : positiveInt(v.seed, '--seed', 1);
+  const maxApi = positiveInt(v['max-api'], '--max-api', 10); // D35: BSE blocked after ~12–14 api calls
+  const until = new Date();
+  const since = new Date(istDayStart(istDay(until)).getTime() - (days - 1) * 86_400_000);
+  const http = bseClient(undefined, {}, { ...over, maxRequests: { [API_HOST]: maxApi } });
+  const bse = new BseSource(http);
+  const sample = sampleStocks(stocks.filter((s) => s.bseCode), n, seed);
+  console.log(`audit: ${sample.length} of ${stocks.length} stocks (seed ${seed}), ${AUDIT_TYPES.join(' / ')} filed ${since.toISOString()} .. ${until.toISOString()}; cap ${maxApi} api requests`);
+  try {
+    const r = await runAudit({
+      stocks: sample, since, until,
+      list: (s) => bse.listFilings(s, since, until),
+      stored: (stockId) => db.document.findMany({ where: { stockId, filedAt: { gte: new Date(since.getTime() - 3600_000), lte: until } }, select: { source: true, sourceId: true, filedAt: true } }),
+    });
+    console.log('| stock | per-stock BSE | via BSE | via NSE | missed |\n|---|---|---|---|---|');
+    for (const x of r.rows) console.log(`| ${x.symbol} | ${x.note ?? x.listed} | ${x.viaBse} | ${x.viaNse} | ${x.missed.length}${x.missed.length ? ` (${x.missed.map((m) => `${m.docType} ${m.sourceId} ${m.filedAt.toISOString()} ${m.title}`).join('; ')})` : ''} |`);
+    console.log(`audited ${r.audited}/${sample.length}; missed ${r.missedTotal}; not audited (cap) ${r.notAudited}`);
+    return r.missedTotal === 0 && r.notAudited === 0 ? 0 : 1;
+  } finally {
+    console.log(`api.bseindia.com requests: ${http.requests(API_HOST)}`);
+  }
 }
 
 /**
