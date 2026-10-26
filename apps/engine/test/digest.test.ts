@@ -89,8 +89,8 @@ describe('email HTML from DigestJSON (B-16, react-email)', () => {
     expect(html).toContain(`href="${PDF}#page=3"`);
     expect(html).toContain('Rural demand improved sequentially in the quarter');
   });
-  it('scenarios are a placeholder until B-15', () => {
-    expect(html).toContain('Scenarios: not generated yet');
+  it('a card without a scenario says so', () => {
+    expect(html).toContain('Scenarios: not generated');
   });
   it('escapes text', () => {
     expect(html).toContain('PAT &lt;up&gt; 3');

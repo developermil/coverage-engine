@@ -5,6 +5,7 @@ import type { DocType } from '../sources/types.ts';
 export interface PromptSpec {
   id: string;
   version: number;
+  stage?: 'digest'; // B-15: reads stored signals, not a document (appliesTo [], maxInputPages 0); absent = analyse stage
   appliesTo: DocType[];
   modelTier: 'analysis' | 'triage';
   maxInputPages: number;

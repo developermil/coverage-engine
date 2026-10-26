@@ -11,16 +11,19 @@ import { chooseClientDocs, runPromptTest } from './analyse/prompt-test.ts';
 import { PrismaAnalysisRepo } from './analyse/prisma-repo.ts';
 import { LocalBlobStore } from './blob/local.ts';
 import { budgetFor, loadDigestSettings, loadLlmSettings } from './config/settings.ts';
-import { buildDigest } from './digest/build.ts';
+import { buildDigest, type SignalRow } from './digest/build.ts';
 import { renderEmailHtml, sendEmail, type SmtpEnv, smtpFromEnv, widthProblems } from './digest/email.ts';
 import { PrismaDigestSendRepo, sendDigestOnce } from './digest/send-once.ts';
 import { loadDigestData } from './digest/prisma-repo.ts';
+import type { DigestJSON } from './digest/digest-json.ts';
+import { PrismaScenarioRepo } from './digest/prisma-scenario-repo.ts';
+import { priceTargetHits, renderScenariosMarkdown, runScenarios, type ScenarioOutput, type ScenarioRunReport, scenarioTargets, withScenarios } from './digest/scenario.ts';
 import { PdfExtractor } from './extract/pdf.ts';
 import { g0LogRow, runG0 } from './gates/g0.ts';
 import { AnthropicLLMClient } from './llm/anthropic.ts';
 import { loadClientPrompt, TENANT_PROMPTS_DIR } from './llm/client-prompt.ts';
 import { loadPromptRegistry } from './llm/prompt.ts';
-import { istDate, PrismaSpendRepo, RunSpendRepo } from './llm/spend.ts';
+import { istDate, PrismaSpendRepo, RunSpendRepo, type SpendRepo } from './llm/spend.ts';
 import { ingestXbrl } from './metrics/ingest.ts';
 import { PrismaMetricRepo } from './metrics/prisma-repo.ts';
 import { ingestPrices } from './prices/ingest.ts';
@@ -117,7 +120,13 @@ const USAGE = `usage (any command takes --db <name>: the same server as DATABASE
                                                        activating it: core output from the core cache only, no signal or digest
                                                        written; worst case printed first, nothing sent over the cap (default:
                                                        budget_inr_daily, counted for this run only); answers → --out (markdown))
-  ce backfill --quarters <N>                          (discover from today − (N × 92 + 30) days → fetch → extract → analyse --backfill
+  ce scenarios [--date <YYYY-MM-DD>] [--stocks SYM,..] [--budget-inr <N>] [--dry-run] [--out <file.md>]
+                                                      (B-15: scenario_writer for the stocks that get a card on that day (or the
+                                                       named ones, any score), from their stored signals in the 7-day window;
+                                                       cached by (stock, sorted signal ids, prompt@version, model); worst case
+                                                       printed first, nothing sent over the cap (default budget_inr_daily, this
+                                                       run only) or with --dry-run; scenarios → --out (markdown))
+  ce backfill --quarters <N>                        (discover from today − (N × 92 + 30) days → fetch → extract → analyse --backfill
                                                        → signals → digest; per-document failures go on to the footer, D44;
                                                        a source block or billing/auth/budget STOP ends it)
   ce g0 --run <N>                                     (appends to handoffs/G0-runs.md)
@@ -147,15 +156,15 @@ const OPTIONS = {
   until: { type: 'string' }, save: { type: 'string' }, from: { type: 'string' }, source: { type: 'string' }, 'include-linked': { type: 'boolean' },
   backfill: { type: 'boolean' }, out: { type: 'string' }, quarters: { type: 'string' },
   tenant: { type: 'string' }, prompt: { type: 'string' }, 'last-quarter': { type: 'boolean' }, docs: { type: 'string' }, ids: { type: 'string' }, stocks: { type: 'string' }, quarter: { type: 'string' }, 'max-requests': { type: 'string' }, 'budget-inr': { type: 'string' },
-  'no-cooldown': { type: 'boolean' }, db: { type: 'string' },
+  'no-cooldown': { type: 'boolean' }, db: { type: 'string' }, 'dry-run': { type: 'boolean' }, 'no-scenarios': { type: 'boolean' },
 } as const;
 
 async function main(argv: string[]): Promise<number> {
   const { positionals, values } = parseArgs({ args: argv, allowPositionals: true, options: OPTIONS });
   const [group, cmd, arg] = positionals;
   if (group === 'nse' && cmd === 'probe') return nseProbe(values.date);
-  const groups = ['watchlist', 'run', 'g0', 'discover', 'nse', 'dedupe', 'digest', 'backfill', 'doctor', 'tenants', 'serve', 'prompt'];
-  const noCmd = ['g0', 'discover', 'dedupe', 'digest', 'backfill', 'doctor', 'serve'];
+  const groups = ['watchlist', 'run', 'g0', 'discover', 'nse', 'dedupe', 'digest', 'backfill', 'doctor', 'tenants', 'serve', 'prompt', 'scenarios'];
+  const noCmd = ['g0', 'discover', 'dedupe', 'digest', 'backfill', 'doctor', 'serve', 'scenarios'];
   if (!groups.includes(group ?? '') || (!noCmd.includes(group!) && !cmd)) {
     console.error(USAGE);
     return 2;
@@ -261,9 +270,17 @@ async function main(argv: string[]): Promise<number> {
         const client = await new PrismaClientDocRepo(db, blobs).sections(tenants.map((t) => ({ ...t, clients: clients.get(t.id) ?? [] })), new Date(now.getTime() - 7 * 86_400_000));
         // D67 (3): checklist blocks of stocks without a card follow the tenant's watchlist order (top-50 = market cap)
         const isins = new Map(specs.map((t) => [t.id, readWatchlistIsins(t.watchlistPath)]));
-        const digests = tenants.length
+        let digests: { tenantId: string | null; digest: DigestJSON; out: string }[] = tenants.length
           ? buildTenantDigests({ tenants: tenants.map((t) => ({ ...t, isins: isins.get(t.id) })), stocks: await tenantRepo.stocks(), forDate, now, signals, footer, ...ds, client }).map((d) => ({ ...d, out: `data/digests/${d.tenantId}/${forDate}.html` }))
           : [{ tenantId: null, digest: buildDigest({ forDate, now, signals, footer, ...ds }), out: outFile ?? `data/digests/${forDate}.html` }];
+        // B-15: bull/base/bear + what to check next for every card's stock (one call per new signal set, shared by tenants)
+        const cardSymbols = [...new Set(digests.flatMap((d) => d.digest.cards.map((c) => c.stock.symbol)))];
+        if (values['no-scenarios'] || !cardSymbols.length) console.error(`scenarios: ${cardSymbols.length ? 'off (--no-scenarios)' : 'no cards'}`);
+        else if (!process.env.ANTHROPIC_API_KEY) console.error('scenarios: skipped (no ANTHROPIC_API_KEY in .env); cards say "not generated"');
+        else {
+          const { bySymbol } = await scenarios(db, signals, now, { symbols: cardSymbols, cardThreshold: ds.cardThreshold, spend: new PrismaSpendRepo(db) });
+          digests = digests.map((d) => ({ ...d, digest: withScenarios(d.digest, bySymbol) }));
+        }
         let ok = true;
         const emails: { subject: string; html: string }[] = [];
         for (const { tenantId, digest, out } of digests) {
@@ -343,6 +360,7 @@ async function main(argv: string[]): Promise<number> {
       return 0;
     }
     if (group === 'prompt' && cmd === 'test') return await promptTest(db, blobs, values);
+    if (group === 'scenarios') return await scenariosCmd(db, values);
     if (group === 'digest') {
       if (values.date !== undefined && !/^\d{4}-\d{2}-\d{2}$/.test(values.date)) throw new WatchlistError('--date must be YYYY-MM-DD');
       return exit(await stage.digest(values.date, values.out));
@@ -740,6 +758,60 @@ async function xbrlQuarter(db: Db, v: { stocks?: string; quarter?: string; 'max-
   } finally {
     console.log(['www.bseindia.com', 'api.bseindia.com'].map((h) => `${h} requests: ${bseHttp.requests(h)}`).join('; '));
   }
+}
+
+/**
+ * B-15: scenario_writer for `symbols` (each with its stored signals in the 7-day window), cached by signal set. Prints the
+ * worst case first; nothing is sent over `capInr` (default budget_inr_daily) or on a dry run. Billing errors propagate (stop).
+ */
+async function scenarios(
+  db: Db,
+  signals: SignalRow[],
+  now: Date,
+  o: { symbols: string[]; cardThreshold: number; spend: SpendRepo; capInr?: number; dryRun?: boolean },
+): Promise<{ report: ScenarioRunReport | null; bySymbol: Map<string, ScenarioOutput> }> {
+  const prompt = loadPromptRegistry().digest.find((p) => p.id === 'scenario_writer');
+  if (!prompt) {
+    console.error('scenarios: no valid prompts/core/scenario_writer.yaml; cards say "not generated"');
+    return { report: null, bySymbol: new Map() };
+  }
+  const settings = loadLlmSettings();
+  const capInr = o.capInr ?? settings.budget_inr_daily;
+  const targets = scenarioTargets(signals, now, { cardThreshold: o.cardThreshold, symbols: o.symbols });
+  const llm = new AnthropicLLMClient({ settings: { ...settings, budget_inr_daily: capInr }, spend: o.spend });
+  const report = await runScenarios({ targets, llm, prompt, repo: new PrismaScenarioRepo(db), settings, capInr, dryRun: o.dryRun });
+  const bySymbol = new Map(report.results.filter((r) => r.output).map((r) => [r.symbol, r.output!]));
+  const n = (k: string) => report.results.filter((r) => r.kind === k).length;
+  console.error(`scenarios: ${prompt.id}@${prompt.version} ${targets.length} stock(s): new ${n('new')}, cached ${n('cached')}, failed ${n('failed')}, not run ${n('not_run')}; worst case ₹${report.reserveInr.toFixed(2)}; llm calls ${report.calls}; spent ₹${report.costInr.toFixed(2)}`);
+  for (const r of report.results.filter((x) => x.error)) console.error(`  ${r.symbol}: FAILED ${r.error}`);
+  if (report.stopped) console.error(`scenarios: STOPPED: ${report.stopped}`);
+  return { report, bySymbol };
+}
+
+/** B-15 `ce scenarios`: the scenario block on its own (sample runs, re-proofs); writes no signal or digest rows. */
+async function scenariosCmd(db: Db, v: { date?: string; stocks?: string; 'budget-inr'?: string; 'dry-run'?: boolean; out?: string }): Promise<number> {
+  if (v.date !== undefined && !/^\d{4}-\d{2}-\d{2}$/.test(v.date)) throw new WatchlistError('--date must be YYYY-MM-DD');
+  const cap = v['budget-inr'] === undefined ? undefined : Number(v['budget-inr']);
+  if (cap !== undefined && !(cap > 0)) throw new WatchlistError('--budget-inr must be a positive number');
+  const forDate = v.date ?? istDate(new Date());
+  const now = v.date ? new Date(`${forDate}T23:59:00+05:30`) : new Date();
+  const ds = loadDigestSettings();
+  const { signals } = await loadDigestData(db, { forDate, now, capInr: loadLlmSettings().budget_inr_daily, skippedPrompts: [], staleDays: ds.staleDays });
+  const named = v.stocks?.split(',').map((x) => x.trim()).filter(Boolean);
+  for (const m of (named ?? []).filter((s) => !signals.some((x) => x.stock.symbol === s))) console.error(`  ${m}: no stored signal in the 7-day window before ${now.toISOString()}`);
+  const symbols = named ?? scenarioTargets(signals, now, { cardThreshold: ds.cardThreshold }).map((t) => t.stock.symbol);
+  const { report } = await scenarios(db, signals, now, { symbols, cardThreshold: ds.cardThreshold, spend: new RunSpendRepo(new PrismaSpendRepo(db)), capInr: cap, dryRun: v['dry-run'] });
+  if (!report) return 1;
+  console.log(`worst-case reservation: ₹${report.reserveInr.toFixed(2)} for ${report.results.length} stock(s); cap ₹${cap ?? loadLlmSettings().budget_inr_daily} (this run)`);
+  if (v['dry-run']) return 0;
+  const valid = report.results.filter((r) => r.output);
+  const hits = valid.flatMap((r) => [...r.output!.bull, ...r.output!.base, ...r.output!.bear].map((l) => l.text).concat(r.output!.what_to_check)).flatMap(priceTargetHits);
+  console.log(`schema-valid: ${valid.length}/${report.results.length}; D9 regex hits: ${hits.length}; llm calls: ${report.calls}; spent ₹${report.costInr.toFixed(2)} (this run)`);
+  const out = v.out ?? `data/scenarios/${forDate}.md`;
+  mkdirSync(dirname(out), { recursive: true });
+  writeFileSync(out, renderScenariosMarkdown(valid.map((r) => ({ symbol: r.symbol, output: r.output! })), `# scenario_writer, ${forDate} (ce scenarios, ${new Date().toISOString()})`));
+  console.log(`scenarios -> ${out}`);
+  return report.stopped || valid.length < report.results.length ? 1 : 0;
 }
 
 /**

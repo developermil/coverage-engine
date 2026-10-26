@@ -28,6 +28,7 @@ export async function loadDigestData(
     const payload = (s.payload ?? {}) as Record<string, unknown>;
     const ev = (s.evidence ?? {}) as Record<string, unknown>; // evidence.model_quote is never read (D38)
     return {
+      id: s.id,
       stock: { symbol: s.stock.nseSymbol ?? s.stock.bseCode ?? s.stock.isin, name: s.stock.name },
       ruleId: s.ruleId,
       kind: s.kind,
