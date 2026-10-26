@@ -72,6 +72,10 @@ interface Opts {
   spend: SpendRepo;
   now?: () => Date;
   log?: (m: string) => void;
+  /** Only these document ids (core and client); the live 3-document proof. */
+  ids?: number[];
+  /** `--batch --dry-run`: the calls and their worst case, nothing sent, stored or reserved. */
+  dryRun?: boolean;
 }
 
 export interface SubmitReport {
@@ -108,7 +112,8 @@ async function pendingCalls(o: Opts, openKeys: Set<string>) {
     if (openKeys.has(k)) return open++, false;
     return true;
   };
-  const docs = byPriority(await repo.listToAnalyse([...new Set(o.prompts.flatMap((p) => p.appliesTo))]));
+  const only = <T extends { id: number }>(ds: T[]) => (o.ids ? ds.filter((d) => o.ids!.includes(d.id)) : ds);
+  const docs = only(byPriority(await repo.listToAnalyse([...new Set(o.prompts.flatMap((p) => p.appliesTo))])));
   for (const doc of docs) {
     for (const prompt of o.prompts.filter((p) => p.appliesTo.includes(doc.docType))) {
       const key: AnalysisKey = { docSha256: doc.sha256, promptId: prompt.id, promptVersion: prompt.version, model: modelOf(settings, prompt), scope: 'core' };
@@ -120,7 +125,7 @@ async function pendingCalls(o: Opts, openKeys: Set<string>) {
   for (const t of o.tenants ?? []) {
     if (!t.clients.length) continue;
     const { docs: mine, reads } = await clientReads(t, repo);
-    for (const doc of mine) {
+    for (const doc of only(mine)) {
       for (const client of t.clients.filter((c) => reads.get(c)!.has(doc))) {
         const prompt = client.prompt;
         const key: AnalysisKey = { docSha256: doc.sha256, promptId: prompt.id, promptVersion: prompt.version, model: modelOf(settings, prompt), scope: t.id };
@@ -147,7 +152,7 @@ async function pendingCalls(o: Opts, openKeys: Set<string>) {
  */
 export async function submitBatch(o: Opts): Promise<SubmitReport> {
   const { settings, now = () => new Date(), log = console.error } = o;
-  const jobRunId = await o.repo.startJob('analyse_batch');
+  const jobRunId = o.dryRun ? 0 : await o.repo.startJob('analyse_batch');
   try {
     const openBatches = await o.batches.open();
     const openKeys = new Set(openBatches.flatMap((b) => b.items.map(keyOf)));
@@ -172,6 +177,7 @@ export async function submitBatch(o: Opts): Promise<SubmitReport> {
     if (backlog) log(`batch: cap ₹${cap}: ${backlog} call(s) left for the next run (spend + open reservations ₹${used.toFixed(2)})`);
     const reserveInr = items.reduce((s, i) => s + i.reserveInr, 0);
     let batchId: string | null = null;
+    if (o.dryRun) return { batchId, submitted: items.length, cached, open, waitingForCore, backlog, reserveInr, reserveStandardInr };
     if (items.length) {
       batchId = (await o.api.create(requests)).id;
       await o.batches.save({ id: batchId, submittedAt: now(), reserveInr, items });
@@ -179,7 +185,7 @@ export async function submitBatch(o: Opts): Promise<SubmitReport> {
     await o.repo.finishJob(jobRunId, { ok: true, nIn: calls.length, nOut: items.length, error: null });
     return { batchId, submitted: items.length, cached, open, waitingForCore, backlog, reserveInr, reserveStandardInr };
   } catch (err) {
-    await o.repo.finishJob(jobRunId, { ok: false, nIn: 0, nOut: 0, error: err instanceof Error ? err.message : String(err) });
+    if (!o.dryRun) await o.repo.finishJob(jobRunId, { ok: false, nIn: 0, nOut: 0, error: err instanceof Error ? err.message : String(err) });
     throw err;
   }
 }

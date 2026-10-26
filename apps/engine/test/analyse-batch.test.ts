@@ -80,6 +80,17 @@ describe('Batch API mode for the backfill (D81)', () => {
     expect(await s.batches.open()).toEqual([]);
   });
 
+  it('--ids: only those documents go in; --dry-run: the same calls and worst case, nothing sent or stored (live proof, session 26)', async () => {
+    const s = setup(5);
+    const dry = await submitBatch({ ...s, prompts: [CORE], ids: [2, 4], dryRun: true });
+    expect(dry).toMatchObject({ batchId: null, submitted: 2, backlog: 0 });
+    expect(dry.reserveInr).toBeGreaterThan(0);
+    expect([s.api.created.length, (await s.batches.open()).length]).toEqual([0, 0]);
+    const sub = await submitBatch({ ...s, prompts: [CORE], ids: [2, 4] });
+    expect([sub.submitted, sub.reserveInr]).toEqual([2, dry.reserveInr]);
+    expect(s.api.created[0]!.map((r) => JSON.stringify(r.params.messages).match(/bank (\d)/)![1])).toEqual(['2', '4']);
+  });
+
   it('a partial failure: 1 of 3 items errors → it stays pending (no row, next submit sends it again), 2 are stored', async () => {
     const s = setup(3, (id) => (id === 'r1' ? { type: 'errored', error: { type: 'api_error', message: 'overloaded' } } : message(OUTPUT)));
     await submitBatch({ ...s, prompts: [CORE] });
