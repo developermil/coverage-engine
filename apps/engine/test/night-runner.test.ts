@@ -28,7 +28,8 @@ function night(block: string | null) {
   return { r, lines, summary: readFileSync(join(dir, 'night-summary.md'), 'utf8') };
 }
 
-describe('night runner control flow (fake ce)', () => {
+// Each case spawns bash ~9 times; on Windows that alone can pass vitest's 5 s default.
+describe('night runner control flow (fake ce)', { timeout: 30_000 }, () => {
   it('a 403 in step 1 stops every later BSE step; the summary says STOPPED with the count reached', () => {
     const { r, lines, summary } = night('--source bse');
     expect(r.status).toBe(0);
