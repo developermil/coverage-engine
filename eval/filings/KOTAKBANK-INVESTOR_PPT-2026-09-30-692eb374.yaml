@@ -1,0 +1,13 @@
+# B-25 eval label draft (ce eval draft, 2026-10-26T13:24:28.322Z). Copy rows from proposed into expected_signals
+# (fix type / polarity / page / quote as needed), add missed ones, then set labelled_by and labelled_at.
+stock: KOTAKBANK
+doc_sha256: 692eb3743ba0327d2272d0ca2aedaaf6595b7d5853a403e6ca9f8141a4077701
+doc_type: INVESTOR_PPT
+quarter: 2026-09-30
+document_id: 28
+url: https://nsearchives.nseindia.com/corporate/KMBLTAB_24102026133347_InvestorPresentationOct242026SIGNED.pdf
+expected_signals: []
+expected_metrics: {}
+proposed: null
+labelled_by: null
+labelled_at: null

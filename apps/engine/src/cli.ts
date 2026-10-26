@@ -5,7 +5,7 @@ import { stringify } from 'yaml';
 import { createDb } from '@ce/db';
 import { applyDbOption } from './db-url.ts';
 import { backfillSince, runBackfill } from './backfill.ts';
-import { BILLING_STOP, BUDGET_STOP, planBackfillLlm } from './backfill-plan.ts';
+import { BILLING_STOP, BUDGET_STOP, type PlanDoc, planBackfillLlm } from './backfill-plan.ts';
 import { runClientAnalyse } from './analyse/client.ts';
 import { renderAnswersMarkdown } from './analyse/client-report.ts';
 import { PrismaClientDocRepo } from './analyse/prisma-client.ts';
@@ -416,7 +416,7 @@ async function main(argv: string[]): Promise<number> {
       // D41 (6) / D42 / D44: discover → fetch → extract → analyse (backfill cap) → signals → digest; only stage-level errors stop it.
       const quarters = Number(values.quarters);
       if (!(Number.isInteger(quarters) && quarters > 0)) throw new WatchlistError('--quarters <N> is required');
-      if (values['dry-run']) return await backfillDryRun(db, quarters, values);
+      if (values['dry-run']) return await backfillDryRun(db, blobs, quarters, values);
       return exit(
         await runBackfill({
           quarters, now: new Date(), discover: stage.discover, fetch: () => stage.fetch(), extract: stage.extract, links: stage.links,
@@ -1067,7 +1067,7 @@ async function evalDraft(db: Db, blobs: LocalBlobStore, v: { n?: string; dir?: s
  * `ce backfill --quarters N --dry-run`: the chain to run, NSE first (D35), with requests per stage and the LLM calls and
  * D39 worst case per prompt. Sends nothing. Docs not discovered yet are projected (see planBackfillLlm).
  */
-async function backfillDryRun(db: Db, quarters: number, v: { since?: string; 'bytes-per-page'?: string; 'max-doc-bytes'?: string }): Promise<number> {
+async function backfillDryRun(db: Db, blobs: LocalBlobStore, quarters: number, v: { since?: string; 'bytes-per-page'?: string; 'max-doc-bytes'?: string }): Promise<number> {
   if (v.since !== undefined && !/^\d{4}-\d{2}-\d{2}$/.test(v.since)) throw new WatchlistError('--since must be YYYY-MM-DD');
   const since = v.since ?? istDate(backfillSince(new Date(), quarters));
   const bytesPerPage = positiveInt(v['bytes-per-page'], '--bytes-per-page', 3000);
@@ -1078,16 +1078,30 @@ async function backfillDryRun(db: Db, quarters: number, v: { since?: string; 'by
   const docs = await db.document.findMany({ where: { filedAt: { gte: new Date(`${since}T00:00:00+05:30`) } }, select: { docType: true, status: true, dupOfId: true, source: true } });
   const stored = Object.fromEntries([...Map.groupBy(docs.filter((d) => d.dupOfId === null), (d) => d.docType)].map(([t, l]) => [t, l.length]));
   const toFetch = docs.filter((d) => d.status === 'discovered' && d.dupOfId === null && !['OTHER', 'CONCALL_AUDIO'].includes(d.docType));
-  const analyses = await db.analysis.findMany({ select: { promptId: true, promptVersion: true } });
+  const analyses = await db.analysis.findMany({ select: { docSha256: true, promptId: true, promptVersion: true } });
   const cached = Object.fromEntries([...Map.groupBy(analyses, (a) => `${a.promptId}@${a.promptVersion}`)].map(([k, l]) => [k, l.length]));
+  const cachedKeys = new Set(analyses.map((a) => `${a.docSha256}|${a.promptId}@${a.promptVersion}`));
+  // extracted documents in the window, listed as `run analyse` lists them (needs_ocr and fetched link letters left out): real input sizes
+  const stage = new PrismaAnalyseStageRepo(db, blobs);
+  const sinceAt = new Date(`${since}T00:00:00+05:30`);
+  const listed = (await stage.listToAnalyse([...new Set(prompts.flatMap((p) => p.appliesTo))])).filter((d) => d.filedAt && d.filedAt >= sinceAt);
+  const realDocs: PlanDoc[] = [];
+  for (const d of listed) {
+    const text = await stage.textByPage(d);
+    realDocs.push({ id: d.id, sha256: d.sha256, docType: d.docType, stockId: d.stockId, filedAt: d.filedAt!, pages: d.pageCount ?? null, pageBytes: text.map((t) => Buffer.byteLength(t.trim())) });
+  }
+  const useReal = realDocs.length > 0;
+  const docBytes = realDocs.map((d) => d.pageBytes.reduce((a, b) => a + b, 0));
   // the tenants as `ce tenants sync` would store them (synced or not on this database)
   const { tenants } = resolveTenants(loadTenants(), await new PrismaTenantRepo(db).stocks());
   const clientSpecs = loadTenantClients(tenants, prompts);
-  const clients = tenants.flatMap((t) => (clientSpecs.get(t.id) ?? []).map((c) => ({ tenant: t.id, stocks: t.stockIds.length, prompt: c.prompt, corePrompt: prompts.find((p) => p.id === c.extends) })));
-  const plan = planBackfillLlm({ stocks, quarters, settings, bytesPerPage, maxDocBytes, core: prompts, clients, scenario: digest.find((p) => p.id === 'scenario_writer') ?? null, stored, cached });
+  const clients = tenants.flatMap((t) => (clientSpecs.get(t.id) ?? []).map((c) => ({ tenant: t.id, stocks: t.stockIds.length, prompt: c.prompt, corePrompt: prompts.find((p) => p.id === c.extends), stockIds: t.stockIds, sourceDocs: c.sourceDocs })));
+  const plan = planBackfillLlm({ stocks, quarters, settings, bytesPerPage, maxDocBytes, core: prompts, clients, scenario: digest.find((p) => p.id === 'scenario_writer') ?? null, stored, cached, ...(useReal ? { docs: realDocs, cachedKeys } : {}) });
   const usd = (inr: number) => (inr / settings.usd_inr / settings.gst_factor).toFixed(1);
   const nseSecs = (n: number) => `${Math.ceil(n / 0.2 / 60)} min at 0.2 req/s`;
-  console.log(`backfill dry run (0 requests, 0 LLM calls): ${stocks} active stocks × ${quarters} quarters, filed since ${since} (IST); input per call ≤ min(max_input_pages × ${bytesPerPage}, ${maxDocBytes}) bytes`);
+  console.log(`backfill dry run (0 requests, 0 LLM calls): ${stocks} active stocks × ${quarters} quarters, filed since ${since} (IST); ${useReal
+    ? `input per call = each extracted document's real text (first max_input_pages pages): ${realDocs.length} analysable docs (${new Set(realDocs.map((d) => d.sha256)).size} sha256), largest ${Math.max(...docBytes)} B, median ${[...docBytes].sort((a, b) => a - b)[Math.floor(docBytes.length / 2)]} B`
+    : `input per call ≤ min(max_input_pages × ${bytesPerPage}, ${maxDocBytes}) bytes (no extracted docs yet: projection)`}`);
   console.log(`stored in the window: ${Object.entries(stored).map(([t, n]) => `${t} ${n}`).join(', ') || 'none'}; not fetched yet (non-OTHER, not audio, not linked): ${toFetch.length}`);
   console.log('\n| # | stage | command (ce --db <name> …) | exchange requests | LLM |\n|---|---|---|---|---|');
   console.log(`| 1 | discover (NSE, D35) | nse list --since ${since} | www.nseindia.com ${stocks} + ≤ 1 warm-up (${nseSecs(stocks + 1)}) | 0 |`);

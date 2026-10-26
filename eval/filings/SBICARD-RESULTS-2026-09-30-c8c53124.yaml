@@ -1,0 +1,13 @@
+# B-25 eval label draft (ce eval draft, 2026-10-26T13:24:28.402Z). Copy rows from proposed into expected_signals
+# (fix type / polarity / page / quote as needed), add missed ones, then set labelled_by and labelled_at.
+stock: SBICARD
+doc_sha256: c8c5312457be36aad201f4871b41302de22579ed92824502da75001868cf7b0c
+doc_type: RESULTS
+quarter: 2026-09-30
+document_id: 90
+url: https://nsearchives.nseindia.com/corporate/SBICARDS_23102026143701_SEFilingOutcomeofBoardMeetingSep2026.pdf
+expected_signals: []
+expected_metrics: {}
+proposed: null
+labelled_by: null
+labelled_at: null
