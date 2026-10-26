@@ -3,6 +3,8 @@ export interface StockIds {
   bseCode: string;
   isin: string;
   name: string;
+  /** The analyst CSV's industry column (D52 routing); absent in config/watchlist.csv. */
+  sector?: string;
 }
 
 const ISIN_SHAPE = /^IN[A-Z0-9]{9}\d$/;

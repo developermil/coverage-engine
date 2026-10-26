@@ -29,7 +29,7 @@ const ANALYST_HEADER = 'bse_code,nse_symbol,isin,name,industry';
 
 /**
  * An analyst's watchlist export (identifiers only): BSE code first, NSE symbol may be empty for BSE-only listings,
- * industry is ignored. Names must not contain commas (industry follows them).
+ * industry is kept as the stock's sector (D52 routing). Names must not contain commas (industry follows them).
  */
 export function parseAnalystCsv(text: string): StockIds[] {
   const lines = text.split(/\r?\n/);
@@ -42,8 +42,8 @@ export function parseAnalystCsv(text: string): StockIds[] {
     if (!line || line.startsWith('#')) return;
     const f = line.split(',').map((x) => x.trim());
     if (f.length !== 5) throw new Error(`watchlist CSV line ${lineNo}: expected 5 fields, got ${f.length}`);
-    const [bseCode = '', nseSymbol = '', isin = '', name = ''] = f;
-    const ids = { nseSymbol, bseCode, isin, name };
+    const [bseCode = '', nseSymbol = '', isin = '', name = '', industry = ''] = f;
+    const ids = { nseSymbol, bseCode, isin, name, ...(industry && { sector: industry }) };
     const problem = validateIds(ids);
     if (problem) throw new Error(`watchlist CSV line ${lineNo}: ${problem}`);
     for (const key of [...(nseSymbol ? [`nse:${nseSymbol}`] : []), `bse:${bseCode}`, `isin:${isin}`]) {
