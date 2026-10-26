@@ -1,10 +1,10 @@
-import { recencyWeight, stockScore } from '../signals/score.ts';
+import { rankForCards } from '../signals/score.ts';
 import { DigestJSON, DISCLAIMER, type DigestFooter } from './digest-json.ts';
 
-const DAY = 86_400_000;
 const SIGNALS_PER_CARD = 5;
 
 export interface SignalRow {
+  id?: number; // the signal row (absent in offline fixtures); scenario lines cite it (B-15)
   stock: { symbol: string; name: string };
   ruleId: string;
   kind: 'quant' | 'qual';
@@ -21,13 +21,7 @@ export interface SignalRow {
  * score desc, at most maxCards, the rest as one-line overflow rows. Signals outside the 7-day window do not count.
  */
 export function buildDigest(o: { forDate: string; now: Date; signals: SignalRow[]; footer: DigestFooter; maxCards: number; cardThreshold: number }): DigestJSON {
-  const age = (s: SignalRow) => (o.now.getTime() - s.detectedAt.getTime()) / DAY;
-  const byStock = new Map<string, SignalRow[]>();
-  for (const s of o.signals) if (recencyWeight(age(s)) > 0) byStock.set(s.stock.symbol, [...(byStock.get(s.stock.symbol) ?? []), s]);
-  const ranked = [...byStock.values()]
-    .map((sigs) => ({ sigs: [...sigs].sort((a, b) => b.severity - a.severity || age(a) - age(b)), score: round(stockScore(sigs, o.now)) }))
-    .filter((x) => x.score >= o.cardThreshold || x.sigs.some((s) => s.severity === 5))
-    .sort((a, b) => b.score - a.score || a.sigs[0]!.stock.symbol.localeCompare(b.sigs[0]!.stock.symbol));
+  const ranked = rankForCards(o.signals, o.now, o.cardThreshold);
   const digest: DigestJSON = {
     version: 1,
     forDate: o.forDate,
@@ -35,6 +29,7 @@ export function buildDigest(o: { forDate: string; now: Date; signals: SignalRow[
       stock: sigs[0]!.stock,
       score,
       signals: sigs.slice(0, SIGNALS_PER_CARD).map((s) => ({
+        ...(s.id === undefined ? {} : { id: s.id }),
         ruleId: s.ruleId, kind: s.kind, severity: s.severity, text: s.text, link: s.link, page: s.page, quote: s.quote, detectedAt: s.detectedAt.toISOString(),
       })),
       why: null,
@@ -47,5 +42,3 @@ export function buildDigest(o: { forDate: string; now: Date; signals: SignalRow[
   };
   return DigestJSON.parse(digest);
 }
-
-const round = (n: number) => Math.round(n * 100) / 100;

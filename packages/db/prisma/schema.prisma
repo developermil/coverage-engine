@@ -165,6 +165,24 @@ model Analysis {
   @@map("analysis")
 }
 
+// B-15: scenario_writer output per stock and signal set; a new signal set (or prompt version / model) = a new row
+model Scenario {
+  id            Int      @id @default(autoincrement())
+  stock         String // the card symbol (nse_symbol, else bse_code, else isin)
+  signalIds     String   @map("signal_ids") // the cited signal set: ids sorted ascending, comma-joined
+  promptId      String   @map("prompt_id")
+  promptVersion Int      @map("prompt_version")
+  model         String
+  output        Json
+  tokensIn      Int      @map("tokens_in")
+  tokensOut     Int      @map("tokens_out")
+  costInr       Decimal  @map("cost_inr")
+  createdAt     DateTime @default(now()) @map("created_at") @db.Timestamptz
+
+  @@unique([stock, signalIds, promptId, promptVersion, model])
+  @@map("scenario")
+}
+
 model Signal {
   id         Int        @id @default(autoincrement())
   stockId    Int        @map("stock_id")

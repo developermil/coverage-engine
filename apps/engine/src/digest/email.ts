@@ -57,17 +57,33 @@ function checklistUpdate(u: NonNullable<DigestJSON['checklistUpdates']>[number],
   );
 }
 
+/** B-15: a scenario line points at the card's numbered signals it cites (#id when the signal is not among the card's top 5). */
+function citeText(c: DigestCard, ids: number[]) {
+  const refs = ids.map((id) => {
+    const n = c.signals.findIndex((s) => s.id === id);
+    return n >= 0 ? String(n + 1) : `#${id}`;
+  });
+  return ` (signal${refs.length > 1 ? 's' : ''} ${refs.join(', ')})`;
+}
+
 function card(c: DigestCard, i: number) {
   const sc = c.scenarios;
+  const cell = { verticalAlign: 'top', borderTop: '1px solid #eee', ...breakable };
   return h(Section, { key: i, 'data-card': c.stock.symbol, style: { border: '1px solid #ddd', borderRadius: '6px', padding: '12px', margin: '12px 0', ...breakable } } as Record<string, unknown>,
     h(Heading, { as: 'h3', style: { margin: '0 0 8px' } }, `${c.stock.symbol} · ${c.stock.name} · score ${c.score}`),
     h('ol', { style: { paddingLeft: '20px', margin: '0 0 8px' } }, c.signals.map(signalItem)),
     c.why ? h(Text, null, `Why it might be happening: ${c.why.join(' ')}`) : null,
     sc
       ? h('table', { width: '100%', cellPadding: 4, style: { borderCollapse: 'collapse', fontSize: '13px' } },
-          h('tbody', null, (['bull', 'base', 'bear'] as const).map((k) => h('tr', { key: k }, h('td', null, h('b', null, k)), h('td', null, sc[k].drivers), h('td', null, sc[k].multipleBand)))))
-      : h(Text, { style: small }, 'Scenarios: not generated yet (why it might be happening, bull/base/bear and what to check next come with the scenario writer, B-15).'),
-    c.whatToCheck.length ? h('ul', null, c.whatToCheck.map((x, j) => h('li', { key: j }, x))) : null,
+          h('tbody', null, (['bull', 'base', 'bear'] as const).map((k) =>
+            h('tr', { key: k, 'data-scenario': k } as Record<string, unknown>,
+              h('td', { width: 48, style: cell }, h('b', null, k)),
+              h('td', { style: cell }, sc[k].map((l, j) => h('div', { key: j }, l.text, h('span', { style: { color: '#777' } }, citeText(c, l.signalIds)))))))))
+      : h(Text, { style: small }, 'Scenarios: not generated (no LLM run for this card, budget reached, or the output failed validation).'),
+    c.whatToCheck.length
+      ? h('div', { 'data-what-to-check': '' } as Record<string, unknown>, h(Text, { style: { margin: '6px 0 0', fontSize: '13px' } }, h('b', null, 'What to check next')),
+          h('ul', { style: { paddingLeft: '20px', margin: '0', fontSize: '13px' } }, c.whatToCheck.map((x, j) => h('li', { key: j }, x))))
+      : null,
     ...(c.client ?? []).map(clientSection),
     h(Text, { style: { fontSize: '12px', color: '#777', margin: '4px 0 0' } }, DISCLAIMER),
   );

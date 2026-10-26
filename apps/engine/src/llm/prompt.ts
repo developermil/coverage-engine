@@ -8,17 +8,26 @@ import type { PromptSpec } from './types.ts';
 const PromptFile = z.strictObject({
   id: z.string().regex(/^[a-z0-9_]+$/),
   version: z.number().int().positive(),
-  applies_to: z.array(z.enum(['RESULTS', 'ANNUAL_REPORT', 'TRANSCRIPT', 'CONCALL_AUDIO', 'INVESTOR_PPT', 'OTHER'])).min(1),
+  // B-15: a digest-stage prompt (scenario_writer) reads stored signals, not a document: no applies_to / max_input_pages
+  stage: z.enum(['analyse', 'digest']).default('analyse'),
+  applies_to: z.array(z.enum(['RESULTS', 'ANNUAL_REPORT', 'TRANSCRIPT', 'CONCALL_AUDIO', 'INVESTOR_PPT', 'OTHER'])).min(1).optional(),
   model_tier: z.enum(['analysis', 'triage']),
-  max_input_pages: z.number().int().positive(),
+  max_input_pages: z.number().int().positive().optional(),
   max_output_tokens: z.number().int().positive().max(16000).optional(), // D40: else llm.max_output_tokens
   system: z.string().min(1),
   user: z.string().min(1),
   output_schema: z.looseObject({ type: z.literal('object') }),
+}).superRefine((p, ctx) => {
+  for (const k of ['applies_to', 'max_input_pages'] as const) {
+    if (p.stage === 'analyse' && p[k] === undefined) ctx.addIssue({ code: 'custom', path: [k], message: `${k} is required` });
+    if (p.stage === 'digest' && p[k] !== undefined) ctx.addIssue({ code: 'custom', path: [k], message: `${k} is not used by a digest-stage prompt` });
+  }
 });
 
 /** The inputs the Analyse stage passes to every prompt (B-10 templating contract). */
 export const PROMPT_INPUTS = ['stock.name', 'stock.nse_symbol', 'metrics.prev', 'doc.text'] as const;
+/** B-15: the inputs the digest passes to a digest-stage prompt. */
+export const DIGEST_PROMPT_INPUTS = ['stock.name', 'stock.nse_symbol', 'signals'] as const;
 const PLACEHOLDER = /\{\{\s*([\w.]+)\s*(\|\s*json\s*)?\}\}/g;
 
 /** Throws on YAML syntax, missing or unknown fields, or an output_schema zod cannot take. */
@@ -35,9 +44,10 @@ export function parsePrompt(text: string): PromptSpec {
   const spec: PromptSpec = {
     id: p.id,
     version: p.version,
-    appliesTo: p.applies_to,
+    ...(p.stage === 'digest' ? { stage: 'digest' as const } : {}),
+    appliesTo: p.applies_to ?? [],
     modelTier: p.model_tier,
-    maxInputPages: p.max_input_pages,
+    maxInputPages: p.max_input_pages ?? 0,
     ...(p.max_output_tokens === undefined ? {} : { maxOutputTokens: p.max_output_tokens }),
     system: p.system,
     user: p.user,
@@ -78,8 +88,9 @@ function schemaProblems(node: unknown, at: string): string[] {
 
 /** A stage prompt may only use the inputs the Analyse stage provides. */
 function checkInputs(p: PromptSpec): PromptSpec {
-  const unknown = [...`${p.system}\n${p.user}`.matchAll(PLACEHOLDER)].map((m) => m[1]!).filter((x) => !(PROMPT_INPUTS as readonly string[]).includes(x));
-  if (unknown.length) throw new Error(`prompt file: unknown input(s) ${unknown.map((x) => `{{${x}}}`).join(', ')}; known: ${PROMPT_INPUTS.join(', ')}`);
+  const known: readonly string[] = p.stage === 'digest' ? DIGEST_PROMPT_INPUTS : PROMPT_INPUTS;
+  const unknown = [...`${p.system}\n${p.user}`.matchAll(PLACEHOLDER)].map((m) => m[1]!).filter((x) => !known.includes(x));
+  if (unknown.length) throw new Error(`prompt file: unknown input(s) ${unknown.map((x) => `{{${x}}}`).join(', ')}; known: ${known.join(', ')}`);
   return p;
 }
 
@@ -92,11 +103,12 @@ export const loadPrompt = (id: string, layer = 'core') => checkInputs(parsePromp
  * the next `ce run analyse` with no code change. D38: an invalid file is left out and listed as `<file>: <problem>` in
  * `skipped`, so one bad file does not stop the run.
  */
-export function loadPromptRegistry(dir = PROMPTS_DIR): { prompts: PromptSpec[]; skipped: string[] } {
+export function loadPromptRegistry(dir = PROMPTS_DIR): { prompts: PromptSpec[]; skipped: string[]; digest: PromptSpec[] } {
   const files = (readdirSync(dir, { recursive: true }) as string[]).filter((f) => /\.ya?ml$/.test(f)).sort();
   const errors: string[] = [];
   const byId = new Map<string, string>();
   const prompts: PromptSpec[] = [];
+  const digest: PromptSpec[] = [];
   for (const f of files) {
     const name = relative(dir, join(dir, f)).split(sep).join('/');
     try {
@@ -106,12 +118,12 @@ export function loadPromptRegistry(dir = PROMPTS_DIR): { prompts: PromptSpec[]; 
       const other = byId.get(p.id);
       if (other) throw new Error(`id "${p.id}" already defined in ${other}`);
       byId.set(p.id, name);
-      prompts.push(p);
+      (p.stage === 'digest' ? digest : prompts).push(p); // B-15: digest-stage prompts never run in the analyse stage
     } catch (err) {
       errors.push(`${name}: ${(err instanceof Error ? err.message : String(err)).replace(/^prompt file: /, '')}`);
     }
   }
-  return { prompts, skipped: errors };
+  return { prompts, skipped: errors, digest };
 }
 
 /** The registry, strict: any invalid file rejects the whole load, naming the file and the problem. */

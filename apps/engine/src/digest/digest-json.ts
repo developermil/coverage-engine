@@ -7,6 +7,7 @@ const Stock = z.strictObject({ symbol: z.string(), name: z.string() });
 
 /** D38: `quote` is filing text only; the model's own words never reach the digest. */
 const Signal = z.strictObject({
+  id: z.number().int().optional(), // the signal row; scenario lines cite it (B-15)
   ruleId: z.string(),
   kind: z.enum(['quant', 'qual']),
   severity: z.number().int().min(1).max(5),
@@ -17,8 +18,11 @@ const Signal = z.strictObject({
   detectedAt: z.string(), // ISO
 });
 
-/** D9: qualitative bull/base/bear, drivers + multiple band, no point targets. Written by scenario_writer (B-15). */
-const Scenario = z.strictObject({ drivers: z.string(), multipleBand: z.string() });
+/**
+ * D9 / B-15: qualitative bull/base/bear from scenario_writer, 1–3 lines each, every line citing the signal ids it rests
+ * on; no point target, target multiple or rupee figure (checked in code, digest/scenario.ts).
+ */
+const Scenario = z.array(z.strictObject({ text: z.string(), signalIds: z.array(z.number().int()).min(1) })).min(1).max(3);
 
 /** XBRL figures beside an answer (D5: stored values, never the model's numbers). */
 const Figure = z.strictObject({ metric: z.string(), latest: z.string(), yearAgo: z.string(), periodEnd: z.string().nullable(), yearAgoEnd: z.string().nullable() });
@@ -52,8 +56,8 @@ const Card = z.strictObject({
   stock: Stock,
   score: z.number(),
   signals: z.array(Signal).max(5),
-  why: z.array(z.string()).max(3).nullable(), // null until B-15
-  scenarios: z.strictObject({ bull: Scenario, base: Scenario, bear: Scenario }).nullable(), // null until B-15
+  why: z.array(z.string()).max(3).nullable(), // not written yet (null)
+  scenarios: z.strictObject({ bull: Scenario, base: Scenario, bear: Scenario }).nullable(), // null: not generated (no LLM, budget, or invalid output)
   whatToCheck: z.array(z.string()).max(3),
   client: z.array(ClientCardSection).optional(), // B-27: the tenant's client layer; absent for tenants without one
 });
