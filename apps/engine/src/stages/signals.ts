@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto';
 import type { MetricRow } from '../metrics/repo.ts';
 import type { SignalsConfig } from '../signals/pat-surprise.ts';
 import { quantRules } from '../signals/rules/index.ts';
+import { stockMismatch, type StockIdentity } from '../signals/doc-identity.ts';
 import { CoreSignalsSchema, normaliseForMatch, verifyQuotes } from '../signals/qual.ts';
 import type { JobLog, JobRunResult, StageReport } from './job-log.ts';
 
@@ -13,6 +14,8 @@ export interface SignalAnalysis {
   docSha256: string;
   url: string;
   output: unknown;
+  /** The stock the document is stored under; when given, page 1 is checked against it (D72). */
+  stock?: StockIdentity;
 }
 
 /** A signal row to insert; `dedupeKey` is UNIQUE, so a re-run inserts nothing it already wrote. */
@@ -35,6 +38,8 @@ export interface SignalsRepo extends JobLog {
   listMetrics(stockId: number): Promise<MetricRow[]>;
   /** The RESULTS filing that reported the quarter ending `periodEnd`, for the card link. */
   resultsLink(stockId: number, periodEnd: string): Promise<{ docId: number; url: string } | null>;
+  /** D72: marks a document whose first page names another company (document.error; status unchanged). */
+  flagDocument(docId: number, reason: string): Promise<void>;
   /** Inserts, skipping rows whose dedupeKey exists; returns the number inserted. */
   insertSignals(rows: NewSignal[]): Promise<number>;
 }
@@ -44,6 +49,8 @@ export interface SignalsReport extends StageReport {
   qual: number;
   quant: number;
   droppedQual: number;
+  /** D72: documents whose qual signals were skipped because page 1 names another company. */
+  flaggedDocs: number;
   rows: NewSignal[];
 }
 
@@ -64,6 +71,7 @@ export async function runSignals(opts: { repo: SignalsRepo; config: SignalsConfi
   const jobRunId = await repo.startJob('signals');
   const rows: NewSignal[] = [];
   let droppedQual = 0;
+  const flagged = new Set<number>();
   const failures: string[] = [];
 
   for (const a of await repo.listAnalyses()) {
@@ -75,7 +83,15 @@ export async function runSignals(opts: { repo: SignalsRepo; config: SignalsConfi
     }
     if (!parsed.data.length) continue;
     try {
-      const v = verifyQuotes(parsed.data, await repo.textByPage(a));
+      const pages = await repo.textByPage(a);
+      const mismatch = a.stock ? stockMismatch(pages[0] ?? '', a.stock) : null;
+      if (mismatch) {
+        log(`signals: doc ${a.docId}: ${mismatch}; ${parsed.data.length} qual signal(s) skipped`);
+        if (!flagged.has(a.docId)) await repo.flagDocument(a.docId, mismatch);
+        flagged.add(a.docId);
+        continue;
+      }
+      const v = verifyQuotes(parsed.data, pages);
       droppedQual += v.dropped.length;
       for (const d of v.dropped) log(`signals: analysis ${a.analysisId}: qual ${d.signal.type} p.${d.signal.evidence_page} dropped: ${d.reason}`);
       v.kept.forEach((s) =>
@@ -117,5 +133,5 @@ export async function runSignals(opts: { repo: SignalsRepo; config: SignalsConfi
     error: failures.length ? `${failures.length} failed: ${failures.join('; ')}` : null,
   };
   await repo.finishJob(jobRunId, result);
-  return { jobRunId, ...result, inserted, qual: nAnalyses, quant: rows.length - nAnalyses, droppedQual, rows };
+  return { jobRunId, ...result, inserted, qual: nAnalyses, quant: rows.length - nAnalyses, droppedQual, flaggedDocs: flagged.size, rows };
 }
