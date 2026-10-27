@@ -172,9 +172,9 @@ export function smtpFromEnv(env: NodeJS.ProcessEnv = process.env): SmtpEnv {
   return { host: env.SMTP_HOST!, port: Number(env.SMTP_PORT), user: env.SMTP_USER!, pass: env.SMTP_PASS! };
 }
 
-/** D8: plain SMTP via nodemailer, to SMTP_USER. */
-export async function sendEmail(smtp: SmtpEnv, subject: string, html: string): Promise<{ messageId: string }> {
+/** D8: plain SMTP via nodemailer, to SMTP_USER unless D96's routing gives the recipients. */
+export async function sendEmail(smtp: SmtpEnv, subject: string, html: string, rcpt?: { to: string[]; bcc: string[] }): Promise<{ messageId: string }> {
   const transport = createTransport({ host: smtp.host, port: smtp.port, secure: smtp.port === 465, auth: { user: smtp.user, pass: smtp.pass } });
-  const info = await transport.sendMail({ from: smtp.user, to: smtp.user, subject, html });
+  const info = await transport.sendMail({ from: smtp.user, to: rcpt?.to ?? smtp.user, ...(rcpt?.bcc.length ? { bcc: rcpt.bcc } : {}), subject, html });
   return { messageId: info.messageId };
 }

@@ -1,0 +1,91 @@
+import { describe, expect, it } from 'vitest';
+import { recipientEnvKey, routeEmails, type TenantEmail } from '../src/digest/recipients.ts';
+import { MemoryDigestSendRepo, sendDigestOnce } from '../src/digest/send-once.ts';
+import { MemoryDoctorRepo, runDoctor } from '../src/stages/doctor.ts';
+
+const SMTP_USER = 'owner@example.test';
+const ANALYST = 'analyst@example.test';
+const SECOND = 'desk@example.test';
+const env = { DIGEST_TO_ANALYST_BFSI_01: ` ${ANALYST}, ${SECOND} ` };
+const emails: TenantEmail[] = [
+  { tenantId: 'analyst-bfsi-01', stockCount: 52, subject: 'Coverage digest 2026-10-28 (analyst-bfsi-01): 20 card(s)', html: '<p>a</p>' },
+  { tenantId: 'milind', stockCount: 0, subject: 'Coverage digest 2026-10-28 (milind): 0 card(s)', html: '<p>m</p>' },
+];
+const route = (live: boolean, e: Record<string, string> = env, list = emails) => {
+  const logs: string[] = [];
+  return { routed: routeEmails({ emails: list, live, smtpUser: SMTP_USER, env: e, log: (m) => logs.push(m) }), logs };
+};
+const noAddress = (lines: string[]) => lines.every((l) => !/@/.test(l));
+
+describe('digest recipients (D96)', () => {
+  it('maps a tenant id to its .env key', () => {
+    expect(recipientEnvKey('analyst-bfsi-01')).toBe('DIGEST_TO_ANALYST_BFSI_01');
+  });
+
+  it('shadow (live=false): every tenant goes to SMTP_USER only, subject prefixed [SHADOW <tenant id>]', () => {
+    const { routed, logs } = route(false);
+    expect(routed).toHaveLength(1);
+    expect(routed[0]).toMatchObject({ to: [SMTP_USER], bcc: [], label: 'SMTP_USER', subject: '[SHADOW analyst-bfsi-01] Coverage digest 2026-10-28 (analyst-bfsi-01): 20 card(s)' });
+    expect(routed.flatMap((r) => [...r.to, ...r.bcc])).not.toContain(ANALYST);
+    expect(noAddress(logs)).toBe(true);
+  });
+
+  it('live: the tenant goes to its DIGEST_TO_* addresses (comma-separated) with a BCC to SMTP_USER; no prefix', () => {
+    const { routed } = route(true);
+    expect(routed).toEqual([expect.objectContaining({ tenantId: 'analyst-bfsi-01', to: [ANALYST, SECOND], bcc: [SMTP_USER], subject: emails[0]!.subject })]);
+    expect(routed[0]!.label).not.toMatch(/@/);
+  });
+
+  it('live with no address: the tenant is skipped with one line and never sent to SMTP_USER', () => {
+    const { routed, logs } = route(true, {});
+    expect(routed).toEqual([]);
+    expect(logs.filter((l) => l.includes('analyst-bfsi-01'))).toEqual(['digest tenant=analyst-bfsi-01: DIGEST_TO_ANALYST_BFSI_01 not set in .env; skipped (live delivery)']);
+  });
+
+  it('a tenant with 0 stocks sends nothing and logs one line, in both modes', () => {
+    for (const live of [false, true]) {
+      const { routed, logs } = route(live);
+      expect(routed.map((r) => r.tenantId)).not.toContain('milind');
+      expect(logs.filter((l) => l.includes('milind'))).toEqual(['digest tenant=milind: 0 stocks in its watchlist; nothing sent']);
+    }
+  });
+
+  it('no address appears in any log line of a full send (shadow and live)', async () => {
+    for (const live of [false, true]) {
+      const logs: string[] = [];
+      const sent: { to: string[]; bcc: string[] }[] = [];
+      const log = (m: string) => logs.push(m);
+      await sendDigestOnce({
+        repo: new MemoryDigestSendRepo(),
+        forDate: '2026-10-28',
+        emails: async () => routeEmails({ emails, live, smtpUser: SMTP_USER, env, log }),
+        send: async (_s, _h, e) => void sent.push({ to: e.to, bcc: e.bcc }),
+        log,
+      });
+      expect(sent).toHaveLength(1);
+      expect(logs.length).toBeGreaterThan(0);
+      expect(noAddress(logs)).toBe(true);
+    }
+  });
+
+  it('ce doctor: with live=true every tenant with stocks needs a DIGEST_TO_*; prints set/not set only', async () => {
+    const repo = new MemoryDoctorRepo({ documents: [], analyses: [], signals: [], metrics: [], spend: [], digests: [] });
+    const caps = { budget_inr_daily: 200, budget_inr_backfill: 200 };
+    const tenants = [{ id: 'analyst-bfsi-01', stockCount: 52 }, { id: 'milind', stockCount: 0 }];
+    const run = (live: boolean, e: Record<string, string>) => runDoctor({ repo, now: new Date('2026-10-28T02:00:00Z'), caps, env: e, delivery: { live, tenants } });
+
+    const missing = await run(true, {});
+    expect(missing.exitCode).toBe(1);
+    expect(missing.lines).toContain('DELIVERY FAIL (1): live=true; DIGEST_TO_ANALYST_BFSI_01 not set');
+
+    const ok = await run(true, env);
+    expect(ok.exitCode).toBe(0);
+    expect(ok.lines).toContain('DELIVERY PASS');
+    expect(ok.lines).toContain('delivery: live; DIGEST_TO_ANALYST_BFSI_01 set; milind 0 stocks (nothing sent)');
+
+    const shadow = await run(false, {});
+    expect(shadow.exitCode).toBe(0);
+    expect(shadow.lines).toContain('delivery: shadow (all to SMTP_USER); DIGEST_TO_ANALYST_BFSI_01 not set; milind 0 stocks (nothing sent)');
+    expect(noAddress([...missing.lines, ...ok.lines, ...shadow.lines])).toBe(true);
+  });
+});
