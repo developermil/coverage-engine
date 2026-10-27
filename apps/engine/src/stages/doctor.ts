@@ -1,3 +1,4 @@
+import { recipientEnvKey, recipientsOf } from '../digest/recipients.ts';
 import { istDate } from '../llm/spend.ts';
 import { normaliseForMatch } from '../signals/qual.ts';
 
@@ -45,8 +46,10 @@ export async function runDoctor(opts: {
   env?: Record<string, string | undefined>;
   /** Doc types some shipped prompt applies to (D48). When given, I1 counts only these; others are never analysed. */
   analysedDocTypes?: ReadonlySet<string>;
+  /** D96: delivery.live and the synced tenants; with live=true every tenant with stocks needs a DIGEST_TO_* in .env. */
+  delivery?: { live: boolean; tenants: { id: string; stockCount: number }[] };
 }): Promise<DoctorReport> {
-  const { repo, now, caps, env = process.env, analysedDocTypes } = opts;
+  const { repo, now, caps, env = process.env, analysedDocTypes, delivery } = opts;
   const d = await repo.load();
   const check = (id: string, problems: string[]): DoctorCheck => ({ id, ok: problems.length === 0, problems });
 
@@ -97,11 +100,23 @@ export async function runDoctor(opts: {
   const i7 = [...perKey].filter(([, n]) => n > 1).map(([k, n]) => `${k}: ${n} rows`);
 
   const checks = [check('I1', i1), check('I2', i2), check('I3', i3), check('I4', i4), check('I5', i5), check('I6', i6), check('I7', i7)];
+  // D96: only "set" / "not set" is printed, never an address
+  const withStocks = delivery?.tenants.filter((t) => t.stockCount > 0) ?? [];
+  if (delivery) {
+    checks.push(check('DELIVERY', delivery.live ? withStocks.filter((t) => !recipientsOf(t.id, env).length).map((t) => `live=true; ${recipientEnvKey(t.id)} not set`) : []));
+  }
   const lines = checks.map((c) =>
     c.ok ? `${c.id} PASS` : `${c.id} FAIL (${c.problems.length}): ${c.problems.slice(0, MAX_LISTED).join('; ')}${c.problems.length > MAX_LISTED ? '; …' : ''}`,
   );
   const keys = ['ANTHROPIC_API_KEY', 'SMTP_USER', 'SMTP_PASS'].map((k) => `${k} ${env[k] ? 'set' : 'not set'}`);
   lines.push(`keys: ${keys.join('; ')}`);
+  if (delivery) {
+    const parts = [
+      ...withStocks.map((t) => `${recipientEnvKey(t.id)} ${recipientsOf(t.id, env).length ? 'set' : 'not set'}`),
+      ...delivery.tenants.filter((t) => t.stockCount === 0).map((t) => `${t.id} 0 stocks (nothing sent)`),
+    ];
+    lines.push(`delivery: ${delivery.live ? 'live' : 'shadow (all to SMTP_USER)'}; ${parts.join('; ')}`);
+  }
   const today = istDate(now);
   lines.push(`budget: ${today} IST spend ₹${(d.spend.find((x) => x.date === today)?.costInr ?? 0).toFixed(2)} of ₹${caps.budget_inr_daily}`);
   return { checks, lines, exitCode: checks.every((c) => c.ok) ? 0 : 1 };

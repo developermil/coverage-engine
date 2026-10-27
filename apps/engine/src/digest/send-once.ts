@@ -12,11 +12,11 @@ export interface DigestSendRepo {
   release(forDate: string): Promise<void>;
 }
 
-export async function sendDigestOnce(o: {
+export async function sendDigestOnce<E extends { subject: string; html: string }>(o: {
   repo: DigestSendRepo;
   forDate: string;
-  emails: () => Promise<{ subject: string; html: string }[]>;
-  send: (subject: string, html: string) => Promise<unknown>;
+  emails: () => Promise<E[]>;
+  send: (subject: string, html: string, email: E) => Promise<unknown>;
   now?: () => Date;
   log?: (m: string) => void;
 }): Promise<{ sent: number }> {
@@ -28,7 +28,7 @@ export async function sendDigestOnce(o: {
   let sent = 0;
   try {
     for (const e of await o.emails()) {
-      await o.send(e.subject, e.html);
+      await o.send(e.subject, e.html, e);
       sent++;
     }
   } catch (err) {

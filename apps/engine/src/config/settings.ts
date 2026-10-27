@@ -47,3 +47,10 @@ export function loadDigestSettings(path: URL | string = DEFAULT_PATH): { maxCard
   const d = r.data.digest;
   return { maxCards: d.max_cards, cardThreshold: d.card_threshold, staleDays: d.stale_days };
 }
+
+/** D96: `delivery.live` (default false): false sends every tenant's digest to SMTP_USER only, marked [SHADOW <tenant id>]. */
+export function loadDeliverySettings(path: URL | string = DEFAULT_PATH): { live: boolean } {
+  const r = z.object({ delivery: z.object({ live: z.boolean().default(false) }).default({ live: false }) }).safeParse(parse(readFileSync(path, 'utf8')));
+  if (!r.success) throw new Error(`config/settings.yaml: ${z.prettifyError(r.error)}`);
+  return { live: r.data.delivery.live };
+}

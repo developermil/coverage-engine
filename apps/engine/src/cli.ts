@@ -12,9 +12,10 @@ import { PrismaClientDocRepo } from './analyse/prisma-client.ts';
 import { chooseClientDocs, runPromptTest } from './analyse/prompt-test.ts';
 import { PrismaAnalysisRepo } from './analyse/prisma-repo.ts';
 import { LocalBlobStore } from './blob/local.ts';
-import { budgetFor, loadDigestSettings, loadLlmSettings } from './config/settings.ts';
+import { budgetFor, loadDeliverySettings, loadDigestSettings, loadLlmSettings } from './config/settings.ts';
 import { buildDigest, type SignalRow } from './digest/build.ts';
 import { renderEmailHtml, sendEmail, type SmtpEnv, smtpFromEnv, widthProblems } from './digest/email.ts';
+import { routeEmails, type TenantEmail } from './digest/recipients.ts';
 import { PrismaDigestSendRepo, sendDigestOnce } from './digest/send-once.ts';
 import { loadDigestData } from './digest/prisma-repo.ts';
 import type { DigestJSON } from './digest/digest-json.ts';
@@ -215,7 +216,7 @@ const OPTIONS = {
   until: { type: 'string' }, save: { type: 'string' }, from: { type: 'string' }, source: { type: 'string' }, 'include-linked': { type: 'boolean' },
   backfill: { type: 'boolean' }, out: { type: 'string' }, quarters: { type: 'string' },
   tenant: { type: 'string' }, prompt: { type: 'string' }, 'last-quarter': { type: 'boolean' }, docs: { type: 'string' }, ids: { type: 'string' }, stocks: { type: 'string' }, quarter: { type: 'string' }, 'max-requests': { type: 'string' }, 'budget-inr': { type: 'string' },
-  'no-cooldown': { type: 'boolean' }, db: { type: 'string' }, 'dry-run': { type: 'boolean' }, 'no-scenarios': { type: 'boolean' },
+  'no-cooldown': { type: 'boolean' }, db: { type: 'string' }, 'dry-run': { type: 'boolean' }, 'no-scenarios': { type: 'boolean' }, routing: { type: 'boolean' },
   'max-api': { type: 'string' }, 'max-www': { type: 'string' }, 'max-nse': { type: 'string' }, 'nse-results': { type: 'string' }, groups: { type: 'string' },
   days: { type: 'string' }, sample: { type: 'string' }, seed: { type: 'string' },
   model: { type: 'string' }, n: { type: 'string' }, dir: { type: 'string' }, 'bytes-per-page': { type: 'string' }, 'max-doc-bytes': { type: 'string' },
@@ -382,10 +383,11 @@ async function main(argv: string[]): Promise<number> {
           digests = digests.map((d) => ({ ...d, digest: withScenarios(d.digest, bySymbol) }));
         }
         let ok = true;
-        const emails: { subject: string; html: string }[] = [];
+        const emails: TenantEmail[] = [];
+        const stockCount = new Map(tenants.map((t) => [t.id, t.stockIds.length]));
         for (const { tenantId, digest, out } of digests) {
           const html = await renderEmailHtml(digest);
-          emails.push({ subject: `Coverage digest ${forDate}${tenantId ? ` (${tenantId})` : ''}: ${digest.cards.length} card(s)`, html });
+          emails.push({ tenantId, stockCount: tenantId ? (stockCount.get(tenantId) ?? 0) : 1, subject: `Coverage digest ${forDate}${tenantId ? ` (${tenantId})` : ''}: ${digest.cards.length} card(s)`, html });
           mkdirSync(dirname(out), { recursive: true });
           writeFileSync(out, html);
           const width = widthProblems(html);
@@ -444,7 +446,9 @@ async function main(argv: string[]): Promise<number> {
             console.error(`digest ${date}: not sent: ${err instanceof Error ? err.message : String(err)}`);
             return built.ok;
           }
-          await sendDigestOnce({ repo: new PrismaDigestSendRepo(db), forDate: date, emails: async () => built.emails, send: (subject, html) => sendEmail(smtp, subject, html) });
+          // D96: shadow (all to SMTP_USER, [SHADOW <tenant>]) unless delivery.live; addresses are never logged
+          const emails = async () => routeEmails({ emails: built.emails, live: loadDeliverySettings().live, smtpUser: smtp.user });
+          await sendDigestOnce({ repo: new PrismaDigestSendRepo(db), forDate: date, emails, send: (subject, html, e) => sendEmail(smtp, subject, html, e) });
           return built.ok;
         },
       });
@@ -457,7 +461,8 @@ async function main(argv: string[]): Promise<number> {
     }
     if (group === 'doctor') {
       const analysedDocTypes = new Set(loadPromptRegistry().prompts.flatMap((p) => p.appliesTo));
-      const r = await runDoctor({ repo: new PrismaDoctorRepo(db, blobs), now: new Date(), caps: loadLlmSettings(), analysedDocTypes });
+      const delivery = { ...loadDeliverySettings(), tenants: (await new PrismaTenantRepo(db).load()).map((t) => ({ id: t.id, stockCount: t.stockIds.length })) };
+      const r = await runDoctor({ repo: new PrismaDoctorRepo(db, blobs), now: new Date(), caps: loadLlmSettings(), analysedDocTypes, delivery });
       for (const l of r.lines) console.log(l);
       return r.exitCode;
     }
@@ -478,7 +483,11 @@ async function main(argv: string[]): Promise<number> {
     if (group === 'eval' && !cmd) return await evalCmd(db, blobs, values);
     if (group === 'digest') {
       if (values.date !== undefined && !/^\d{4}-\d{2}-\d{2}$/.test(values.date)) throw new WatchlistError('--date must be YYYY-MM-DD');
-      return exit(await stage.digest(values.date, values.out));
+      if (!values.routing) return exit(await stage.digest(values.date, values.out));
+      // D96: who the serve digest would go to, by label only (no address, no send)
+      const built = await stage.digestFiles(values.date, values.out);
+      for (const e of routeEmails({ emails: built.emails, live: loadDeliverySettings().live, smtpUser: '(SMTP_USER)', log: console.log })) console.log(`routing: ${e.tenantId ?? '-'} -> ${e.label} | subject: ${e.subject}`);
+      return exit(built.ok);
     }
     if (group === 'backfill-history') return await backfillHistory(db, values, over);
     if (group === 'xbrl' && cmd === 'probe') return await xbrlProbe(db, values, over);

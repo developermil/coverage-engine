@@ -20,3 +20,5 @@ digest: # spec §5–§6
   max_cards: 20 # cards by score desc; the rest are one-line rows
   card_threshold: 4 # stock score (Σ severity × recency weight) for a card; any severity-5 signal also gets one
   stale_days: 100 # footer lists stocks whose latest XBRL quarter ended longer ago than this
+delivery: # D96 (refines D8); recipients live only in .env as DIGEST_TO_<TENANT_ID_UPPER_SNAKE>
+  live: false # false: every tenant's digest to SMTP_USER only, subject [SHADOW <tenant id>]; Milind flips it after the shadow review
