@@ -33,6 +33,7 @@ function harness(o: { stageMs?: Partial<Record<keyof JobStages, number>>; throwI
   const lockRepo = new MemoryLockRepo();
   const digests = new MemoryDigestSendRepo();
   const calls: { stage: keyof JobStages; at: string }[] = [];
+  const begun: string[] = [];
   const emails: string[] = [];
   const logs: string[] = [];
   let active = 0;
@@ -51,7 +52,8 @@ function harness(o: { stageMs?: Partial<Record<keyof JobStages, number>>; throwI
     }
   };
   const stages: JobStages = {
-    ...(Object.fromEntries(EXCHANGE_STAGES.map((s) => [s, step(s)])) as Omit<JobStages, 'digest'>),
+    ...(Object.fromEntries(EXCHANGE_STAGES.map((s) => [s, step(s)])) as Omit<JobStages, 'digest' | 'begin'>),
+    begin: (name, slot) => void begun.push(`${name} ${slot.slice(11)}`),
     digest: async (date) => {
       calls.push({ stage: 'digest', at: istSlot(new Date()) });
       await sendDigestOnce({ repo: digests, forDate: date, emails: async () => [{ subject: `digest ${date}`, html: '<p/>' }], send: async (s) => void emails.push(s), log: (m) => logs.push(m) });
@@ -62,7 +64,7 @@ function harness(o: { stageMs?: Partial<Record<keyof JobStages, number>>; throwI
   const count = (stage: keyof JobStages) => calls.filter((c) => c.stage === stage).length;
   const at = (stage: keyof JobStages) => calls.filter((c) => c.stage === stage).map((c) => c.at.slice(11));
   const jobs = (name: JobName) => queue.sent.filter((s) => s.name === name).map((s) => s.slot.slice(11));
-  return { queue, lockRepo, calls, emails, logs, count, at, jobs, maxActive: () => maxActive };
+  return { queue, lockRepo, calls, emails, logs, count, at, jobs, begun, maxActive: () => maxActive };
 }
 
 describe('B-17 scheduler: one simulated IST day (fake clock, real node-cron)', () => {
@@ -93,6 +95,8 @@ describe('B-17 scheduler: one simulated IST day (fake clock, real node-cron)', (
     expect(h.at('discover')).toEqual(['05:30', '12:30', '18:30']);
     expect(h.emails).toEqual(['digest 2026-10-26']);
     expect(h.lockRepo.rows.size).toBe(0); // every lock released
+    // D92: each exchange job tells the stages its name and slot once it holds the lock (the BSE budget gates and logs by it)
+    expect(h.begun).toEqual(['sweep 05:30', 'bhavcopy 07:30', 'discover 12:30', 'discover 18:30']);
   });
 
   it('two schedulers on one queue (two `ce serve`): the same 5 jobs, 4 slot keys refused, 0 duplicate runs', async () => {

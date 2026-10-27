@@ -58,6 +58,9 @@ import { PrismaLockRepo } from './stages/prisma-lock-repo.ts';
 import { acquireRunLock, exchangeJob, staleNote } from './stages/run-lock.ts';
 import { stopMessage, trapBlocks } from './stop.ts';
 import { BSE_OFF, bseStage } from './sources/bse-switch.ts';
+import { BseBudget, type BseUse, bseUseAllowed, setBseBudget, softBse } from './sources/bse-budget.ts';
+import { PrismaBseRequestStore } from './sources/prisma-bse-request-store.ts';
+import { loadShadowDays, renderShadowReport } from './stages/shadow-report.ts';
 import cron from 'node-cron';
 import { PgBossQueue } from './scheduler/pgboss.ts';
 import { type JobStages, SCHEDULE, TIMEZONE, runJob, startScheduler } from './scheduler/schedule.ts';
@@ -180,6 +183,8 @@ const USAGE = `usage (any command takes --db <name>: the same server as DATABASE
                                                        that day, the day + the one before, and one symbol; prints the shape)
   ce doctor                                           (B-18: invariants I1–I7 PASS/FAIL, keys set or not, today's spend; exit 1 on a FAIL;
                                                        no exchange or LLM request)
+  ce shadow-report [--days N]                         (D92: per IST day of the last N (default 2): BSE requests per host and slot vs the
+                                                       daily caps, blocks, XBRL ingested, filings found only on BSE; 0 requests)
   ce serve                                            (B-17: node-cron (Asia/Kolkata) → pg-boss jobs: sweep 05:30 = discover → fetch
                                                        → xbrl → extract → links → analyse → signals; discover 12:30 and 18:30 = discover
                                                        → fetch → xbrl → extract → links; bhavcopy 07:30 = prices, then the digest, sent once per date;
@@ -221,8 +226,8 @@ async function main(argv: string[]): Promise<number> {
   const { positionals, values } = parseArgs({ args: argv, allowPositionals: true, options: OPTIONS });
   const [group, cmd, arg] = positionals;
   if (group === 'nse' && cmd === 'probe') return nseProbe(values.date);
-  const groups = ['watchlist', 'run', 'xbrl', 'g0', 'discover', 'nse', 'dedupe', 'digest', 'backfill', 'backfill-history', 'doctor', 'tenants', 'serve', 'prompt', 'scenarios', 'eval', 'audit'];
-  const noCmd = ['g0', 'discover', 'dedupe', 'digest', 'backfill', 'backfill-history', 'doctor', 'serve', 'scenarios', 'eval', 'audit'];
+  const groups = ['watchlist', 'run', 'xbrl', 'g0', 'discover', 'nse', 'dedupe', 'digest', 'backfill', 'backfill-history', 'doctor', 'tenants', 'serve', 'prompt', 'scenarios', 'eval', 'audit', 'shadow-report'];
+  const noCmd = ['g0', 'discover', 'dedupe', 'digest', 'backfill', 'backfill-history', 'doctor', 'serve', 'scenarios', 'eval', 'audit', 'shadow-report'];
   if (!groups.includes(group ?? '') || (!noCmd.includes(group!) && !cmd)) {
     console.error(USAGE);
     return 2;
@@ -234,10 +239,20 @@ async function main(argv: string[]): Promise<number> {
     const blobs = new LocalBlobStore(process.env.BLOB_DIR || 'data/blobs');
     // D66: capped live checks pass --no-cooldown; the first 403 on any exchange host stops the run (0 retries, no cool-down).
     const over = values['no-cooldown'] ? noCooldown(new BlockStop()) : {};
-    const bseOn = loadSourcesConfig().bse.enabled; // D90: off for the NSE-only shadow run; each BSE step logs one line and is skipped
+    const bseCfg = loadSourcesConfig().bse;
+    const bseOn = bseCfg.enabled; // D90: off = each BSE step logs one line and is skipped
+    // D92: budgeted mode (both daily caps set): every BSE request of this process counts in bse_request, shared with other jobs
+    const budget = bseOn && bseCfg.daily_api_cap !== undefined && bseCfg.daily_www_cap !== undefined
+      ? new BseBudget(new PrismaBseRequestStore(db), { api: bseCfg.daily_api_cap, www: bseCfg.daily_www_cap })
+      : null;
+    setBseBudget(budget);
+    // true = run this BSE use now; false = BSE off; a string = why not in the running serve job (D92: 12:30 / 18:30 are NSE only)
+    const bseFor = (use: BseUse): boolean | string =>
+      !bseOn ? false : bseUseAllowed(budget?.context.job ?? null, use) ? true : `BSE not used in the serve ${budget!.context.job} job (D92)`;
+    const inSweep = () => budget?.context.job === 'sweep';
     // One function per stage, shared by `ce run <stage>`, `ce digest` and `ce backfill`; each returns ok.
     const stage = {
-      discover: (since: Date) => bseStage(bseOn, 'discover (per-stock BSE)', async () => {
+      discover: (since: Date) => bseStage(bseFor('per-stock'), 'discover (per-stock BSE)', async () => {
         const trap = trapBlocks(new BseSource(bseClient(undefined, {}, over)));
         const r = await runDiscover({ source: trap.source, stocks: await wl.list(), repo: new PrismaDiscoverRepo(db), since });
         console.error(`discover: job_run ${r.jobRunId} ok=${r.ok} listed=${r.nIn} inserted=${r.nOut} reclassified=${r.reclassified}${r.error ? ` error=${r.error}` : ''}`);
@@ -249,7 +264,7 @@ async function main(argv: string[]): Promise<number> {
         const nseHttp = loadSourcesConfig().nse?.enabled ? nseClient(undefined, over) : null;
         const traps = [trapBlocks(new BseSource(bseHttp)), ...(nseHttp ? [trapBlocks(new NseSource(nseHttp, undefined, { session: nseSession() }))] : [])];
         const sources: Record<string, FilingSource> = { bse: traps[0]!.source, ...(traps[1] ? { nse: traps[1].source } : {}) };
-        const r = await runFetch({ repo: new PrismaFetchRepo(db), sources, blobs, first, includeLinked, ids, skipSources: bseOn ? [] : ['bse'] });
+        const r = await runFetch({ repo: new PrismaFetchRepo(db), sources, blobs, first, includeLinked, ids, skipSources: bseFor('fetch') === true ? [] : ['bse'] });
         console.error(
           `fetch: job_run ${r.jobRunId} ok=${r.ok} to_fetch=${r.nIn} fetched=${r.nOut} failed=${r.failed} ` +
             `bytes_downloaded=${r.bytesDownloaded} bytes_written=${r.bytesWritten}${r.error ? ` error=${r.error}` : ''}`,
@@ -261,10 +276,12 @@ async function main(argv: string[]): Promise<number> {
         return r.ok;
       },
       /** B-07b: the results XBRL of each new RESULTS filing (BSE per scrip, capped, D35/D57), ingested once. */
-      xbrl: () => bseStage(bseOn, 'xbrl (BSE results XBRL, D57)', async () => {
+      xbrl: () => bseStage(bseFor('xbrl'), 'xbrl (BSE results XBRL, D57)', async () => {
         const bseHttp = bseClient(undefined, {}, over);
         // a block is thrown by the stage after its job_run is written (STOPPED)
-        const r = await runXbrlFetch({ repo: new PrismaXbrlFetchRepo(db), metrics: new PrismaMetricRepo(db), bse: new BseSource(bseHttp) });
+        // D92: the sweep tries only new results filings (last 7 days); the B-20 history is not part of `ce serve`
+        const filedSince = inSweep() ? new Date(Date.now() - 7 * 86_400_000) : undefined;
+        const r = await runXbrlFetch({ repo: new PrismaXbrlFetchRepo(db), metrics: new PrismaMetricRepo(db), bse: new BseSource(bseHttp), filedSince });
         console.error(`xbrl: job_run ${r.jobRunId} ok=${r.ok} pending=${r.nIn} ingested=${r.nOut} skipped=${r.skipped} failed=${r.failed} metric_rows=${r.rows}${r.error ? ` error=${r.error}` : ''}`);
         console.log(['www.bseindia.com', 'api.bseindia.com'].map((h) => `${h} requests: ${bseHttp.requests(h)}`).join('; '));
         return r.ok;
@@ -343,7 +360,7 @@ async function main(argv: string[]): Promise<number> {
         const forDate = date ?? istDate(new Date());
         const now = date ? new Date(`${forDate}T07:30:00+05:30`) : new Date();
         const ds = loadDigestSettings();
-        const { signals, footer } = await loadDigestData(db, { forDate, now, capInr: loadLlmSettings().budget_inr_daily, skippedPrompts: loadPromptRegistry().skipped, staleDays: ds.staleDays });
+        const { signals, footer } = await loadDigestData(db, { forDate, now, capInr: loadLlmSettings().budget_inr_daily, skippedPrompts: loadPromptRegistry().skipped, staleDays: ds.staleDays, bseCaps: budget?.caps ?? null });
         // B-26: one digest per synced tenant (only its stocks); none synced → the single digest as before
         const tenantRepo = new PrismaTenantRepo(db);
         const tenants = await tenantRepo.load();
@@ -382,10 +399,11 @@ async function main(argv: string[]): Promise<number> {
       discoverAll: async (since: string | undefined, save?: string, caps: MarketCaps = {}) => {
         const stocks = await wl.list();
         const nseOk = loadSourcesConfig().nse?.enabled ? await discoverNse(db, stocks, since, over) : (console.error('NSE is off in config/sources.yaml; BSE only'), false);
-        const bse = bseOn ? await discoverMarket(db, stocks, since, save, over, caps) : await bseStage(false, 'discover cross-check (BSE market list, D35)', async () => null, null);
+        // D92: in the sweep the cross-check gets sweep_crosscheck_max_api of the day's api cap
+        const bse = await bseStage(bseFor('crosscheck'), 'discover cross-check (BSE market list, D35)', () => discoverMarket(db, stocks, since, save, over, inSweep() ? { maxApi: bseCfg.sweep_crosscheck_max_api } : caps), null);
         return { stocks, nseOk, bse };
       },
-      prices: (date?: string) => bseStage(bseOn, 'prices (BSE bhavcopy)', async () => {
+      prices: (date?: string) => bseStage(bseFor('prices'), 'prices (BSE bhavcopy)', async () => {
         const asOf = date ? new Date(`${date}T12:00:00+05:30`) : new Date();
         const r = await ingestPrices({ source: new BseSource(), stocks: await wl.list(), repo: new PrismaPriceRepo(db), asOf });
         console.error(`prices: bhavcopy ${r.date} matched=${r.matched} inserted=${r.inserted} missing=${r.missing.join(',') || 'none'}`);
@@ -399,19 +417,24 @@ async function main(argv: string[]): Promise<number> {
       return exit(await stage.discover(new Date(`${values.since}T00:00:00+05:30`)));
     }
     if (group === 'serve') {
+      // D92: under the BSE budget a BSE stop ends that BSE step, not the job (NSE, analyse and signals still run)
+      const soft = (what: string, run: () => Promise<boolean>) => softBse(budget !== null, `${budget?.context.job ?? 'serve'} ${what}`, run);
       return await serve(db, {
-        discover: async () => {
+        begin: (name, slot) => {
+          if (budget) budget.context = { job: name, slot };
+        },
+        discover: () => soft('discover', async () => {
           const r = await stage.discoverAll(undefined);
           const linked = await dedupe(db);
           return r.nseOk && (r.bse?.ok ?? true) && linked;
-        },
-        fetch: () => stage.fetch(),
-        xbrl: stage.xbrl,
+        }),
+        fetch: () => soft('fetch', () => stage.fetch()),
+        xbrl: () => soft('xbrl', stage.xbrl),
         extract: stage.extract,
         links: stage.links,
         analyse: () => stage.analyse(false),
         signals: stage.signals,
-        prices: () => stage.prices(),
+        prices: () => soft('prices', () => stage.prices()),
         digest: async (date) => {
           const built = await stage.digestFiles(date);
           let smtp: SmtpEnv;
@@ -425,6 +448,12 @@ async function main(argv: string[]): Promise<number> {
           return built.ok;
         },
       });
+    }
+    if (group === 'shadow-report') {
+      const n = positiveInt(values.days, '--days', 2);
+      const caps = budget?.caps ?? { api: bseCfg.daily_api_cap ?? 0, www: bseCfg.daily_www_cap ?? 0 };
+      for (const l of renderShadowReport(await loadShadowDays(db, new Date(), n), caps, n)) console.log(l);
+      return 0;
     }
     if (group === 'doctor') {
       const analysedDocTypes = new Set(loadPromptRegistry().prompts.flatMap((p) => p.appliesTo));

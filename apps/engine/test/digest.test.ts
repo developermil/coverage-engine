@@ -184,3 +184,16 @@ describe('merged signals on a card (D91)', () => {
     expect(html).not.toContain('(1 filings)');
   });
 });
+
+describe('digest footer: the BSE budget (D92)', () => {
+  it('shows BSE requests used today / the caps, and "BSE paused today (blocked)" after a 403', async () => {
+    const base = { date: '2026-10-28', api: 7, apiCap: 12, www: 9, wwwCap: 40, paused: false };
+    const html = await renderEmailHtml(buildDigest({ forDate: '2026-10-28', now: NOW, signals: [], footer: footer({ bse: base }), ...settings }));
+    expect(html).toContain('BSE requests today (IST): api.bseindia.com 7 of 12 · www.bseindia.com 9 of 40');
+    expect(html).not.toContain('BSE paused');
+    const paused = await renderEmailHtml(buildDigest({ forDate: '2026-10-28', now: NOW, signals: [], footer: footer({ bse: { ...base, paused: true } }), ...settings }));
+    expect(paused).toContain('BSE paused today (blocked)');
+    const none = await renderEmailHtml(buildDigest({ forDate: '2026-10-28', now: NOW, signals: [], footer: footer(), ...settings }));
+    expect(none).not.toContain('BSE requests today');
+  });
+});

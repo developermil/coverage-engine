@@ -2,6 +2,7 @@ import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 import { MemoryMetricRepo } from '../src/metrics/memory-repo.ts';
 import { parseXbrlList } from '../src/sources/bse.ts';
+import { BseBudgetError } from '../src/sources/bse-budget.ts';
 import { SourceBlockedError } from '../src/sources/http.ts';
 import { MemoryXbrlFetchRepo } from '../src/stages/memory-xbrl-fetch-repo.ts';
 import { ixbrlToInstance } from '../src/xbrl/ixbrl.ts';
@@ -293,5 +294,31 @@ describe('xbrl fetch for one quarter of named stocks (B-27, ce run xbrl-fetch --
     const blocked: XbrlBseSource = { listResultsXbrl: async () => Promise.reject(new SourceBlockedError(403, 'https://api.bseindia.com/x', 'blocked')), downloadXbrl: async () => '' };
     await expect(fetchQuarterXbrl({ repo, metrics: new MemoryMetricRepo(), bse: blocked, stocks, periodEnd: '2024-12-31', maxRequests: 6, log: () => {} })).rejects.toThrow(SourceBlockedError);
     expect(repo.jobRuns.at(-1)).toMatchObject({ ok: false, nOut: 0 });
+  });
+});
+
+describe('xbrl fetch under the BSE budget (D92)', () => {
+  it('filedSince: only new results filings are tried; a refused request stops the run and leaves the rest pending', async () => {
+    const repo = repoWith([
+      { symbol: 'OLD', bse: '500001', filedAt: '2026-07-20T15:00:00+05:30' }, // backfill era: not tried by the sweep
+      { symbol: 'HDFCBANK', bse: '500180', filedAt: '2026-10-25T15:00:00+05:30' },
+      { symbol: 'CIPLA', bse: '500087', filedAt: '2026-10-26T16:00:00+05:30' },
+    ]);
+    const requests: string[] = [];
+    const bse: XbrlBseSource = {
+      async listResultsXbrl() {
+        requests.push('api.bseindia.com');
+        throw new BseBudgetError('api.bseindia.com', 'cap', 'BSE daily cap reached: api.bseindia.com 12/12 on 2026-10-28 IST; not sent');
+      },
+      async downloadXbrl() {
+        throw new Error('not reached');
+      },
+    };
+    const logs: string[] = [];
+    const r = await runXbrlFetch({ repo, metrics: new MemoryMetricRepo(), bse, filedSince: new Date('2026-10-21T00:00:00+05:30'), log: (m) => logs.push(m) });
+    expect(requests).toHaveLength(1); // the first refusal ends the run
+    expect(r).toMatchObject({ ok: true, nIn: 2, nOut: 0, failed: 0 });
+    expect(repo.rows.map((d) => [d.nseSymbol, d.xbrlStatus])).toEqual([['OLD', null], ['HDFCBANK', null], ['CIPLA', null]]);
+    expect(logs).toEqual(['xbrl: stopped, BSE daily cap reached: api.bseindia.com 12/12 on 2026-10-28 IST; not sent; 2 filing(s) stay pending']);
   });
 });

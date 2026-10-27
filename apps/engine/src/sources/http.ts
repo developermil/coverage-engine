@@ -65,6 +65,13 @@ export class BlockStop {
 /** PoliteClient options for a capped run: no D25 cool-down; the first 403 stops the run. */
 export const noCooldown = (stop: BlockStop): Partial<PoliteClientOptions> => ({ cooldown: { hosts: [], ms: 0, maxPerRun: 0 }, stop });
 
+/** D92: asked before each send to one of `hosts` (throws a RequestCapError when refused: not sent), told the status after (0 = none). */
+export interface RequestLedger {
+  hosts: string[];
+  reserve(host: string, url: string): Promise<number>;
+  settle(id: number, status: number): Promise<void>;
+}
+
 export interface PoliteClientOptions {
   userAgent: string;
   minIntervalMs: number; // 2000 = 0.5 req/s
@@ -84,6 +91,8 @@ export interface PoliteClientOptions {
   stop?: BlockStop;
   /** Per-run cap per host (host -> requests, retries included): a request over it is not sent (RequestCapError). */
   maxRequests?: Record<string, number>;
+  /** D92: a cap per host and IST day shared by every client and job (BSE budget); a refused request is not sent. */
+  ledger?: RequestLedger;
   /** Keep the cookies responses set (name=value only) and send them back on this client's later requests (NSE warm-up, D25). */
   cookies?: boolean;
   /** 'manual' = a 3xx is not followed but thrown as a RedirectError, so the caller counts and checks each hop (D61). */
@@ -126,8 +135,9 @@ export interface GetOptions {
 }
 
 export class PoliteClient {
-  private readonly opts: Required<Omit<PoliteClientOptions, 'stop'>>;
+  private readonly opts: Required<Omit<PoliteClientOptions, 'stop' | 'ledger'>>;
   private readonly stop: BlockStop | undefined;
+  private readonly ledger: RequestLedger | undefined;
   private readonly queues = new Map<string, Promise<unknown>>();
   private lastAt = -Infinity; // the latest send slot handed out, across hosts
   private readonly hostLastAt = new Map<string, number>();
@@ -137,8 +147,9 @@ export class PoliteClient {
   private readonly sent = new Map<string, number>(); // host → requests actually sent, retries included
   private readonly jar = new Map<string, { value: string; expiresAt: number | null }>(); // cookie name → value (only when opts.cookies)
 
-  constructor({ stop, ...opts }: PoliteClientOptions) {
+  constructor({ stop, ledger, ...opts }: PoliteClientOptions) {
     this.stop = stop;
+    this.ledger = ledger;
     this.opts = {
       fetch: (input, init) => fetch(input, init),
       lenientFetch,
@@ -291,8 +302,17 @@ export class PoliteClient {
     };
     const cap = this.opts.maxRequests[host];
     if (cap !== undefined && this.requests(host) >= cap) throw new RequestCapError(host, cap);
+    const ledger = this.ledger?.hosts.includes(host) ? this.ledger : undefined;
+    const id = ledger ? await ledger.reserve(host, url) : undefined; // refused: throws, nothing sent
     this.sent.set(host, this.requests(host) + 1);
-    return lenient ? this.opts.lenientFetch(url, init) : this.opts.fetch(url, init);
+    try {
+      const res = await (lenient ? this.opts.lenientFetch(url, init) : this.opts.fetch(url, init));
+      if (ledger) await ledger.settle(id!, res.status);
+      return res;
+    } catch (err) {
+      if (ledger) await ledger.settle(id!, 0);
+      throw err;
+    }
   }
 }
 
