@@ -28,7 +28,7 @@ export class PrismaDoctorRepo implements DoctorRepo {
       analyses,
       signals,
       metrics,
-      spend: spend.map((s) => ({ date: ymd(s.date), costInr: Number(s.costInr) })),
+      spend: spend.map((s) => ({ date: ymd(s.date), costInr: Number(s.costInr), capInr: s.capInr === null ? null : Number(s.capInr) })),
       digests: digests.map((g) => ({ forDate: ymd(g.forDate), sentEmailAt: g.sentEmailAt })),
     };
   }

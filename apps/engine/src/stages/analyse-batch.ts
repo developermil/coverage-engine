@@ -240,7 +240,7 @@ export async function collectBatch(o: Opts): Promise<CollectReport> {
         }
         const msg = result.message;
         const { inr } = costInr(settings, msg.model, msg.usage.input_tokens, msg.usage.output_tokens, { batch: true });
-        await o.spend.addInr(istDate(now()), inr);
+        await o.spend.addInr(istDate(now()), inr, settings.budget_inr_daily);
         r.costInr += inr;
         const spec = specs.get(`${item.scope === 'core' ? 'core' : item.scope}|${item.promptId}@${item.promptVersion}`);
         if (!spec) {

@@ -247,6 +247,7 @@ model JobRun {
 model LlmSpendDaily {
   date    DateTime @id @db.Date
   costInr Decimal  @default(0) @map("cost_inr")
+  capInr  Decimal? @map("cap_inr") // doctor I4: the largest day-total cap a call was checked against that day (null before 27 Oct)
 
   @@map("llm_spend_daily")
 }

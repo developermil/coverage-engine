@@ -41,6 +41,7 @@ describe('ce doctor (B-18, invariants I1–I7)', () => {
     ['I2', 'an analysis row without a model', (d) => d.analyses.push({ id: 7, docSha256: 'bb', promptId: 'results_summary', promptVersion: 2, model: null, scope: 'core' }), /analysis 7/],
     ['I3', 'a qual signal whose quote is not on its page', (d) => d.signals.push({ id: 8, stockId: 1, kind: 'qual', severity: 4, payload: {}, evidence: { doc_id: 1, page: 2, quote: 'We raise our margin guidance to 25% for the full year.' } }), /signal 8/],
     ['I4', 'a day whose LLM spend is over the cap', (d) => d.spend.push({ date: '2026-10-23', costInr: 200.5 }), /2026-10-23: ₹200.50 > ₹200/],
+    ['I4', 'a day over the cap recorded with its spend', (d) => d.spend.push({ date: '2026-10-27', costInr: 2300.5, capInr: 2300 }), /2026-10-27: ₹2300.50 > ₹2300 \(cap recorded\)/],
     ['I5', 'two digests for one date', (d) => d.digests.push({ forDate: '2026-10-24', sentEmailAt: NOW }), /2026-10-24: 2 digests/],
     ['I6', 'a quant signal with no XBRL/computed metric behind it', (d) => d.signals.push({ id: 6, stockId: 2, kind: 'quant', severity: 4, payload: { periodEnd: '2026-09-30' }, evidence: null }), /signal 6/],
     ['I7', 'one file analysed twice with the same prompt version + model', (d) => d.analyses.push({ id: 8, docSha256: 'aa', promptId: 'results_summary', promptVersion: 2, model: 'claude-sonnet-5-5', scope: 'core' }), /aa results_summary@2 claude-sonnet-5-5: 2 rows/],
@@ -86,3 +87,16 @@ describe('ce doctor (B-18, invariants I1–I7)', () => {
     expect(r.lines).toContain('budget: 2026-10-25 IST spend ₹0.00 of ₹200');
   });
 });
+
+describe('doctor I4 compares each day with the cap in force that day (session 28)', () => {
+  it('a backfill day under its recorded cap passes; a day with no recorded cap is held to the daily cap', async () => {
+    const ok = clean();
+    ok.spend.push({ date: '2026-10-27', costInr: 1256.08, capInr: 2300 });
+    expect((await doctor(ok)).checks.find((c) => c.id === 'I4')!.ok).toBe(true);
+    const old = clean();
+    old.spend.push({ date: '2026-10-26', costInr: 250 });
+    const r = await doctor(old);
+    expect(r.checks.find((c) => c.id === 'I4')!.problems).toEqual(['2026-10-26: ₹250.00 > ₹200 (daily cap; no cap recorded)']);
+  });
+});
+

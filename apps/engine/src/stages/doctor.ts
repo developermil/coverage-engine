@@ -7,7 +7,7 @@ export interface DoctorData {
   analyses: { id: number; docSha256: string; promptId: string | null; promptVersion: number | null; model: string | null; scope: string }[];
   signals: { id: number; stockId: number; kind: string; severity: number; payload: unknown; evidence: unknown }[];
   metrics: { stockId: number; periodEnd: Date; method: string }[];
-  spend: { date: string; costInr: number }[]; // IST date
+  spend: { date: string; costInr: number; capInr?: number | null }[]; // IST date; capInr: the cap in force that day
   digests: { forDate: string; sentEmailAt: Date | null }[];
 }
 
@@ -70,10 +70,12 @@ export async function runDoctor(opts: {
     }
   }
 
-  // I4: spend per IST day ≤ cap. A `--backfill` day may use budget_inr_backfill (D39 (4)); spend rows do not say which, so the
-  // larger cap is the limit.
-  const cap = Math.max(caps.budget_inr_daily, caps.budget_inr_backfill);
-  const i4 = d.spend.filter((x) => x.costInr > cap).map((x) => `${x.date}: ₹${x.costInr.toFixed(2)} > ₹${cap}`);
+  // I4: spend per IST day ≤ the cap in force that day (recorded with the spend: a backfill day has budget_inr_backfill);
+  // a day without a recorded cap (before 27 Oct) is held to the daily cap.
+  const i4 = d.spend.flatMap((x) => {
+    const cap = x.capInr ?? caps.budget_inr_daily;
+    return x.costInr > cap ? [`${x.date}: ₹${x.costInr.toFixed(2)} > ₹${cap} (${x.capInr == null ? 'daily cap; no cap recorded' : 'cap recorded'})`] : [];
+  });
 
   // I5: at most one digest per date.
   const perDate = new Map<string, number>();

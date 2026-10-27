@@ -98,7 +98,7 @@ export class AnthropicLLMClient implements LLMClient {
       const { inr, priced } = costInr(this.settings, res.model, res.usage.input_tokens, res.usage.output_tokens);
       if (priced !== res.model) this.log(`llm: no price for ${res.model}; priced as ${priced}`);
       if (inr > reserve) this.log(`llm: WARNING ${prompt.id} cost ₹${inr.toFixed(2)} > reserved ₹${reserve.toFixed(2)} (input tokenised under 2 bytes/token)`);
-      await this.spend.addInr(date, inr);
+      await this.spend.addInr(date, inr, cap);
       Object.assign(total, {
         inputTokens: total.inputTokens + res.usage.input_tokens,
         outputTokens: total.outputTokens + res.usage.output_tokens,
