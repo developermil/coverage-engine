@@ -1,52 +1,64 @@
 # B-25 eval label draft (ce eval draft, 2026-10-26T21:58:21.199Z). Copy rows from proposed into expected_signals
 # (fix type / polarity / page / quote as needed), add missed ones, then set labelled_by and labelled_at.
+# Labelled 2026-10-27 from review/eval-labels-proposed.md (Milind approved all 72 marks).
 stock: GROWW
 doc_sha256: 26d45e1032d03f70a3aecbfe80c361eb6edceed01105b9e8604fa6a9b6b49269
 doc_type: INVESTOR_PPT
 quarter: 2026-09-30
 document_id: 909
 url: https://nsearchives.nseindia.com/corporate/BILLIONBRAINS_14102026130454_ShareholderLetter_Final.pdf
-expected_signals: []
+expected_signals:
+- type: tone_shift
+  polarity: negative
+  page: 7
+  quote: While our Equity Derivatives revenue declined 14.3% QoQ, the bulk of which we attribute to CAS, this was in-line
+    with the decline that the industry has seen.
+- type: demand_inflection
+  polarity: positive
+  page: 6
+  quote: We added 11 lakh NTUs during the quarter, propelled by primary market activity.
+- type: guidance_up
+  polarity: positive
+  page: 7
+  quote: we expect the growth of products which are not yet fully penetrated, like MTF and Commodity Derivatives, to be higher,
+    leading to increased contribution from them in the coming quarters.
+- type: tone_shift
+  polarity: negative
+  page: 8
+  quote: We expect the inflation-driven costs to remain a part of the operational baseline run rate going forward.
 expected_metrics: {}
 proposed:
-  - type: tone_shift
-    polarity: negative
-    page: 7
-    quote: While our Equity Derivatives revenue declined 14.3% QoQ, the bulk of
-      which we attribute to CAS, this was in-line with the decline that the
-      industry has seen.
-    severity: 3
-    summary: Equity Derivatives revenue fell 14.3% QoQ, mostly attributed to CAS, in
-      line with the industry. Management expects recovery if SEBI's consultation
-      paper recommendations are implemented.
-    quote_found: true
-  - type: demand_inflection
-    polarity: positive
-    page: 6
-    quote: We added 11 lakh NTUs during the quarter, propelled by primary market
-      activity.
-    severity: 2
-    summary: Strong primary market activity drove new user additions and a 22% share
-      of IPO allotments.
-    quote_found: true
-  - type: guidance_up
-    polarity: positive
-    page: 7
-    quote: we expect the growth of products which are not yet fully penetrated, like
-      MTF and Commodity Derivatives, to be higher, leading to increased
-      contribution from them in the coming quarters.
-    severity: 2
-    summary: Management expects under-penetrated products (MTF, Commodity
-      Derivatives) to grow faster, lifting their share of income.
-    quote_found: true
-  - type: tone_shift
-    polarity: negative
-    page: 8
-    quote: We expect the inflation-driven costs to remain a part of the operational
-      baseline run rate going forward.
-    severity: 2
-    summary: Inflation in compute costs from AI is expected to stay in the operating
-      baseline, raising the cost run rate.
-    quote_found: true
-labelled_by: null
-labelled_at: null
+- type: tone_shift
+  polarity: negative
+  page: 7
+  quote: While our Equity Derivatives revenue declined 14.3% QoQ, the bulk of which we attribute to CAS, this was in-line
+    with the decline that the industry has seen.
+  severity: 3
+  summary: Equity Derivatives revenue fell 14.3% QoQ, mostly attributed to CAS, in line with the industry. Management expects
+    recovery if SEBI's consultation paper recommendations are implemented.
+  quote_found: true
+- type: demand_inflection
+  polarity: positive
+  page: 6
+  quote: We added 11 lakh NTUs during the quarter, propelled by primary market activity.
+  severity: 2
+  summary: Strong primary market activity drove new user additions and a 22% share of IPO allotments.
+  quote_found: true
+- type: guidance_up
+  polarity: positive
+  page: 7
+  quote: we expect the growth of products which are not yet fully penetrated, like MTF and Commodity Derivatives, to be higher,
+    leading to increased contribution from them in the coming quarters.
+  severity: 2
+  summary: Management expects under-penetrated products (MTF, Commodity Derivatives) to grow faster, lifting their share of
+    income.
+  quote_found: true
+- type: tone_shift
+  polarity: negative
+  page: 8
+  quote: We expect the inflation-driven costs to remain a part of the operational baseline run rate going forward.
+  severity: 2
+  summary: Inflation in compute costs from AI is expected to stay in the operating baseline, raising the cost run rate.
+  quote_found: true
+labelled_by: milind
+labelled_at: '2026-10-27'

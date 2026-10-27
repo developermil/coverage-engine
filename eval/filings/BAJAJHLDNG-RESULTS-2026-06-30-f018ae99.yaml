@@ -1,5 +1,6 @@
 # B-25 eval label draft (ce eval draft, 2026-10-26T21:58:20.647Z). Copy rows from proposed into expected_signals
 # (fix type / polarity / page / quote as needed), add missed ones, then set labelled_by and labelled_at.
+# Labelled 2026-10-27 from review/eval-labels-proposed.md (Milind approved all 72 marks).
 stock: BAJAJHLDNG
 doc_sha256: f018ae9966d92467f923bc5677e8aa7eefc29520db86390cbb9c676536b884c7
 doc_type: RESULTS
@@ -9,16 +10,14 @@ url: https://nsearchives.nseindia.com/corporate/BAJAJHLDNG_31072026154326_BHILOU
 expected_signals: []
 expected_metrics: {}
 proposed:
-  - type: new_segment
-    polarity: neutral
-    page: 5
-    quote: the company has filed an application to re-categorise the Company into an
-      Unregistered Core Investment Company (C IC) and the same is currently
-      under review by the Reserve Bank of India (RBI).
-    severity: 3
-    summary: BHIL is seeking to re-categorise as an Unregistered Core Investment
-      Company; the application is under RBI review and the portfolio has been
-      realigned.
-    quote_found: true
-labelled_by: null
-labelled_at: null
+- type: new_segment
+  polarity: neutral
+  page: 5
+  quote: the company has filed an application to re-categorise the Company into an Unregistered Core Investment Company (C
+    IC) and the same is currently under review by the Reserve Bank of India (RBI).
+  severity: 3
+  summary: BHIL is seeking to re-categorise as an Unregistered Core Investment Company; the application is under RBI review
+    and the portfolio has been realigned.
+  quote_found: true
+labelled_by: milind
+labelled_at: '2026-10-27'

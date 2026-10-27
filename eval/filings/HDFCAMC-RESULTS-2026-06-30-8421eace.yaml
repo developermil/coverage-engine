@@ -1,24 +1,26 @@
 # B-25 eval label draft (ce eval draft, 2026-10-26T21:58:21.323Z). Copy rows from proposed into expected_signals
 # (fix type / polarity / page / quote as needed), add missed ones, then set labelled_by and labelled_at.
+# Labelled 2026-10-27 from review/eval-labels-proposed.md (Milind approved all 72 marks).
 stock: HDFCAMC
 doc_sha256: 8421eace5fd4d857092c20f2da358be008374bac59b984804cd1c2d495e8337f
 doc_type: RESULTS
 quarter: 2026-06-30
 document_id: 966
 url: https://nsearchives.nseindia.com/corporate/DEEPTI_15072026145839_NSEBSE_Outcome_Result.pdf
-expected_signals: []
+expected_signals:
+- type: tone_shift
+  polarity: negative
+  page: 9
+  quote: The Company informed the Stock Exchanges of a cyber-security incident that occurred on May 16, 2026.
 expected_metrics: {}
 proposed:
-  - type: tone_shift
-    polarity: negative
-    page: 9
-    quote: The Company informed the Stock Exchanges of a cyber-security incident
-      that occurred on May 16, 2026.
-    severity: 3
-    summary: Cyber-security incident on May 16, 2026 involving unauthorized
-      dissemination of confidential data; interim court relief obtained. The
-      Company says no material financial impact so far, but the assessment is
-      ongoing.
-    quote_found: true
-labelled_by: null
-labelled_at: null
+- type: tone_shift
+  polarity: negative
+  page: 9
+  quote: The Company informed the Stock Exchanges of a cyber-security incident that occurred on May 16, 2026.
+  severity: 3
+  summary: Cyber-security incident on May 16, 2026 involving unauthorized dissemination of confidential data; interim court
+    relief obtained. The Company says no material financial impact so far, but the assessment is ongoing.
+  quote_found: true
+labelled_by: milind
+labelled_at: '2026-10-27'

@@ -1,5 +1,6 @@
 # B-25 eval label draft (ce eval draft, 2026-10-26T21:58:19.554Z). Copy rows from proposed into expected_signals
 # (fix type / polarity / page / quote as needed), add missed ones, then set labelled_by and labelled_at.
+# Labelled 2026-10-27 from review/eval-labels-proposed.md (Milind approved all 72 marks).
 stock: SHRIRAMFIN
 doc_sha256: dabfb946f19e746ec598c5416979cc15af555f07e29ea6202f850410920ac935
 doc_type: INVESTOR_PPT
@@ -9,14 +10,12 @@ url: https://nsearchives.nseindia.com/corporate/Mathew_23102026161446_OutcomeofB
 expected_signals: []
 expected_metrics: {}
 proposed:
-  - type: mgmt_change
-    polarity: neutral
-    page: 2
-    quote: Appointed Mr. Panakala Raju M as a Chief Software Officer of the Company
-      (Senior Management Person)
-    severity: 1
-    summary: Appointed a Chief Software Officer as senior management person, a
-      technology leader with AI/ML training.
-    quote_found: true
-labelled_by: null
-labelled_at: null
+- type: mgmt_change
+  polarity: neutral
+  page: 2
+  quote: Appointed Mr. Panakala Raju M as a Chief Software Officer of the Company (Senior Management Person)
+  severity: 1
+  summary: Appointed a Chief Software Officer as senior management person, a technology leader with AI/ML training.
+  quote_found: true
+labelled_by: milind
+labelled_at: '2026-10-27'
