@@ -1,34 +1,40 @@
 # B-25 eval label draft (ce eval draft, 2026-10-26T21:58:19.762Z). Copy rows from proposed into expected_signals
 # (fix type / polarity / page / quote as needed), add missed ones, then set labelled_by and labelled_at.
+# Labelled 2026-10-27 from review/eval-labels-proposed.md (Milind approved all 72 marks).
 stock: SBICARD
 doc_sha256: c8c5312457be36aad201f4871b41302de22579ed92824502da75001868cf7b0c
 doc_type: RESULTS
 quarter: 2026-09-30
 document_id: 90
 url: https://nsearchives.nseindia.com/corporate/SBICARDS_23102026143701_SEFilingOutcomeofBoardMeetingSep2026.pdf
-expected_signals: []
+expected_signals:
+- type: auditor_flag
+  polarity: neutral
+  page: 9
+  quote: We draw attention to Note 9 of the Statement regarding carrying of additional impairment allowance amounting to Rs.
+    100 crores, over and above the impairment allowance as per the approved ECL model
+- type: tone_shift
+  polarity: negative
+  page: 5
+  quote: in view of the uncertain macroeconomic environment due to the prolonged geo political tensions.
 expected_metrics: {}
 proposed:
-  - type: auditor_flag
-    polarity: negative
-    page: 9
-    quote: We draw attention to Note 9 of the Statement regarding carrying of
-      additional impairment allowance amounting to Rs. 100 crores, over and
-      above the impairment allowance as per the approved ECL model
-    severity: 3
-    summary: Joint auditors include an emphasis of matter on the Rs 100 crore
-      additional impairment allowance over the ECL model; conclusion not
-      modified.
-    quote_found: true
-  - type: tone_shift
-    polarity: negative
-    page: 5
-    quote: in view of the uncertain macroeconomic environment due to the prolonged
-      geo political tensions.
-    severity: 2
-    summary: Management added Rs 30 crore management overlay in the quarter, citing
-      macro uncertainty from geopolitical tensions, though the cumulative
-      overlay is down from Rs 220 crore at March 2026.
-    quote_found: true
-labelled_by: null
-labelled_at: null
+- type: auditor_flag
+  polarity: negative
+  page: 9
+  quote: We draw attention to Note 9 of the Statement regarding carrying of additional impairment allowance amounting to Rs.
+    100 crores, over and above the impairment allowance as per the approved ECL model
+  severity: 3
+  summary: Joint auditors include an emphasis of matter on the Rs 100 crore additional impairment allowance over the ECL model;
+    conclusion not modified.
+  quote_found: true
+- type: tone_shift
+  polarity: negative
+  page: 5
+  quote: in view of the uncertain macroeconomic environment due to the prolonged geo political tensions.
+  severity: 2
+  summary: Management added Rs 30 crore management overlay in the quarter, citing macro uncertainty from geopolitical tensions,
+    though the cumulative overlay is down from Rs 220 crore at March 2026.
+  quote_found: true
+labelled_by: milind
+labelled_at: '2026-10-27'

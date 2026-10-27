@@ -1,5 +1,6 @@
 # B-25 eval label draft (ce eval draft, 2026-10-26T21:58:19.000Z). Copy rows from proposed into expected_signals
 # (fix type / polarity / page / quote as needed), add missed ones, then set labelled_by and labelled_at.
+# Labelled 2026-10-27 from review/eval-labels-proposed.md (Milind approved all 72 marks).
 stock: KOTAKBANK
 doc_sha256: 692eb3743ba0327d2272d0ca2aedaaf6595b7d5853a403e6ca9f8141a4077701
 doc_type: INVESTOR_PPT
@@ -9,23 +10,21 @@ url: https://nsearchives.nseindia.com/corporate/KMBLTAB_24102026133347_InvestorP
 expected_signals: []
 expected_metrics: {}
 proposed:
-  - type: tone_shift
-    polarity: negative
-    page: 12
-    quote: CASA Ratio 38.2% 42.3% 40.3%
-    severity: 2
-    summary: CASA ratio fell to 38.2% from 42.3% a year ago and 40.3% last quarter.
-      Deposit growth was supported by FCNR(B) deposits under RBI's swap
-      facility.
-    quote_found: true
-  - type: demand_inflection
-    polarity: positive
-    page: 14
-    quote: Customer Assets (A + B) 626,801 509,399 570,901 23% 10%
-    severity: 3
-    summary: "Customer assets grew 23% YoY and advances 22%, with SME and corporate
-      banking each up 25% or more. Asset quality improved: GNPA fell to 1.04%
-      and credit cost to 0.35%."
-    quote_found: true
-labelled_by: null
-labelled_at: null
+- type: tone_shift
+  polarity: negative
+  page: 12
+  quote: CASA Ratio 38.2% 42.3% 40.3%
+  severity: 2
+  summary: CASA ratio fell to 38.2% from 42.3% a year ago and 40.3% last quarter. Deposit growth was supported by FCNR(B)
+    deposits under RBI's swap facility.
+  quote_found: true
+- type: demand_inflection
+  polarity: positive
+  page: 14
+  quote: Customer Assets (A + B) 626,801 509,399 570,901 23% 10%
+  severity: 3
+  summary: 'Customer assets grew 23% YoY and advances 22%, with SME and corporate banking each up 25% or more. Asset quality
+    improved: GNPA fell to 1.04% and credit cost to 0.35%.'
+  quote_found: true
+labelled_by: milind
+labelled_at: '2026-10-27'

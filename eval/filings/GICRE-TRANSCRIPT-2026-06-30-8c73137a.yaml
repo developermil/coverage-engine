@@ -1,43 +1,56 @@
 # B-25 eval label draft (ce eval draft, 2026-10-26T21:58:21.106Z). Copy rows from proposed into expected_signals
 # (fix type / polarity / page / quote as needed), add missed ones, then set labelled_by and labelled_at.
+# Labelled 2026-10-27 from review/eval-labels-proposed.md (Milind approved all 72 marks).
 stock: GICRE
 doc_sha256: 8c73137a542c69f4436a70937a7abad1e3760ebbc136667717b0fb58d3bcc207
 doc_type: TRANSCRIPT
 quarter: 2026-06-30
 document_id: 888
 url: https://nsearchives.nseindia.com/corporate/GICRE_20082026162550_SEintimationTranscriptQ1FY2027signed.pdf
-expected_signals: []
+expected_signals:
+- type: guidance_up
+  polarity: positive
+  page: 10
+  quote: we would like to have combined ratio target for domestic book at something like 103 and the foreign book at 95 in
+    line with the global markets.
+- type: demand_inflection
+  polarity: negative
+  page: 5
+  quote: to the extent the players in the GIFT City will try to scale up their operations, their competitive behavior may
+    continue.
+- type: guidance_down
+  polarity: negative
+  page: 8
+  quote: Maybe not in a couple of years because of the significant softening trends, the same exposure is coming at a lesser
+    premium.
 expected_metrics: {}
 proposed:
-  - type: tone_shift
-    polarity: positive
-    page: 10
-    quote: we would like to have combined ratio target for domestic book at
-      something like 103 and the foreign book at 95 in line with the global
-      markets.
-    severity: 3
-    summary: Management sets separate combined ratio targets of 103 for domestic and
-      95 for foreign, with domestic already close and foreign expected in 2 to 3
-      years.
-    quote_found: true
-  - type: demand_inflection
-    polarity: negative
-    page: 5
-    quote: to the extent the players in the GIFT City will try to scale up their
-      operations, their competitive behavior may continue.
-    severity: 3
-    summary: Heavy competition and soft pricing in the property reinsurance market,
-      expected to persist as GIFT City players scale up.
-    quote_found: true
-  - type: guidance_down
-    polarity: negative
-    page: 8
-    quote: Maybe not in a couple of years because of the significant softening
-      trends, the same exposure is coming at a lesser premium.
-    severity: 2
-    summary: Foreign premium recovery to the earlier INR18,000 crores level pushed
-      out to 3 to 4 years because of softening, and growth targets are subject
-      to mid-year review.
-    quote_found: true
-labelled_by: null
-labelled_at: null
+- type: tone_shift
+  polarity: positive
+  page: 10
+  quote: we would like to have combined ratio target for domestic book at something like 103 and the foreign book at 95 in
+    line with the global markets.
+  severity: 3
+  summary: Management sets separate combined ratio targets of 103 for domestic and 95 for foreign, with domestic already close
+    and foreign expected in 2 to 3 years.
+  quote_found: true
+- type: demand_inflection
+  polarity: negative
+  page: 5
+  quote: to the extent the players in the GIFT City will try to scale up their operations, their competitive behavior may
+    continue.
+  severity: 3
+  summary: Heavy competition and soft pricing in the property reinsurance market, expected to persist as GIFT City players
+    scale up.
+  quote_found: true
+- type: guidance_down
+  polarity: negative
+  page: 8
+  quote: Maybe not in a couple of years because of the significant softening trends, the same exposure is coming at a lesser
+    premium.
+  severity: 2
+  summary: Foreign premium recovery to the earlier INR18,000 crores level pushed out to 3 to 4 years because of softening,
+    and growth targets are subject to mid-year review.
+  quote_found: true
+labelled_by: milind
+labelled_at: '2026-10-27'

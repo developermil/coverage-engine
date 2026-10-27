@@ -1,38 +1,43 @@
 # B-25 eval label draft (ce eval draft, 2026-10-26T21:58:21.428Z). Copy rows from proposed into expected_signals
 # (fix type / polarity / page / quote as needed), add missed ones, then set labelled_by and labelled_at.
+# Labelled 2026-10-27 from review/eval-labels-proposed.md (Milind approved all 72 marks).
 stock: ICICIAMC
 doc_sha256: c33d8d20fcad59e2b7747a52374058a7bc0729ea1487429582db5ec6ee50205d
 doc_type: TRANSCRIPT
 quarter: 2026-09-30
 document_id: 1042
 url: https://nsearchives.nseindia.com/corporate/AMCSECRETARIAL_16102026183751_ICICIINTIMATIONTRANSCRIPT.pdf
-expected_signals: []
+expected_signals:
+- type: new_segment
+  polarity: positive
+  page: 13
+  quote: During the quarter, the Board of the company had approved acquisition of PMS business from ICICI Securities Limited.
+- type: new_segment
+  polarity: positive
+  page: 23
+  quote: So we'll build this category and we are bullish on this category.
 expected_metrics: {}
 proposed:
-  - type: new_segment
-    polarity: positive
-    page: 13
-    quote: During the quarter, the Board of the company had approved acquisition of
-      PMS business from ICICI Securities Limited.
-    severity: 2
-    summary: Board approved acquiring ICICI Securities' PMS business (about INR3,000
-      crores AUM), expanding the PMS client base.
-    quote_found: true
-  - type: demand_inflection
-    polarity: positive
-    page: 23
-    quote: So we'll build this category and we are bullish on this category.
-    severity: 2
-    summary: SIF AUM scaling quickly, with management bullish and planning a fifth fund.
-    quote_found: true
-  - type: demand_inflection
-    polarity: negative
-    page: 19
-    quote: So right now the redemptions are slightly higher. Yes, they are slightly
-      higher.
-    severity: 2
-    summary: Net flows are weaker because redemptions are higher while gross flows
-      are steady.
-    quote_found: true
-labelled_by: null
-labelled_at: null
+- type: new_segment
+  polarity: positive
+  page: 13
+  quote: During the quarter, the Board of the company had approved acquisition of PMS business from ICICI Securities Limited.
+  severity: 2
+  summary: Board approved acquiring ICICI Securities' PMS business (about INR3,000 crores AUM), expanding the PMS client base.
+  quote_found: true
+- type: demand_inflection
+  polarity: positive
+  page: 23
+  quote: So we'll build this category and we are bullish on this category.
+  severity: 2
+  summary: SIF AUM scaling quickly, with management bullish and planning a fifth fund.
+  quote_found: true
+- type: demand_inflection
+  polarity: negative
+  page: 19
+  quote: So right now the redemptions are slightly higher. Yes, they are slightly higher.
+  severity: 2
+  summary: Net flows are weaker because redemptions are higher while gross flows are steady.
+  quote_found: true
+labelled_by: milind
+labelled_at: '2026-10-27'

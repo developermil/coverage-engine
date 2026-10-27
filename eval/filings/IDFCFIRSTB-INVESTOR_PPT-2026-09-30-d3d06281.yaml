@@ -1,12 +1,32 @@
 # B-25 eval label draft (ce eval draft, 2026-10-26T21:58:18.706Z). Copy rows from proposed into expected_signals
 # (fix type / polarity / page / quote as needed), add missed ones, then set labelled_by and labelled_at.
+# Labelled 2026-10-27 from review/eval-labels-proposed.md (Milind approved all 72 marks).
 stock: IDFCFIRSTB
 doc_sha256: d3d06281c2a54b982948f2258290c6001edcec9040d3d71880c007d108a3c024
 doc_type: INVESTOR_PPT
 quarter: 2026-09-30
 document_id: 15
 url: https://nsearchives.nseindia.com/corporate/IDFCFIRSTB_24102026172636_Investor_Presentation_Q2FY27.pdf
-expected_signals: []
+expected_signals:
+- type: guidance_up
+  polarity: positive
+  page: 47
+  quote: NIM bridge and estimated recovery
+- type: tone_shift
+  polarity: positive
+  page: 5
+  quote: The fully loaded cost of FCNR(B), including PSL benefits, is approximately 1% lower than the cost of raising domestic
+    fixed deposits.
+- type: tone_shift
+  polarity: negative
+  page: 47
+  quote: Net interest margin moderated by ~32 basis points, from 5.90% in Q1FY27 (excluding interest on income tax refund)
+    to 5.58% in Q2FY27
+- type: guidance_down
+  polarity: negative
+  page: 5
+  quote: We expect the impact of the recent consultation paper by IRDAI on commission of insurance paper on the overall profitability
+    for FY28
 expected_metrics:
   pat_owners: 10491700000
   gnpa_pct: 0.0132
@@ -14,40 +34,39 @@ expected_metrics:
   interest_earned: 119232900000
   eps_diluted: 1.21
 proposed:
-  - type: guidance_up
-    polarity: positive
-    page: 47
-    quote: NIM bridge and estimated recovery
-    severity: 3
-    summary: Management expects NIM to recover from 5.58% to about 5.80% by Q4 FY27,
-      with repo hike benefit and excess liquidity drag restoring.
-    quote_found: false
-  - type: demand_inflection
-    polarity: positive
-    page: 5
-    quote: The fully loaded cost of FCNR(B), including PSL benefits, is
-      approximately 1% lower than the cost of raising domestic fixed deposits.
-    severity: 3
-    summary: FCNR(B) mobilisation of about US$3.6 bn adds structural liquidity at a
-      cost about 1% lower than domestic FDs.
-    quote_found: true
-  - type: tone_shift
-    polarity: negative
-    page: 47
-    quote: Net interest margin moderated by ~32 basis points, from 5.90% in Q1FY27
-      (excluding interest on income tax refund) to 5.58% in Q2FY27
-    severity: 2
-    summary: NIM fell about 32 bps QoQ, which management attributes to the FCNR(B)
-      denominator effect, and average CASA ratio dipped on the FCNR(B) inflow.
-    quote_found: true
-  - type: tone_shift
-    polarity: negative
-    page: 5
-    quote: We expect the impact of the recent consultation paper by IRDAI on
-      commission of insurance paper on the overall profitability for FY28
-    severity: 2
-    summary: IRDAI consultation paper on insurance commissions is flagged as a FY28
-      profitability headwind that management expects to offset.
-    quote_found: true
-labelled_by: null
-labelled_at: null
+- type: guidance_up
+  polarity: positive
+  page: 47
+  quote: NIM bridge and estimated recovery
+  severity: 3
+  summary: Management expects NIM to recover from 5.58% to about 5.80% by Q4 FY27, with repo hike benefit and excess liquidity
+    drag restoring.
+  quote_found: false
+- type: demand_inflection
+  polarity: positive
+  page: 5
+  quote: The fully loaded cost of FCNR(B), including PSL benefits, is approximately 1% lower than the cost of raising domestic
+    fixed deposits.
+  severity: 3
+  summary: FCNR(B) mobilisation of about US$3.6 bn adds structural liquidity at a cost about 1% lower than domestic FDs.
+  quote_found: true
+- type: tone_shift
+  polarity: negative
+  page: 47
+  quote: Net interest margin moderated by ~32 basis points, from 5.90% in Q1FY27 (excluding interest on income tax refund)
+    to 5.58% in Q2FY27
+  severity: 2
+  summary: NIM fell about 32 bps QoQ, which management attributes to the FCNR(B) denominator effect, and average CASA ratio
+    dipped on the FCNR(B) inflow.
+  quote_found: true
+- type: tone_shift
+  polarity: negative
+  page: 5
+  quote: We expect the impact of the recent consultation paper by IRDAI on commission of insurance paper on the overall profitability
+    for FY28
+  severity: 2
+  summary: IRDAI consultation paper on insurance commissions is flagged as a FY28 profitability headwind that management expects
+    to offset.
+  quote_found: true
+labelled_by: milind
+labelled_at: '2026-10-27'

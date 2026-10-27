@@ -15,7 +15,7 @@ import { LocalBlobStore } from './blob/local.ts';
 import { budgetFor, loadDeliverySettings, loadDigestSettings, loadLlmSettings } from './config/settings.ts';
 import { buildDigest, type SignalRow } from './digest/build.ts';
 import { renderEmailHtml, sendEmail, type SmtpEnv, smtpFromEnv, widthProblems } from './digest/email.ts';
-import { routeEmails, type TenantEmail } from './digest/recipients.ts';
+import { digestSteps, routeEmails, type TenantEmail } from './digest/recipients.ts';
 import { PrismaDigestSendRepo, sendDigestOnce } from './digest/send-once.ts';
 import { loadDigestData } from './digest/prisma-repo.ts';
 import type { DigestJSON } from './digest/digest-json.ts';
@@ -359,7 +359,7 @@ async function main(argv: string[]): Promise<number> {
       },
       digest: async (date?: string, outFile?: string) => (await stage.digestFiles(date, outFile)).ok,
       /** B-16: one DigestJSON (D16) → react-email HTML per tenant, written to files; never sent here (`ce serve` sends, B-17). */
-      digestFiles: async (date?: string, outFile?: string) => {
+      digestFiles: async (date?: string, outFile?: string, routing = false) => {
         const forDate = date ?? istDate(new Date());
         const now = date ? new Date(`${forDate}T07:30:00+05:30`) : new Date();
         const ds = loadDigestSettings();
@@ -378,8 +378,8 @@ async function main(argv: string[]): Promise<number> {
           : [{ tenantId: null, digest: buildDigest({ forDate, now, signals, footer, ...ds }), out: outFile ?? `data/digests/${forDate}.html` }];
         // B-15: bull/base/bear + what to check next for every card's stock (one call per new signal set, shared by tenants)
         const cardSymbols = [...new Set(digests.flatMap((d) => d.digest.cards.map((c) => c.stock.symbol)))];
-        if (values['no-scenarios'] || !cardSymbols.length) console.error(`scenarios: ${cardSymbols.length ? 'off (--no-scenarios)' : 'no cards'}`);
-        else if (!process.env.ANTHROPIC_API_KEY) console.error('scenarios: skipped (no ANTHROPIC_API_KEY in .env); cards say "not generated"');
+        const steps = digestSteps({ routing, noScenarios: values['no-scenarios'] === true, cards: cardSymbols.length, hasKey: !!process.env.ANTHROPIC_API_KEY });
+        if (!steps.scenarios) console.error(`scenarios: ${steps.note}`);
         else {
           const { bySymbol } = await scenarios(db, signals, now, { symbols: cardSymbols, cardThreshold: ds.cardThreshold, spend: new PrismaSpendRepo(db) });
           digests = digests.map((d) => ({ ...d, digest: withScenarios(d.digest, bySymbol) }));
@@ -390,10 +390,12 @@ async function main(argv: string[]): Promise<number> {
         for (const { tenantId, digest, out } of digests) {
           const html = await renderEmailHtml(digest);
           emails.push({ tenantId, stockCount: tenantId ? (stockCount.get(tenantId) ?? 0) : 1, subject: `Coverage digest ${forDate}${tenantId ? ` (${tenantId})` : ''}: ${digest.cards.length} card(s)`, html });
-          mkdirSync(dirname(out), { recursive: true });
-          writeFileSync(out, html);
+          if (steps.writeFiles) {
+            mkdirSync(dirname(out), { recursive: true });
+            writeFileSync(out, html);
+          }
           const width = widthProblems(html);
-          console.error(`digest ${forDate}${tenantId ? ` tenant=${tenantId}` : ''}: cards=${digest.cards.length} checklist_updates=${digest.checklistUpdates?.length ?? 0} overflow=${digest.overflow.length} failed=${footer.failed.length} needs_ocr=${footer.needsOcr.length} backlog=${footer.backlog} width_problems=${width.length} -> ${out}`);
+          console.error(`digest ${forDate}${tenantId ? ` tenant=${tenantId}` : ''}: cards=${digest.cards.length} checklist_updates=${digest.checklistUpdates?.length ?? 0} overflow=${digest.overflow.length} failed=${footer.failed.length} needs_ocr=${footer.needsOcr.length} backlog=${footer.backlog} width_problems=${width.length} -> ${steps.writeFiles ? out : '(not written, --routing)'}`);
           for (const w of width) console.error(`  WARNING width: ${w}`);
           ok &&= width.length === 0;
         }
@@ -486,8 +488,8 @@ async function main(argv: string[]): Promise<number> {
     if (group === 'digest') {
       if (values.date !== undefined && !/^\d{4}-\d{2}-\d{2}$/.test(values.date)) throw new WatchlistError('--date must be YYYY-MM-DD');
       if (!values.routing) return exit(await stage.digest(values.date, values.out));
-      // D96: who the serve digest would go to, by label only (no address, no send)
-      const built = await stage.digestFiles(values.date, values.out);
+      // D96: who the serve digest would go to, by label only (no address, no send, no LLM call, no file)
+      const built = await stage.digestFiles(values.date, values.out, true);
       for (const e of routeEmails({ emails: built.emails, live: loadDeliverySettings().live, smtpUser: '(SMTP_USER)', log: console.log })) console.log(`routing: ${e.tenantId ?? '-'} -> ${e.label} | subject: ${e.subject}`);
       return exit(built.ok);
     }
@@ -1106,6 +1108,10 @@ async function evalCmd(db: Db, blobs: LocalBlobStore, v: { model?: string; 'dry-
   for (const d of r.deferred) console.log(`  not run (budget): ${d}`);
   console.log(`scored ${r.scored}/${labelled} labelled filings`);
   console.log(`signal recall ${pct(r.recall)} (${r.matched}/${r.expected}); precision ${pct(r.precision)} (${r.matched}/${r.predicted}); evidence-match ${pct(r.evidenceMatch)} (${r.evidenceOk}/${r.predicted})`);
+  console.log('per signal type (expected / predicted / matched / quote found):');
+  for (const [type, t] of Object.entries(r.perType).sort(([a], [b]) => a.localeCompare(b))) {
+    console.log(`  ${type.padEnd(22)} ${t.expected} / ${t.predicted} / ${t.matched} / ${t.evidenceOk}  recall ${t.expected ? pct(t.matched / t.expected) : '—'}, precision ${t.predicted ? pct(t.matched / t.predicted) : '—'}`);
+  }
   console.log(`metrics within 0.5 % of stored XBRL: ${r.metricsOk}/${r.metricsExpected}`);
   console.log(`new spend ${money(r.newInr)}; llm calls ${r.calls}; analyses cached ${r.cached}${dryRun ? `; to call ${r.toCall}, worst case ${money(r.worstCaseInr)} (dry run, nothing sent)` : ''}`);
   return r.failed.length || errors.length ? 1 : 0;

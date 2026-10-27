@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { recipientEnvKey, routeEmails, type TenantEmail } from '../src/digest/recipients.ts';
+import { digestSteps, recipientEnvKey, routeEmails, type TenantEmail } from '../src/digest/recipients.ts';
 import { MemoryDigestSendRepo, sendDigestOnce } from '../src/digest/send-once.ts';
 import { MemoryDoctorRepo, runDoctor } from '../src/stages/doctor.ts';
 
@@ -87,5 +87,17 @@ describe('digest recipients (D96)', () => {
     expect(shadow.exitCode).toBe(0);
     expect(shadow.lines).toContain('delivery: shadow (all to SMTP_USER); DIGEST_TO_ANALYST_BFSI_01 not set; milind 0 stocks (nothing sent)');
     expect(noAddress([...missing.lines, ...ok.lines, ...shadow.lines])).toBe(true);
+  });
+});
+
+describe('ce digest --routing is a dry check (session-31 step 2)', () => {
+  it('never runs the scenario writer (0 LLM calls) and writes no file, with a key and cards', () => {
+    expect(digestSteps({ routing: true, noScenarios: false, cards: 20, hasKey: true })).toEqual({ scenarios: false, note: 'off (--routing, dry check)', writeFiles: false });
+  });
+  it('the normal digest still runs scenarios and writes; --no-scenarios is unchanged', () => {
+    expect(digestSteps({ routing: false, noScenarios: false, cards: 20, hasKey: true })).toEqual({ scenarios: true, note: null, writeFiles: true });
+    expect(digestSteps({ routing: false, noScenarios: true, cards: 20, hasKey: true })).toEqual({ scenarios: false, note: 'off (--no-scenarios)', writeFiles: true });
+    expect(digestSteps({ routing: false, noScenarios: false, cards: 0, hasKey: true })).toEqual({ scenarios: false, note: 'no cards', writeFiles: true });
+    expect(digestSteps({ routing: false, noScenarios: false, cards: 3, hasKey: false })).toEqual({ scenarios: false, note: 'skipped (no ANTHROPIC_API_KEY in .env); cards say "not generated"', writeFiles: true });
   });
 });

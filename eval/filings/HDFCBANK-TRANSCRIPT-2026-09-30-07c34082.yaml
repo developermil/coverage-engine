@@ -1,12 +1,30 @@
 # B-25 eval label draft (ce eval draft, 2026-10-26T21:58:18.911Z). Copy rows from proposed into expected_signals
 # (fix type / polarity / page / quote as needed), add missed ones, then set labelled_by and labelled_at.
+# Labelled 2026-10-27 from review/eval-labels-proposed.md (Milind approved all 72 marks).
 stock: HDFCBANK
 doc_sha256: 07c34082f55e8a5cc9785f4e06e2ac9a14b0d4962f40e00739a88514623fc3a2
 doc_type: TRANSCRIPT
 quarter: 2026-09-30
 document_id: 38
 url: https://nsearchives.nseindia.com/corporate/HDFCBANK_23102026224657_SEintimationTranscriptofearningscall17oct2026.pdf
-expected_signals: []
+expected_signals:
+- type: mgmt_change
+  polarity: neutral
+  page: 5
+  quote: I'm really grateful to the Board for the trust placed in me as MD and CEO."
+- type: mgmt_change
+  polarity: negative
+  page: 17
+  quote: our dear colleague, Kaizad, has requested for an early retirement by end of December.
+- type: guidance_up
+  polarity: positive
+  page: 10
+  quote: So, net of that, we still think that there can be neutral to positive on the margin as we go forward.
+- type: demand_inflection
+  polarity: positive
+  page: 4
+  quote: September'26 EOP loan growth has grown 23.5% year-on-year compared to 17% to 18% year-on-year growth levels seen
+    in the last few quarters.
 expected_metrics:
   pat_owners: 207000300000
   gnpa_pct: 0.0111
@@ -14,41 +32,37 @@ expected_metrics:
   interest_earned: 951316300000
   eps_diluted: 13.41
 proposed:
-  - type: mgmt_change
-    polarity: neutral
-    page: 5
-    quote: >
-      I'm really grateful to the Board for the trust placed in me as MD and CEO."
-    severity: 4
-    summary: CEO Jagdishan departs and Anup Bagchi takes over as MD and CEO;
-      strategy to be unveiled in about a month.
-    quote_found: true
-  - type: mgmt_change
-    polarity: negative
-    page: 17
-    quote: our dear colleague, Kaizad, has requested for an early retirement by end
-      of December.
-    severity: 3
-    summary: Deputy MD Kaizad Bharucha, who heads the asset side, retires early by
-      end of December.
-    quote_found: true
-  - type: tone_shift
-    polarity: positive
-    page: 10
-    quote: So, net of that, we still think that there can be neutral to positive on
-      the margin as we go forward.
-    severity: 3
-    summary: Management says NIM is at the bottom, with trajectory upward from next
-      quarter, aided by the repo rate hike on a 70% floating book.
-    quote_found: true
-  - type: demand_inflection
-    polarity: positive
-    page: 4
-    quote: September'26 EOP loan growth has grown 23.5% year-on-year compared to 17%
-      to 18% year-on-year growth levels seen in the last few quarters.
-    severity: 3
-    summary: MSME and mid-market loan growth accelerated sharply to 23.5% YoY from
-      17-18% levels, helped by ECLGS 5.0.
-    quote_found: true
-labelled_by: null
-labelled_at: null
+- type: mgmt_change
+  polarity: neutral
+  page: 5
+  quote: 'I''m really grateful to the Board for the trust placed in me as MD and CEO."
+
+    '
+  severity: 4
+  summary: CEO Jagdishan departs and Anup Bagchi takes over as MD and CEO; strategy to be unveiled in about a month.
+  quote_found: true
+- type: mgmt_change
+  polarity: negative
+  page: 17
+  quote: our dear colleague, Kaizad, has requested for an early retirement by end of December.
+  severity: 3
+  summary: Deputy MD Kaizad Bharucha, who heads the asset side, retires early by end of December.
+  quote_found: true
+- type: tone_shift
+  polarity: positive
+  page: 10
+  quote: So, net of that, we still think that there can be neutral to positive on the margin as we go forward.
+  severity: 3
+  summary: Management says NIM is at the bottom, with trajectory upward from next quarter, aided by the repo rate hike on
+    a 70% floating book.
+  quote_found: true
+- type: demand_inflection
+  polarity: positive
+  page: 4
+  quote: September'26 EOP loan growth has grown 23.5% year-on-year compared to 17% to 18% year-on-year growth levels seen
+    in the last few quarters.
+  severity: 3
+  summary: MSME and mid-market loan growth accelerated sharply to 23.5% YoY from 17-18% levels, helped by ECLGS 5.0.
+  quote_found: true
+labelled_by: milind
+labelled_at: '2026-10-27'
