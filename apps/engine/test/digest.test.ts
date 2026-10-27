@@ -174,3 +174,13 @@ describe('ce backfill --quarters N (B-16)', () => {
     expect(await runBackfill({ quarters: 1, now: NOW, log: () => {}, discover: t, fetch: t, extract: t, links: t, analyse: t, signals: t, digest: async () => false })).toBe(false);
   });
 });
+
+describe('merged signals on a card (D91)', () => {
+  it('a signal kept for n > 1 filings says "(n filings)"; one filing says nothing', async () => {
+    const d = buildDigest({ forDate: '2026-10-24', now: NOW, signals: [sig('IDFCFIRSTB', 4, { filings: 2 }), sig('IDFCFIRSTB', 3, { ruleId: 'tone_shift' })], footer: footer(), ...settings });
+    expect(d.cards[0]!.signals.map((s) => s.filings)).toEqual([2, undefined]);
+    const html = await renderEmailHtml(d);
+    expect(html.match(/\(2 filings\)/g)).toHaveLength(1);
+    expect(html).not.toContain('(1 filings)');
+  });
+});

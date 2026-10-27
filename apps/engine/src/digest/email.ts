@@ -16,7 +16,7 @@ export const shortUrls = (text: string) =>
 function signalItem(s: DigestCard['signals'][number], i: number) {
   const href = s.page ? `${s.link}#page=${s.page}` : s.link;
   return h('li', { key: i, style: { marginBottom: '6px' } },
-    h('b', null, `[${s.severity}] ${s.ruleId}`), ` (${s.kind}): ${s.text}`,
+    h('b', null, `[${s.severity}] ${s.ruleId}`), ` (${s.kind}): ${s.text}${s.filings ? ` (${s.filings} filings)` : ''}`,
     s.quote ? h('div', { style: { fontStyle: 'italic', color: '#333' } }, `“${s.quote}”`) : null,
     h('div', null, h(Link, { href, style: { fontSize: '13px' } }, s.page ? `filing, page ${s.page}` : 'filing')),
   );

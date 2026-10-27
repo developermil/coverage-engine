@@ -10,6 +10,8 @@ export interface DedupeDoc {
   sha256: string | null;
   status: DocStatus;
   dupOfId: number | null;
+  /** The extracted text's blob (null/absent before extraction); the same text under other bytes is one filing (D91). */
+  textRef?: string | null;
 }
 
 export interface DedupeRepo extends JobLog {
@@ -18,7 +20,7 @@ export interface DedupeRepo extends JobLog {
   setDupOf(changes: { id: number; dupOfId: number | null }[]): Promise<void>;
 }
 
-export type LinkReason = 'sha256' | 'near';
+export type LinkReason = 'sha256' | 'near' | 'text';
 
 const DAY_MS = 86_400_000;
 const RIVAL_MS = 3_600_000; // D34: candidates within 1 h of the kept copy compete for its near link
@@ -33,6 +35,8 @@ const ANALYSABLE: DocStatus[] = ['fetched', 'extracted', 'analysed'];
  * Two filings on the same exchange are never near-dups. OTHER and failed documents are not grouped.
  * D34: a near link stands only when no better candidate exists: another document on the same exchange (same stock and
  * type) with the kept copy's exact bytes, or filed within 1 h of it and nearer in time. Otherwise both are analysed.
+ * D91: a document whose extracted text is the same as a kept copy's (same stock and type, any source) is linked to it
+ * (reason text): a company that refiles a transcript under new PDF bytes is one filing, analysed once.
  */
 export function linkDuplicates(docs: DedupeDoc[], windowMs = DAY_MS): Map<number, { canonical: number; reason: LinkReason }> {
   const live = docs
@@ -41,6 +45,7 @@ export function linkDuplicates(docs: DedupeDoc[], windowMs = DAY_MS): Map<number
   const links = new Map<number, { canonical: number; reason: LinkReason }>();
   const bySha = new Map<string, number>(); // sha256 → kept copy
   const kept = new Map<string, DedupeDoc[]>(); // stock|type → kept copies
+  const byText = new Map<string, number>(); // stock|type|text_ref → kept copy
   for (const d of live) {
     const same = d.sha256 ? bySha.get(d.sha256) : undefined;
     if (same !== undefined) {
@@ -48,6 +53,12 @@ export function linkDuplicates(docs: DedupeDoc[], windowMs = DAY_MS): Map<number
       continue;
     }
     const key = `${d.stockId}|${d.docType}`;
+    const sameText = d.textRef ? byText.get(`${key}|${d.textRef}`) : undefined;
+    if (sameText !== undefined) {
+      links.set(d.id, { canonical: sameText, reason: 'text' });
+      if (d.sha256) bySha.set(d.sha256, sameText);
+      continue;
+    }
     let best: DedupeDoc | undefined;
     for (const k of kept.get(key) ?? []) {
       const dt = Math.abs(k.filedAt.getTime() - d.filedAt.getTime());
@@ -60,6 +71,7 @@ export function linkDuplicates(docs: DedupeDoc[], windowMs = DAY_MS): Map<number
     }
     (kept.get(key) ?? kept.set(key, []).get(key)!).push(d);
     if (d.sha256) bySha.set(d.sha256, d.id);
+    if (d.textRef) byText.set(`${key}|${d.textRef}`, d.id);
   }
   return links;
 }
@@ -96,6 +108,7 @@ export function duplicateAnalyses(docs: DedupeDoc[], analyses: { documentId: num
       const a = byId.get(x.documentId);
       const b = byId.get(y.documentId);
       if (x.docSha256 === y.docSha256) out.push({ a: x.documentId, b: y.documentId, reason: 'sha256' });
+      else if (a && b && a.textRef && a.textRef === b.textRef && a.stockId === b.stockId && a.docType === b.docType) out.push({ a: a.id, b: b.id, reason: 'text' });
       else if (
         a && b && a.source !== b.source && a.stockId === b.stockId && a.docType === b.docType &&
         Math.abs(a.filedAt.getTime() - b.filedAt.getTime()) <= windowMs && !betterRival(a, b, docs) && !betterRival(b, a, docs)
@@ -111,6 +124,7 @@ export interface DedupeReport extends StageReport {
   linked: number;
   bySha: number;
   near: number;
+  byText: number;
   cleared: number;
 }
 
@@ -119,7 +133,7 @@ export async function runDedupe(opts: { repo: DedupeRepo; windowMs?: number }): 
   const { repo } = opts;
   const jobRunId = await repo.startJob('dedupe');
   let result: JobRunResult;
-  let report = { linked: 0, bySha: 0, near: 0, cleared: 0 };
+  let report = { linked: 0, bySha: 0, near: 0, byText: 0, cleared: 0 };
   try {
     const docs = await repo.listForDedupe();
     const links = linkDuplicates(docs, opts.windowMs);
@@ -129,7 +143,7 @@ export async function runDedupe(opts: { repo: DedupeRepo; windowMs?: number }): 
     });
     await repo.setDupOf(changes);
     const reasons = [...links.values()].map((l) => l.reason);
-    report = { linked: links.size, bySha: reasons.filter((r) => r === 'sha256').length, near: reasons.filter((r) => r === 'near').length, cleared: changes.filter((c) => c.dupOfId === null).length };
+    report = { linked: links.size, bySha: reasons.filter((r) => r === 'sha256').length, near: reasons.filter((r) => r === 'near').length, byText: reasons.filter((r) => r === 'text').length, cleared: changes.filter((c) => c.dupOfId === null).length };
     result = { ok: true, nIn: docs.length, nOut: changes.length, error: null };
   } catch (err) {
     result = { ok: false, nIn: 0, nOut: 0, error: err instanceof Error ? err.message : String(err) };

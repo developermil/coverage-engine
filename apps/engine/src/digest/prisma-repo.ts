@@ -20,10 +20,11 @@ export async function loadDigestData(
 ): Promise<{ signals: SignalRow[]; footer: DigestFooter }> {
   const dayAgo = new Date(o.now.getTime() - DAY);
   const rows = await db.signal.findMany({
-    where: { detectedAt: { gte: new Date(o.now.getTime() - SCORE_WINDOW_DAYS * DAY), lte: o.now } },
-    include: { stock: true },
+    where: { detectedAt: { gte: new Date(o.now.getTime() - SCORE_WINDOW_DAYS * DAY), lte: o.now }, dupOfId: null }, // D91: merged rows are not scored
+    include: { stock: true, dups: { select: { evidence: true } } },
     orderBy: { id: 'asc' },
   });
+  const docOf = (e: unknown) => ((e ?? {}) as { doc_id?: unknown }).doc_id ?? null;
   const signals = rows.map((s): SignalRow => {
     const payload = (s.payload ?? {}) as Record<string, unknown>;
     const ev = (s.evidence ?? {}) as Record<string, unknown>; // evidence.model_quote is never read (D38)
@@ -38,6 +39,7 @@ export async function loadDigestData(
       page: typeof ev.page === 'number' ? ev.page : null,
       quote: typeof ev.quote === 'string' ? ev.quote : null,
       detectedAt: s.detectedAt,
+      ...(s.dups.length && { filings: new Set([s.evidence, ...s.dups.map((d) => d.evidence)].map(docOf)).size }),
     };
   });
 

@@ -2,10 +2,11 @@ import { RULE_INPUTS } from '../signals/rules/index.ts';
 import type { PrismaClient } from '@ce/db';
 import type { BlobStore } from '../blob/types.ts';
 import type { MetricRow, StoredMetricName } from '../metrics/repo.ts';
+import type { QualRow } from '../signals/merge.ts';
 import type { NewSignal, SignalAnalysis, SignalsRepo } from './signals.ts';
 import { PrismaJobLog } from './prisma-job-log.ts';
 
-type Db = Pick<PrismaClient, 'jobRun' | 'analysis' | 'document' | 'stock' | 'metric' | 'signal'>;
+type Db = Pick<PrismaClient, 'jobRun' | 'analysis' | 'document' | 'stock' | 'metric' | 'signal' | '$transaction'>;
 const DAY = 86_400_000;
 /** SEBI LODR: results within 45 days of the quarter end, Q4 within 60. */
 const REPORTED_WITHIN_DAYS = 60;
@@ -76,6 +77,25 @@ export class PrismaSignalsRepo extends PrismaJobLog implements SignalsRepo {
   async clearMismatch(docId: number): Promise<boolean> {
     const { count } = await this.db.document.updateMany({ where: { id: docId, error: { startsWith: 'stock_mismatch' } }, data: { error: null } });
     return count > 0;
+  }
+
+  async listQual(): Promise<(QualRow & { dupOfId: number | null })[]> {
+    const rows = await this.db.signal.findMany({ where: { kind: 'qual' }, orderBy: { id: 'asc' } });
+    const ev = (r: (typeof rows)[number]) => (r.evidence ?? {}) as { doc_id?: number | null; page?: number | null; quote?: string | null };
+    const docIds = [...new Set(rows.map((r) => ev(r).doc_id).filter((id): id is number => typeof id === 'number'))];
+    const docs = new Map((await this.db.document.findMany({ where: { id: { in: docIds } }, select: { id: true, docType: true, filedAt: true } })).map((d) => [d.id, d]));
+    return rows.map((r) => {
+      const e = ev(r);
+      const doc = typeof e.doc_id === 'number' ? docs.get(e.doc_id) : undefined;
+      return {
+        id: r.id, stockId: r.stockId, ruleId: r.ruleId, severity: r.severity, page: e.page ?? null, quote: e.quote ?? null,
+        docId: e.doc_id ?? null, docType: doc?.docType ?? null, filedAt: doc?.filedAt ?? null, dupOfId: r.dupOfId,
+      };
+    });
+  }
+
+  async setSignalDupOf(changes: { id: number; dupOfId: number | null }[]): Promise<void> {
+    await this.db.$transaction(changes.map((c) => this.db.signal.update({ where: { id: c.id }, data: { dupOfId: c.dupOfId } })));
   }
 
   async insertSignals(rows: NewSignal[]): Promise<number> {

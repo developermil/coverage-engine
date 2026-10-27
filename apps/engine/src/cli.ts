@@ -272,7 +272,7 @@ async function main(argv: string[]): Promise<number> {
       extract: async () => {
         const r = await runExtract({ repo: new PrismaExtractRepo(db), extractor: new PdfExtractor(blobs), blobs });
         console.error(`extract: job_run ${r.jobRunId} ok=${r.ok} to_extract=${r.nIn} extracted=${r.nOut} failed=${r.failed} needs_ocr=${r.needsOcr}`);
-        return r.ok;
+        return (r.nOut ? await dedupe(db) : true) && r.ok; // D91: text links need the extracted text
       },
       /** B-11b (D23): each BSE transcript link letter's one printed PDF, fetched once (own PoliteClient per company host), then extracted. */
       links: async () => {
@@ -334,7 +334,7 @@ async function main(argv: string[]): Promise<number> {
       },
       signals: async () => {
         const r = await runSignals({ repo: new PrismaSignalsRepo(db, blobs), config: loadSignalsConfig() });
-        console.error(`signals: job_run ${r.jobRunId} ok=${r.ok} candidates=${r.nIn} inserted=${r.inserted} qual=${r.qual} quant=${r.quant} qual_dropped=${r.droppedQual} stock_mismatch=${r.flaggedDocs} mismatch_cleared=${r.unflaggedDocs}${r.error ? ` error=${r.error}` : ''}`);
+        console.error(`signals: job_run ${r.jobRunId} ok=${r.ok} candidates=${r.nIn} inserted=${r.inserted} qual=${r.qual} quant=${r.quant} qual_dropped=${r.droppedQual} merged=${r.merged} stock_mismatch=${r.flaggedDocs} mismatch_cleared=${r.unflaggedDocs}${r.error ? ` error=${r.error}` : ''}`);
         return r.ok;
       },
       digest: async (date?: string, outFile?: string) => (await stage.digestFiles(date, outFile)).ok,
@@ -864,12 +864,16 @@ async function dedupe(db: Db): Promise<boolean> {
   const unfetched = real.filter((d) => d.dupOfId === null && d.status === 'discovered').length;
   const stored = await db.analysis.findMany({ select: { documentId: true, docSha256: true, promptId: true, promptVersion: true, scope: true } });
   const byPrompt = Map.groupBy(stored, (a) => `${a.promptId}|${a.promptVersion}|${a.scope}`);
-  const storedDups = [...byPrompt.values()].reduce((n, rows) => n + duplicateAnalyses(docs, rows).length, 0);
-  console.error(`dedupe: job_run ${r.jobRunId} ok=${r.ok} changed=${r.nOut} linked=${r.linked} (sha256 ${r.bySha}, near ${r.near}) cleared=${r.cleared}${r.error ? ` error=${r.error}` : ''}`);
+  const storedPairs = [...byPrompt.values()].flatMap((rows) => duplicateAnalyses(docs, rows));
+  // D91: same-text pairs analysed before the text link existed are listed, not failed (the rows and their cost are history)
+  const storedDups = storedPairs.filter((p) => p.reason !== 'text').length;
+  const storedText = storedPairs.length - storedDups;
+  console.error(`dedupe: job_run ${r.jobRunId} ok=${r.ok} changed=${r.nOut} linked=${r.linked} (sha256 ${r.bySha}, near ${r.near}, text ${r.byText}) cleared=${r.cleared}${r.error ? ` error=${r.error}` : ''}`);
   console.log(
     `documents non-OTHER: bse=${by('bse').length} nse=${by('nse').length}; not linked and not fetched yet: ${unfetched}\n` +
       `analysis set: ${plan.length} (bse ${plan.filter((d) => d.source === 'bse').length}, nse ${plan.filter((d) => d.source === 'nse').length}); ` +
-      `duplicate analyses in it: ${planned.length}; stored analyses: ${stored.length}, duplicates: ${storedDups}`,
+      `duplicate analyses in it: ${planned.length}; stored analyses: ${stored.length}, duplicates: ${storedDups}` +
+      (storedText ? ` (+${storedText} of one text under two PDFs, analysed before D91)` : ''),
   );
   for (const p of planned.slice(0, 10)) console.log(`  duplicate: #${p.a} #${p.b} (${p.reason})`);
   return r.ok && planned.length === 0 && storedDups === 0;

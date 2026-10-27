@@ -3,6 +3,7 @@ import type { MetricRow } from '../metrics/repo.ts';
 import type { SignalsConfig } from '../signals/pat-surprise.ts';
 import { quantRules } from '../signals/rules/index.ts';
 import { stockMismatch, type StockIdentity } from '../signals/doc-identity.ts';
+import { mergeQualDuplicates, type QualRow } from '../signals/merge.ts';
 import { CoreSignalsSchema, normaliseForMatch, verifyQuotes } from '../signals/qual.ts';
 import type { JobLog, JobRunResult, StageReport } from './job-log.ts';
 
@@ -44,6 +45,9 @@ export interface SignalsRepo extends JobLog {
   clearMismatch(docId: number): Promise<boolean>;
   /** Inserts, skipping rows whose dedupeKey exists; returns the number inserted. */
   insertSignals(rows: NewSignal[]): Promise<number>;
+  /** D91: every stored qual signal with its filing (doc type, filed at) and its current dup_of_id. */
+  listQual(): Promise<(QualRow & { dupOfId: number | null })[]>;
+  setSignalDupOf(changes: { id: number; dupOfId: number | null }[]): Promise<void>;
 }
 
 export interface SignalsReport extends StageReport {
@@ -55,6 +59,9 @@ export interface SignalsReport extends StageReport {
   flaggedDocs: number;
   /** D88: documents whose older stock_mismatch flag was cleared because page 1 now matches. */
   unflaggedDocs: number;
+  /** D91: qual rows newly marked dup_of another (same fact) this run, in total and per stock id. */
+  merged: number;
+  mergedStocks: Record<number, number>;
   rows: NewSignal[];
 }
 
@@ -134,6 +141,20 @@ export async function runSignals(opts: { repo: SignalsRepo; config: SignalsConfi
   }
 
   const inserted = await repo.insertSignals(rows);
+
+  // D91: before scoring, one row per fact: the others are marked dup_of it (kept in the table, not scored or shown)
+  const stored = await repo.listQual();
+  const { dupOf } = mergeQualDuplicates(stored);
+  const changes = stored.flatMap((r) => (dupOf.get(r.id) === r.dupOfId ? [] : [{ id: r.id, dupOfId: dupOf.get(r.id) ?? null }]));
+  await repo.setSignalDupOf(changes);
+  const mergedStocks: Record<number, number> = {};
+  for (const c of changes) {
+    if (c.dupOfId === null) continue;
+    const stockId = stored.find((r) => r.id === c.id)!.stockId;
+    mergedStocks[stockId] = (mergedStocks[stockId] ?? 0) + 1;
+  }
+  const merged = Object.values(mergedStocks).reduce((a, b) => a + b, 0);
+
   const result: JobRunResult = {
     ok: failures.length === 0,
     nIn: rows.length,
@@ -141,5 +162,5 @@ export async function runSignals(opts: { repo: SignalsRepo; config: SignalsConfi
     error: failures.length ? `${failures.length} failed: ${failures.join('; ')}` : null,
   };
   await repo.finishJob(jobRunId, result);
-  return { jobRunId, ...result, inserted, qual: nAnalyses, quant: rows.length - nAnalyses, droppedQual, flaggedDocs: flagged.size, unflaggedDocs: unflagged, rows };
+  return { jobRunId, ...result, inserted, qual: nAnalyses, quant: rows.length - nAnalyses, droppedQual, flaggedDocs: flagged.size, unflaggedDocs: unflagged, merged, mergedStocks, rows };
 }

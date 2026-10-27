@@ -111,3 +111,23 @@ describe('cross-source dedupe (B-19, D21, F8)', () => {
     expect(linkDuplicates([bse, a, b])).toEqual(new Map([[a.id, { canonical: bse.id, reason: 'near' }], [b.id, { canonical: bse.id, reason: 'near' }]]));
   });
 });
+
+describe('same text, other bytes (session 28: IDFCFIRSTB Q1FY27 transcript filed twice on NSE)', () => {
+  // ce_nse26 docs 1357 (07:37 UTC) and 1356 (08:13 UTC): other PDF bytes, one extracted text (text_ref ca6de77b…)
+  const ref = 'ca/ca6de77bce60260b7519e25a564b2c14b9be0a693da1ff5e989f6563f2e46025';
+  it('a refiled document whose extracted text is the same is linked to the first copy (reason text) and not analysed', () => {
+    const first = doc({ source: 'nse', filedAt: new Date('2026-07-31T07:37:08Z'), docType: 'TRANSCRIPT', sha256: 'aa8c6a47', status: 'analysed', textRef: ref });
+    const again = doc({ source: 'nse', filedAt: new Date('2026-07-31T08:13:45Z'), docType: 'TRANSCRIPT', sha256: '9e14e60e', status: 'analysed', textRef: ref });
+    expect(linkDuplicates([again, first])).toEqual(new Map([[again.id, { canonical: first.id, reason: 'text' }]]));
+    expect(duplicateAnalyses([first, again], [{ documentId: first.id, docSha256: 'aa8c6a47' }, { documentId: again.id, docSha256: '9e14e60e' }]))
+      .toEqual([{ a: first.id, b: again.id, reason: 'text' }]);
+  });
+
+  it('other text, another stock or another doc type is not linked by text', () => {
+    const a = doc({ source: 'nse', filedAt: new Date('2026-07-31T07:37:08Z'), docType: 'TRANSCRIPT', sha256: 'a', status: 'analysed', textRef: ref });
+    const b = doc({ source: 'nse', filedAt: new Date('2026-07-31T08:13:45Z'), docType: 'TRANSCRIPT', sha256: 'b', status: 'analysed', textRef: 'ca/other' });
+    const c = doc({ source: 'nse', filedAt: new Date('2026-07-31T08:13:45Z'), docType: 'TRANSCRIPT', sha256: 'c', status: 'analysed', textRef: ref, stockId: 2 });
+    const d = doc({ source: 'nse', filedAt: new Date('2026-07-31T08:13:45Z'), docType: 'INVESTOR_PPT', sha256: 'd', status: 'analysed', textRef: ref });
+    expect(linkDuplicates([a, b, c, d])).toEqual(new Map());
+  });
+});

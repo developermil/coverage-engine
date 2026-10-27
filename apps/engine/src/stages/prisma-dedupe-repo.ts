@@ -12,11 +12,12 @@ export class PrismaDedupeRepo extends PrismaJobLog implements DedupeRepo {
     this.store = db;
   }
 
-  listForDedupe(): Promise<DedupeDoc[]> {
-    return this.store.document.findMany({
-      select: { id: true, stockId: true, source: true, docType: true, filedAt: true, sha256: true, status: true, dupOfId: true },
+  async listForDedupe(): Promise<DedupeDoc[]> {
+    const rows = await this.store.document.findMany({
+      select: { id: true, stockId: true, source: true, docType: true, filedAt: true, sha256: true, status: true, dupOfId: true, extraction: { select: { textRef: true } } },
       orderBy: { id: 'asc' },
     });
+    return rows.map(({ extraction, ...d }) => ({ ...d, textRef: extraction?.textRef ?? null }));
   }
 
   async setDupOf(changes: { id: number; dupOfId: number | null }[]): Promise<void> {
