@@ -39,6 +39,7 @@ import { PrismaPriceRepo } from './prices/prisma-repo.ts';
 import { intervalMs, loadSourcesConfig } from './config/sources.ts';
 import { BseSource, bseClient, istDay, istDayStart, verifyWithLookback } from './sources/bse.ts';
 import { NseRefusedError, type NseRow, NseSource, nseClient, nseSession, parseNseFinancialResults } from './sources/nse.ts';
+import { probeOverrides, runNseProbe } from './sources/nse-probe.ts';
 import { BlockStop, noCooldown, type PoliteClientOptions, RequestCapError } from './sources/http.ts';
 import type { FilingSource } from './sources/types.ts';
 import { runAnalyse } from './stages/analyse.ts';
@@ -180,8 +181,9 @@ const USAGE = `usage (any command takes --db <name>: the same server as DATABASE
                                                        last N days) vs the stored docs, D35 union; misses printed; a stock over the
                                                        api cap is listed as not audited; the first 403 stops it)
   ce g0 --run <N>                                     (appends to handoffs/G0-runs.md)
-  ce nse probe --date <YYYY-MM-DD>                    (B-19: homepage warm-up, then ≤ 3 all-company announcement calls:
-                                                       that day, the day + the one before, and one symbol; prints the shape)
+  ce nse probe --date <YYYY-MM-DD> [--max-nse <n>]    (B-19: homepage warm-up, then ≤ 3 all-company announcement calls:
+                                                       that day, the day + the one before, and one symbol; prints the shape;
+                                                       --max-nse: ≤ n www.nseindia.com requests incl. warm-up, no retry)
   ce doctor                                           (B-18: invariants I1–I7 PASS/FAIL, keys set or not, today's spend; exit 1 on a FAIL;
                                                        no exchange or LLM request)
   ce shadow-report [--days N]                         (D92: per IST day of the last N (default 2): BSE requests per host and slot vs the
@@ -226,7 +228,7 @@ const OPTIONS = {
 async function main(argv: string[]): Promise<number> {
   const { positionals, values } = parseArgs({ args: argv, allowPositionals: true, options: OPTIONS });
   const [group, cmd, arg] = positionals;
-  if (group === 'nse' && cmd === 'probe') return nseProbe(values.date);
+  if (group === 'nse' && cmd === 'probe') return nseProbe(values.date, values);
   const groups = ['watchlist', 'run', 'xbrl', 'g0', 'discover', 'nse', 'dedupe', 'digest', 'backfill', 'backfill-history', 'doctor', 'tenants', 'serve', 'prompt', 'scenarios', 'eval', 'audit', 'shadow-report'];
   const noCmd = ['g0', 'discover', 'dedupe', 'digest', 'backfill', 'backfill-history', 'doctor', 'serve', 'scenarios', 'eval', 'audit', 'shadow-report'];
   if (!groups.includes(group ?? '') || (!noCmd.includes(group!) && !cmd)) {
@@ -796,37 +798,21 @@ try {
   process.exitCode = 2;
 }
 
-/** B-19 probe: what NSE's all-company announcement list returns for one day (≤ 3 API requests + 1 warm-up). */
-async function nseProbe(date: string | undefined): Promise<number> {
+/** B-19 probe: what NSE's all-company announcement list returns for one day (≤ 3 API requests + 1 warm-up; --max-nse caps it). */
+async function nseProbe(date: string | undefined, values: { 'no-cooldown'?: boolean; 'max-nse'?: string }): Promise<number> {
   if (!/^\d{4}-\d{2}-\d{2}$/.test(date ?? '')) {
     console.error('--date YYYY-MM-DD is required');
     return 2;
   }
+  const maxNse = values['max-nse'] === undefined ? undefined : Number(values['max-nse']);
+  if (maxNse !== undefined && !(Number.isInteger(maxNse) && maxNse > 0)) {
+    console.error('--max-nse must be a positive integer');
+    return 2;
+  }
   const day = date!.replaceAll('-', '');
   const prev = istDay(new Date(istDayStart(day).getTime() - 12 * 3600_000));
-  const http = nseClient();
-  const nse = new NseSource(http, undefined, { session: nseSession() });
-  const counts = () => `requests www.nseindia.com=${http.requests('www.nseindia.com')} nsearchives.nseindia.com=${http.requests('nsearchives.nseindia.com')}`;
-  try {
-    await nse.warmUp();
-    console.error(`warm-up ok (${nse.sessionReused() ? 'stored session reused, 0 requests' : 'homepage'}); cookies set: ${http.cookieNames().join(', ') || 'none'}`);
-    const one = await nse.announcements('', day, day);
-    const days = (rows: { sort_date?: string | null; an_dt?: string | null }[]) =>
-      [...new Set(rows.map((r) => (r.sort_date ?? r.an_dt ?? '').slice(0, 10)))].sort().join(',');
-    console.error(`1) all companies ${day}: ${one.length} rows; days ${days(one)}; symbols ${new Set(one.map((r) => r.symbol)).size}`);
-    console.error(`   fields: ${Object.keys(one[0] ?? {}).join(', ')}`);
-    for (const r of one.slice(0, 2)) console.error(`   sample: ${JSON.stringify(r).slice(0, 600)}`);
-    const two = await nse.announcements('', prev, day);
-    console.error(`2) all companies ${prev}..${day}: ${two.length} rows; days ${days(two)}`);
-    const sym = await nse.announcements('HDFCBANK', prev, day);
-    console.error(`3) HDFCBANK ${prev}..${day}: ${sym.length} rows; in call 1: ${one.filter((r) => r.symbol === 'HDFCBANK').length}`);
-    console.error(counts());
-    return 0;
-  } catch (err) {
-    console.error(`${err instanceof NseRefusedError ? 'STOP: ' : ''}${err instanceof Error ? err.message : String(err)}`);
-    console.error(counts());
-    return 1;
-  }
+  const http = nseClient(undefined, probeOverrides({ noCooldown: values['no-cooldown'] === true, maxNse }));
+  return runNseProbe({ nse: new NseSource(http, undefined, { session: nseSession() }), http, day, prev });
 }
 
 /** B-19: NSE's all-company list, one request per IST day, with its own D32 marks (source='nse'). */

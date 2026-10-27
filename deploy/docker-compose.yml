@@ -1,0 +1,53 @@
+# GCP VM runtime (D97): Postgres + `ce serve`. Data lives in named volumes; .env is /opt/ce/.env on the VM (chmod 600), never in git
+# or the image. Run from the repo root on the VM: docker compose -f deploy/docker-compose.yml up -d
+name: ce
+services:
+  postgres:
+    image: postgres:16 # same major as the PC's docker-compose.yml, so a pg_dump restores as is
+    environment:
+      POSTGRES_USER: ce
+      POSTGRES_PASSWORD: ce # no published port: reachable only on the compose network
+      POSTGRES_DB: ce
+    volumes: [pgdata:/var/lib/postgresql/data]
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ce -d ce"]
+      interval: 10s
+      timeout: 5s
+      retries: 30
+
+  engine:
+    build: { context: .., dockerfile: deploy/Dockerfile, target: runtime }
+    image: ce-engine:latest
+    command: ["--db", "ce_nse26", "serve"]
+    env_file: ["${CE_ENV_FILE:-/opt/ce/.env}"] # SMTP_*, ANTHROPIC_API_KEY, DIGEST_TO_*; values are never logged
+    environment:
+      DATABASE_URL: postgresql://ce:ce@postgres:5432/ce # overrides the PC's localhost URL in .env
+      BLOB_DIR: /app/data/blobs
+      NSE_SESSION_FILE: /app/data/nse-session.json
+    volumes: [cedata:/app/data] # blobs, NSE session, digests
+    depends_on:
+      postgres: { condition: service_healthy }
+    restart: unless-stopped
+    stop_grace_period: 15m # SIGTERM lets a running job finish (serve waits for pg-boss)
+    healthcheck: # the process is up and Postgres is reachable from it
+      test: ["CMD", "node", "-e", "require('net').connect(5432,'postgres').on('connect',()=>process.exit(0)).on('error',()=>process.exit(1))"]
+      interval: 60s
+      timeout: 10s
+      retries: 3
+    logging:
+      driver: json-file
+      options: { max-size: 20m, max-file: "5" }
+
+  migrate: # one-off: docker compose -f deploy/docker-compose.yml --profile tools run --rm migrate
+    profiles: [tools]
+    build: { context: .., dockerfile: deploy/Dockerfile, target: tools }
+    image: ce-engine-tools:latest
+    environment:
+      DATABASE_URL: postgresql://ce:ce@postgres:5432/ce_nse26
+    depends_on:
+      postgres: { condition: service_healthy }
+
+volumes:
+  pgdata: {}
+  cedata: {}

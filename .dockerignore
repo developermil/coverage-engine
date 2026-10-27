@@ -1,0 +1,14 @@
+# deploy/Dockerfile build context: code and config only; never secrets, data or local installs
+**/node_modules
+packages/db/generated
+data
+blobs
+out
+.env
+.env.*
+!.env.example
+.git
+.review
+handoffs
+CLAUDE.local.md
+*.log
