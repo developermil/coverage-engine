@@ -98,6 +98,16 @@ describe('ce eval (B-25)', () => {
     expect(llm.calls).toBe(2);
   });
 
+  it('breaks the scores down per signal type (session-31 step 1)', async () => {
+    const r = await runEval({ labels: [LABEL_A, LABEL_B], repo, llm: fake(), prompts: PROMPTS, analyses: new MemoryAnalysisRepo(), settings: SETTINGS, log: () => {} });
+    expect(r.perType).toEqual({
+      capex_cycle: { expected: 0, predicted: 1, matched: 0, evidenceOk: 1 },
+      demand_inflection: { expected: 1, predicted: 1, matched: 1, evidenceOk: 1 },
+      guidance_up: { expected: 1, predicted: 1, matched: 1, evidenceOk: 1 },
+      tone_shift: { expected: 1, predicted: 1, matched: 0, evidenceOk: 0 },
+    });
+  });
+
   it('dry run sends nothing and prints the worst case of the uncached calls only', async () => {
     const llm = fake();
     const analyses = new MemoryAnalysisRepo();

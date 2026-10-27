@@ -1,41 +1,52 @@
 # B-25 eval label draft (ce eval draft, 2026-10-26T21:58:19.885Z). Copy rows from proposed into expected_signals
 # (fix type / polarity / page / quote as needed), add missed ones, then set labelled_by and labelled_at.
+# Labelled 2026-10-27 from review/eval-labels-proposed.md (Milind approved all 72 marks).
 stock: HDFCLIFE
 doc_sha256: 7580eb15d98ea3219de54dff64505bd3b61639c5feac22055c8700d5567b694a
 doc_type: TRANSCRIPT
 quarter: 2026-09-30
 document_id: 79
 url: https://nsearchives.nseindia.com/corporate/HDFCLIFE2_23102026153545_SE_Transcript.pdf
-expected_signals: []
+expected_signals:
+- type: demand_inflection
+  polarity: positive
+  page: 6
+  quote: Now that one full year has passed, the entire momentum of insurance is also coming back into full growth for the
+    bank channel.}
+- type: new_segment
+  polarity: positive
+  page: 8
+  quote: That has now started catching significant scale and interest from varied customer segments.
+- type: tone_shift
+  polarity: negative
+  page: 4
+  quote: We are working closely with our distribution partners and expect some recovery by the end of the year.
 expected_metrics: {}
 proposed:
-  - type: demand_inflection
-    polarity: positive
-    page: 6
-    quote: Now that one full year has passed, the entire momentum of insurance is
-      also coming back into full growth for the bank channel.}
-    severity: 3
-    summary: HDFC Bank channel growth is recovering after a slow phase, helped by
-      the withdrawal of incentives a year ago and granular branch-level fixes.
-    quote_found: true
-  - type: new_segment
-    polarity: positive
-    page: 8
-    quote: That has now started catching significant scale and interest from varied
-      customer segments.
-    severity: 3
-    summary: Variable annuity products launched at the end of last year have scaled
-      significantly, tripling the annuity mix and drawing in new customer
-      segments.
-    quote_found: true
-  - type: tone_shift
-    polarity: negative
-    page: 4
-    quote: We are working closely with our distribution partners and expect some
-      recovery by the end of the year.
-    severity: 3
-    summary: Persistency softened on unit-linked renewals and a non-par cohort;
-      management expects only partial recovery by year-end.
-    quote_found: true
-labelled_by: null
-labelled_at: null
+- type: demand_inflection
+  polarity: positive
+  page: 6
+  quote: Now that one full year has passed, the entire momentum of insurance is also coming back into full growth for the
+    bank channel.}
+  severity: 3
+  summary: HDFC Bank channel growth is recovering after a slow phase, helped by the withdrawal of incentives a year ago and
+    granular branch-level fixes.
+  quote_found: true
+- type: new_segment
+  polarity: positive
+  page: 8
+  quote: That has now started catching significant scale and interest from varied customer segments.
+  severity: 3
+  summary: Variable annuity products launched at the end of last year have scaled significantly, tripling the annuity mix
+    and drawing in new customer segments.
+  quote_found: true
+- type: tone_shift
+  polarity: negative
+  page: 4
+  quote: We are working closely with our distribution partners and expect some recovery by the end of the year.
+  severity: 3
+  summary: Persistency softened on unit-linked renewals and a non-par cohort; management expects only partial recovery by
+    year-end.
+  quote_found: true
+labelled_by: milind
+labelled_at: '2026-10-27'

@@ -52,16 +52,17 @@ export function loadEvalLabels(dir: string): { labels: { file: string; label: Ev
 
 /** D77: greedy one-to-one; each expected signal takes the first unused prediction of the same type and polarity within ±1 page. */
 export function matchSignals(expected: EvalLabel['expected_signals'], predicted: QualSignal[]): number {
+  return matchedExpected(expected, predicted).filter(Boolean).length;
+}
+
+/** The D77 greedy match, per expected signal: true when it took a prediction. */
+function matchedExpected(expected: EvalLabel['expected_signals'], predicted: QualSignal[]): boolean[] {
   const used = new Set<number>();
-  let matched = 0;
-  for (const e of expected) {
+  return expected.map((e) => {
     const i = predicted.findIndex((p, k) => !used.has(k) && p.type === e.type && p.direction === e.polarity && Math.abs(p.evidence_page - e.page) <= PAGE_TOLERANCE);
-    if (i >= 0) {
-      used.add(i);
-      matched++;
-    }
-  }
-  return matched;
+    if (i >= 0) used.add(i);
+    return i >= 0;
+  });
 }
 
 export interface EvalDoc {
@@ -103,7 +104,11 @@ export interface EvalReport {
   newInr: number;
   worstCaseInr: number;
   perFiling: { stock: string; docType: string; expected: number; predicted: number; matched: number; evidenceOk: number }[];
+  /** The same counts per signal type over the scored filings (a matched pair has one type on both sides). */
+  perType: Record<string, TypeCounts>;
 }
+
+interface TypeCounts { expected: number; predicted: number; matched: number; evidenceOk: number }
 
 const ratio = (a: number, b: number) => (b === 0 ? 0 : a / b);
 const label12 = (l: EvalLabel) => `${l.stock} ${l.doc_sha256.slice(0, 12)} (${l.doc_type})`;
@@ -128,7 +133,11 @@ export async function runEval(o: {
   const { repo, llm, analyses, log = console.error } = o;
   const r: EvalReport = {
     labels: o.labels.length, unlabelled: 0, missing: [], scored: 0, expected: 0, predicted: 0, matched: 0, evidenceOk: 0, recall: 0, precision: 0, evidenceMatch: 0,
-    metricsExpected: 0, metricsOk: 0, calls: 0, cached: 0, toCall: 0, failed: [], deferred: [], newInr: 0, worstCaseInr: 0, perFiling: [],
+    metricsExpected: 0, metricsOk: 0, calls: 0, cached: 0, toCall: 0, failed: [], deferred: [], newInr: 0, worstCaseInr: 0, perFiling: [], perType: {},
+  };
+  const bump = (type: string, k: keyof TypeCounts) => {
+    const t = (r.perType[type] ??= { expected: 0, predicted: 0, matched: 0, evidenceOk: 0 });
+    t[k]++;
   };
   let budgetHit = false;
   for (const label of o.labels) {
@@ -183,8 +192,16 @@ export async function runEval(o: {
       if (budgetHit) r.deferred.push(label12(label));
       continue;
     }
-    const matched = matchSignals(label.expected_signals, predicted);
-    const evidenceOk = verifyQuotes(predicted, doc.textByPage).kept.length;
+    const hits = matchedExpected(label.expected_signals, predicted);
+    const kept = verifyQuotes(predicted, doc.textByPage).kept;
+    const matched = hits.filter(Boolean).length;
+    const evidenceOk = kept.length;
+    label.expected_signals.forEach((e, i) => {
+      bump(e.type, 'expected');
+      if (hits[i]) bump(e.type, 'matched');
+    });
+    for (const p of predicted) bump(p.type, 'predicted');
+    for (const p of kept) bump(p.type, 'evidenceOk');
     r.scored++;
     r.expected += label.expected_signals.length;
     r.predicted += predicted.length;

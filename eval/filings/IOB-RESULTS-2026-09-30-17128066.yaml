@@ -1,23 +1,27 @@
 # B-25 eval label draft (ce eval draft, 2026-10-26T21:58:18.497Z). Copy rows from proposed into expected_signals
 # (fix type / polarity / page / quote as needed), add missed ones, then set labelled_by and labelled_at.
+# Labelled 2026-10-27 from review/eval-labels-proposed.md (Milind approved all 72 marks).
 stock: IOB
 doc_sha256: 17128066a542117aabbad1157528f264350cd9b190d0f6021fccdd927dbe50ac
 doc_type: RESULTS
 quarter: 2026-09-30
 document_id: 5
 url: https://nsearchives.nseindia.com/corporate/IOB_26102026123033_FINAL_SIGNED_RESULTS_30092026.pdf
-expected_signals: []
+expected_signals:
+- type: tone_shift
+  polarity: positive
+  page: 18
+  quote: the Bank appropriated its accumulated losses of ₹8,73,334.22 Lakhs as of March 31, 2026, against an equivalent balance
+    standing to the credit of the Share Premium Account
 expected_metrics: {}
 proposed:
-  - type: tone_shift
-    polarity: positive
-    page: 18
-    quote: the Bank appropriated its accumulated losses of ₹8,73,334.22 Lakhs as of
-      March 31, 2026, against an equivalent balance standing to the credit of
-      the Share Premium Account
-    severity: 2
-    summary: Accumulated losses fully adjusted against Share Premium Account with
-      RBI approval, cleaning up the reserves position.
-    quote_found: false
-labelled_by: null
-labelled_at: null
+- type: tone_shift
+  polarity: positive
+  page: 18
+  quote: the Bank appropriated its accumulated losses of ₹8,73,334.22 Lakhs as of March 31, 2026, against an equivalent balance
+    standing to the credit of the Share Premium Account
+  severity: 2
+  summary: Accumulated losses fully adjusted against Share Premium Account with RBI approval, cleaning up the reserves position.
+  quote_found: false
+labelled_by: milind
+labelled_at: '2026-10-27'

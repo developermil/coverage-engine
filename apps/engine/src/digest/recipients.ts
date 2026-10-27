@@ -60,3 +60,16 @@ export function routeEmails(o: {
   }
   return out;
 }
+
+/**
+ * What one digest build does. `--routing` (D96 (5)) is a dry check: no scenario call (0 LLM) and no file written,
+ * so it is safe on any machine at any time; scenarios and files are left to the real digest.
+ */
+export function digestSteps(o: { routing: boolean; noScenarios: boolean; cards: number; hasKey: boolean }): { scenarios: boolean; note: string | null; writeFiles: boolean } {
+  const writeFiles = !o.routing;
+  if (o.routing) return { scenarios: false, note: 'off (--routing, dry check)', writeFiles };
+  if (!o.cards) return { scenarios: false, note: 'no cards', writeFiles };
+  if (o.noScenarios) return { scenarios: false, note: 'off (--no-scenarios)', writeFiles };
+  if (!o.hasKey) return { scenarios: false, note: 'skipped (no ANTHROPIC_API_KEY in .env); cards say "not generated"', writeFiles };
+  return { scenarios: true, note: null, writeFiles };
+}
