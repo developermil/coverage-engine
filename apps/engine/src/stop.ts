@@ -1,3 +1,4 @@
+import { BatchSubmitError } from './llm/batch.ts';
 import { LlmBudgetError, LlmFatalError } from './llm/types.ts';
 import { SourceBlockedError, SourceCoolingError } from './sources/http.ts';
 import { RunLockBusyError } from './stages/run-lock.ts';
@@ -6,6 +7,7 @@ const isBlock = (err: unknown): err is SourceBlockedError | SourceCoolingError =
 
 /** The one-line `STOPPED: …` for errors that end a run without a stack trace, or null for real bugs. */
 export function stopMessage(err: unknown): string | null {
+  if (err instanceof BatchSubmitError) return `STOPPED: ${err.message}`; // D89: a rejected batch submit, not retried
   if (err instanceof LlmFatalError || err instanceof LlmBudgetError) return `STOPPED: ${err.message}`; // billing/auth/budget: no retry
   if (err instanceof SourceBlockedError) return `STOPPED: source blocked ${new URL(err.url).host} (ref ${err.ref ?? 'none'})`;
   if (err instanceof SourceCoolingError) return `STOPPED: source blocked ${err.host} (ref ${err.ref ?? 'none'})`;

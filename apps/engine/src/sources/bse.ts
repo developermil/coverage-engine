@@ -36,6 +36,8 @@ export function bseClient(
     backoffMs: 2000,
     cooldown: { hosts: cfg.cooldown.hosts, ms: cfg.cooldown.minutes * 60_000, maxPerRun: cfg.cooldown.max_per_run }, // D25
     ...over,
+    // D90: with BSE off a stage should not get here; if one does, its request is refused before sending (cap 0)
+    ...(!cfg.enabled && { maxRequests: { ...over.maxRequests, 'api.bseindia.com': 0, 'www.bseindia.com': 0 } }),
   });
 }
 

@@ -31,6 +31,8 @@ export interface FetchReport extends StageReport {
   failed: number;
   bytesDownloaded: number;
   bytesWritten: number;
+  /** D90: documents of a source that is off (skipSources), left discovered for a later run. */
+  skipped: number;
 }
 
 /** §1 Fetch+Store: download each document, store it by sha256 (one blob per sha256, D21), discovered → fetched | failed. */
@@ -41,10 +43,18 @@ export async function runFetch(opts: {
   first?: number;
   includeLinked?: boolean;
   ids?: number[];
+  /** D90: sources that are off (e.g. BSE in the shadow run): their documents are not tried and stay discovered. */
+  skipSources?: string[];
+  log?: (msg: string) => void;
 }): Promise<FetchReport> {
-  const { repo, sources, blobs } = opts;
+  const { repo, sources, blobs, skipSources = [], log = console.error } = opts;
   const jobRunId = await repo.startJob('fetch');
-  const docs = await repo.listToFetch({ first: opts.first, includeLinked: opts.includeLinked, ids: opts.ids });
+  const listed = await repo.listToFetch({ first: opts.first, includeLinked: opts.includeLinked, ids: opts.ids });
+  const docs = listed.filter((d) => !skipSources.includes(d.source));
+  for (const src of skipSources) {
+    const n = listed.filter((d) => d.source === src).length;
+    if (n) log(`fetch: ${n} document(s) of source ${src} skipped (source off); they stay discovered`);
+  }
   let nOut = 0;
   let bytesDownloaded = 0;
   let bytesWritten = 0;
@@ -73,5 +83,5 @@ export async function runFetch(opts: {
     error: failures.length ? `${failures.length} failed: ${failures.join('; ')}` : null,
   };
   await repo.finishJob(jobRunId, result);
-  return { jobRunId, ...result, failed: failures.length, bytesDownloaded, bytesWritten };
+  return { jobRunId, ...result, failed: failures.length, bytesDownloaded, bytesWritten, skipped: listed.length - docs.length };
 }

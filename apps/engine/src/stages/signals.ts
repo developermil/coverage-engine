@@ -40,6 +40,8 @@ export interface SignalsRepo extends JobLog {
   resultsLink(stockId: number, periodEnd: string): Promise<{ docId: number; url: string } | null>;
   /** D72: marks a document whose first page names another company (document.error; status unchanged). */
   flagDocument(docId: number, reason: string): Promise<void>;
+  /** D88: clears document.error when it is a stock_mismatch the current check no longer finds; true if one was cleared. */
+  clearMismatch(docId: number): Promise<boolean>;
   /** Inserts, skipping rows whose dedupeKey exists; returns the number inserted. */
   insertSignals(rows: NewSignal[]): Promise<number>;
 }
@@ -51,6 +53,8 @@ export interface SignalsReport extends StageReport {
   droppedQual: number;
   /** D72: documents whose qual signals were skipped because page 1 names another company. */
   flaggedDocs: number;
+  /** D88: documents whose older stock_mismatch flag was cleared because page 1 now matches. */
+  unflaggedDocs: number;
   rows: NewSignal[];
 }
 
@@ -72,6 +76,8 @@ export async function runSignals(opts: { repo: SignalsRepo; config: SignalsConfi
   const rows: NewSignal[] = [];
   let droppedQual = 0;
   const flagged = new Set<number>();
+  const checked = new Set<number>();
+  let unflagged = 0;
   const failures: string[] = [];
 
   for (const a of await repo.listAnalyses()) {
@@ -91,6 +97,8 @@ export async function runSignals(opts: { repo: SignalsRepo; config: SignalsConfi
         flagged.add(a.docId);
         continue;
       }
+      if (!checked.has(a.docId) && (await repo.clearMismatch(a.docId))) unflagged++;
+      checked.add(a.docId);
       const v = verifyQuotes(parsed.data, pages);
       droppedQual += v.dropped.length;
       for (const d of v.dropped) log(`signals: analysis ${a.analysisId}: qual ${d.signal.type} p.${d.signal.evidence_page} dropped: ${d.reason}`);
@@ -133,5 +141,5 @@ export async function runSignals(opts: { repo: SignalsRepo; config: SignalsConfi
     error: failures.length ? `${failures.length} failed: ${failures.join('; ')}` : null,
   };
   await repo.finishJob(jobRunId, result);
-  return { jobRunId, ...result, inserted, qual: nAnalyses, quant: rows.length - nAnalyses, droppedQual, flaggedDocs: flagged.size, rows };
+  return { jobRunId, ...result, inserted, qual: nAnalyses, quant: rows.length - nAnalyses, droppedQual, flaggedDocs: flagged.size, unflaggedDocs: unflagged, rows };
 }

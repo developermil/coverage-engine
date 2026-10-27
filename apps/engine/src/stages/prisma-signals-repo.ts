@@ -73,6 +73,11 @@ export class PrismaSignalsRepo extends PrismaJobLog implements SignalsRepo {
     await this.db.document.update({ where: { id: docId }, data: { error: reason } });
   }
 
+  async clearMismatch(docId: number): Promise<boolean> {
+    const { count } = await this.db.document.updateMany({ where: { id: docId, error: { startsWith: 'stock_mismatch' } }, data: { error: null } });
+    return count > 0;
+  }
+
   async insertSignals(rows: NewSignal[]): Promise<number> {
     if (!rows.length) return 0;
     const { count } = await this.db.signal.createMany({
