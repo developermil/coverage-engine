@@ -57,6 +57,7 @@ import { PrismaAnalyseStageRepo } from './stages/prisma-analyse-repo.ts';
 import { PrismaLockRepo } from './stages/prisma-lock-repo.ts';
 import { acquireRunLock, exchangeJob, staleNote } from './stages/run-lock.ts';
 import { stopMessage, trapBlocks } from './stop.ts';
+import { BSE_OFF, bseStage } from './sources/bse-switch.ts';
 import cron from 'node-cron';
 import { PgBossQueue } from './scheduler/pgboss.ts';
 import { type JobStages, SCHEDULE, TIMEZONE, runJob, startScheduler } from './scheduler/schedule.ts';
@@ -233,21 +234,22 @@ async function main(argv: string[]): Promise<number> {
     const blobs = new LocalBlobStore(process.env.BLOB_DIR || 'data/blobs');
     // D66: capped live checks pass --no-cooldown; the first 403 on any exchange host stops the run (0 retries, no cool-down).
     const over = values['no-cooldown'] ? noCooldown(new BlockStop()) : {};
+    const bseOn = loadSourcesConfig().bse.enabled; // D90: off for the NSE-only shadow run; each BSE step logs one line and is skipped
     // One function per stage, shared by `ce run <stage>`, `ce digest` and `ce backfill`; each returns ok.
     const stage = {
-      discover: async (since: Date) => {
+      discover: (since: Date) => bseStage(bseOn, 'discover (per-stock BSE)', async () => {
         const trap = trapBlocks(new BseSource(bseClient(undefined, {}, over)));
         const r = await runDiscover({ source: trap.source, stocks: await wl.list(), repo: new PrismaDiscoverRepo(db), since });
         console.error(`discover: job_run ${r.jobRunId} ok=${r.ok} listed=${r.nIn} inserted=${r.nOut} reclassified=${r.reclassified}${r.error ? ` error=${r.error}` : ''}`);
         trap.rethrow(); // D44: a block is stage-level (STOPPED), other per-stock errors are not
         return r.ok;
-      },
+      }, true),
       fetch: async (first?: number, includeLinked?: boolean, ids?: number[]) => {
         const bseHttp = bseClient(undefined, {}, over);
         const nseHttp = loadSourcesConfig().nse?.enabled ? nseClient(undefined, over) : null;
         const traps = [trapBlocks(new BseSource(bseHttp)), ...(nseHttp ? [trapBlocks(new NseSource(nseHttp, undefined, { session: nseSession() }))] : [])];
         const sources: Record<string, FilingSource> = { bse: traps[0]!.source, ...(traps[1] ? { nse: traps[1].source } : {}) };
-        const r = await runFetch({ repo: new PrismaFetchRepo(db), sources, blobs, first, includeLinked, ids });
+        const r = await runFetch({ repo: new PrismaFetchRepo(db), sources, blobs, first, includeLinked, ids, skipSources: bseOn ? [] : ['bse'] });
         console.error(
           `fetch: job_run ${r.jobRunId} ok=${r.ok} to_fetch=${r.nIn} fetched=${r.nOut} failed=${r.failed} ` +
             `bytes_downloaded=${r.bytesDownloaded} bytes_written=${r.bytesWritten}${r.error ? ` error=${r.error}` : ''}`,
@@ -259,14 +261,14 @@ async function main(argv: string[]): Promise<number> {
         return r.ok;
       },
       /** B-07b: the results XBRL of each new RESULTS filing (BSE per scrip, capped, D35/D57), ingested once. */
-      xbrl: async () => {
+      xbrl: () => bseStage(bseOn, 'xbrl (BSE results XBRL, D57)', async () => {
         const bseHttp = bseClient(undefined, {}, over);
         // a block is thrown by the stage after its job_run is written (STOPPED)
         const r = await runXbrlFetch({ repo: new PrismaXbrlFetchRepo(db), metrics: new PrismaMetricRepo(db), bse: new BseSource(bseHttp) });
         console.error(`xbrl: job_run ${r.jobRunId} ok=${r.ok} pending=${r.nIn} ingested=${r.nOut} skipped=${r.skipped} failed=${r.failed} metric_rows=${r.rows}${r.error ? ` error=${r.error}` : ''}`);
         console.log(['www.bseindia.com', 'api.bseindia.com'].map((h) => `${h} requests: ${bseHttp.requests(h)}`).join('; '));
         return r.ok;
-      },
+      }, true),
       extract: async () => {
         const r = await runExtract({ repo: new PrismaExtractRepo(db), extractor: new PdfExtractor(blobs), blobs });
         console.error(`extract: job_run ${r.jobRunId} ok=${r.ok} to_extract=${r.nIn} extracted=${r.nOut} failed=${r.failed} needs_ocr=${r.needsOcr}`);
@@ -380,15 +382,15 @@ async function main(argv: string[]): Promise<number> {
       discoverAll: async (since: string | undefined, save?: string, caps: MarketCaps = {}) => {
         const stocks = await wl.list();
         const nseOk = loadSourcesConfig().nse?.enabled ? await discoverNse(db, stocks, since, over) : (console.error('NSE is off in config/sources.yaml; BSE only'), false);
-        const bse = await discoverMarket(db, stocks, since, save, over, caps);
+        const bse = bseOn ? await discoverMarket(db, stocks, since, save, over, caps) : await bseStage(false, 'discover cross-check (BSE market list, D35)', async () => null, null);
         return { stocks, nseOk, bse };
       },
-      prices: async (date?: string) => {
+      prices: (date?: string) => bseStage(bseOn, 'prices (BSE bhavcopy)', async () => {
         const asOf = date ? new Date(`${date}T12:00:00+05:30`) : new Date();
         const r = await ingestPrices({ source: new BseSource(), stocks: await wl.list(), repo: new PrismaPriceRepo(db), asOf });
         console.error(`prices: bhavcopy ${r.date} matched=${r.matched} inserted=${r.inserted} missing=${r.missing.join(',') || 'none'}`);
         return true;
-      },
+      }, true),
     };
     const exit = (ok: boolean) => (ok ? 0 : 1);
 
@@ -401,7 +403,7 @@ async function main(argv: string[]): Promise<number> {
         discover: async () => {
           const r = await stage.discoverAll(undefined);
           const linked = await dedupe(db);
-          return r.nseOk && r.bse.ok && linked;
+          return r.nseOk && (r.bse?.ok ?? true) && linked;
         },
         fetch: () => stage.fetch(),
         xbrl: stage.xbrl,
@@ -474,6 +476,7 @@ async function main(argv: string[]): Promise<number> {
         return (await dedupe(db)) && ok ? 0 : 1;
       }
       if (values.source === 'bse') {
+        if (!bseOn) return bseStage(false, 'discover --source bse', async () => 0, 0);
         const r = await discoverMarket(db, await wl.list(), since, values.save, over, caps);
         const code = r.ok && values.compare ? await compareUnion(db, r, await wl.list(), values.compare, 'bse', compareDay) : r.ok ? 0 : 1;
         await dedupe(db);
@@ -482,8 +485,11 @@ async function main(argv: string[]): Promise<number> {
       if (values.source !== undefined) throw new WatchlistError('--source must be bse or nse');
       // D35: NSE's all-company list is primary; BSE's market-wide list runs after it as a capped cross-check.
       const { stocks, nseOk, bse } = await stage.discoverAll(since, values.save, caps);
-      let code = nseOk && bse.ok ? 0 : 1;
-      if (values.compare && (await compareUnion(db, bse, stocks, values.compare, 'nse', compareDay)) !== 0) code = 1;
+      let code = nseOk && (bse?.ok ?? true) ? 0 : 1;
+      if (values.compare) {
+        if (!bse) console.error(`${BSE_OFF}: --compare skipped`);
+        else if ((await compareUnion(db, bse, stocks, values.compare, 'nse', compareDay)) !== 0) code = 1;
+      }
       await dedupe(db);
       return code;
     }

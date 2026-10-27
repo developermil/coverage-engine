@@ -1,6 +1,6 @@
 # Enabled sources, rate limits and User-Agent (spec §7). Rates are req/s; CLAUDE.md caps every source at 0.5.
 bse:
-  enabled: true
+  enabled: false # D90: off for the NSE-only shadow run (BSE blocked us 26 Oct 20:50 UTC); Milind turns it on. Each BSE step logs one line and is skipped
   rps: 0.5 # default for any BSE host not listed below
   user_agent: "coverage-engine/0.1 (equity research filings monitor; <=0.5 req/s)"
   hosts:
