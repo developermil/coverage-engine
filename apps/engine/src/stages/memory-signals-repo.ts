@@ -26,8 +26,16 @@ export class MemorySignalsRepo extends MemoryJobLog implements SignalsRepo {
   async resultsLink(stockId: number) {
     return this.links.get(stockId) ?? null;
   }
+  /** document.error by doc id (only what a test sets or the stage flags). */
+  readonly docErrors = new Map<number, string>();
+
   async flagDocument(docId: number, reason: string): Promise<void> {
     this.flagged.push({ docId, reason });
+    this.docErrors.set(docId, reason);
+  }
+  async clearMismatch(docId: number): Promise<boolean> {
+    if (!this.docErrors.get(docId)?.startsWith('stock_mismatch')) return false;
+    return this.docErrors.delete(docId);
   }
   async insertSignals(rows: NewSignal[]): Promise<number> {
     const fresh = rows.filter((r) => !this.rows.some((x) => x.dedupeKey === r.dedupeKey));

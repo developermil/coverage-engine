@@ -332,7 +332,7 @@ async function main(argv: string[]): Promise<number> {
       },
       signals: async () => {
         const r = await runSignals({ repo: new PrismaSignalsRepo(db, blobs), config: loadSignalsConfig() });
-        console.error(`signals: job_run ${r.jobRunId} ok=${r.ok} candidates=${r.nIn} inserted=${r.inserted} qual=${r.qual} quant=${r.quant} qual_dropped=${r.droppedQual}${r.error ? ` error=${r.error}` : ''}`);
+        console.error(`signals: job_run ${r.jobRunId} ok=${r.ok} candidates=${r.nIn} inserted=${r.inserted} qual=${r.qual} quant=${r.quant} qual_dropped=${r.droppedQual} stock_mismatch=${r.flaggedDocs} mismatch_cleared=${r.unflaggedDocs}${r.error ? ` error=${r.error}` : ''}`);
         return r.ok;
       },
       digest: async (date?: string, outFile?: string) => (await stage.digestFiles(date, outFile)).ok,
