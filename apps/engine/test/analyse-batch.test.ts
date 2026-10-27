@@ -3,7 +3,7 @@ import { describe, expect, it } from 'vitest';
 import { MemoryAnalysisRepo, type ResultsSummary } from '../src/analyse/analyse.ts';
 import { loadLlmSettings } from '../src/config/settings.ts';
 import { parseClientPrompt } from '../src/llm/client-prompt.ts';
-import { FakeBatchApi, type BatchResult } from '../src/llm/batch.ts';
+import { BatchSubmitError, FakeBatchApi, type BatchResult } from '../src/llm/batch.ts';
 import { loadPrompt } from '../src/llm/prompt.ts';
 import { MemorySpendRepo, worstCaseInr } from '../src/llm/spend.ts';
 import { LlmFatalError } from '../src/llm/types.ts';
@@ -161,6 +161,25 @@ describe('Batch API mode for the backfill (D81)', () => {
     expect(s.api.createCalls).toBe(1);
     expect(stopMessage(err)!.split('\n')).toEqual([expect.stringMatching(/^STOPPED: .*credit balance is too low/)]);
     expect(await s.batches.open()).toEqual([]);
+  });
+
+  it('a non-billing 400 on submit (D85: `fallbacks` rejected) stops with one STOPPED line, job_run failed, no retry (D89)', async () => {
+    const s = setup(3);
+    const msg = 'requests[0] (custom_id=\'r0\'): The `fallbacks` parameter is not supported for batch requests.';
+    s.api.createError = new Anthropic.BadRequestError(400, { type: 'error', error: { type: 'invalid_request_error', message: msg } }, msg, new Headers());
+    const err = await submitBatch({ ...s, prompts: [CORE] }).catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(BatchSubmitError);
+    expect(stopMessage(err)!.split('\n')).toEqual([`STOPPED: batch submit 400: ${msg}`]);
+    expect(s.api.createCalls).toBe(1);
+    expect(await s.batches.open()).toEqual([]);
+    expect(s.repo.jobRuns).toEqual([expect.objectContaining({ stage: 'analyse_batch', ok: false, error: `batch submit 400: ${msg}` })]);
+  });
+
+  it('a 5xx on submit is the same one STOPPED line (D89)', async () => {
+    const s = setup(1);
+    s.api.createError = new Anthropic.InternalServerError(529, { type: 'error', error: { type: 'overloaded_error', message: 'Overloaded' } }, 'Overloaded', new Headers());
+    const err = await submitBatch({ ...s, prompts: [CORE] }).catch((e: unknown) => e);
+    expect(stopMessage(err)).toBe('STOPPED: batch submit 529: Overloaded');
   });
 
   it('a billing error on an item: the others are stored, then the collect stops (STOPPED, no resubmit)', async () => {

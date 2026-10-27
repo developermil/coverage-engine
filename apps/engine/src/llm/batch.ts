@@ -21,7 +21,18 @@ export type BatchResult =
   | { type: 'expired' }
   | { type: 'canceled' };
 
-/** D81: the Message Batches API (submit, poll, read results). A billing/auth error on create is an LlmFatalError. */
+/** D89: any other API error on batch create (a 400 invalid_request, a 5xx): the run stops with one line, nothing is retried. */
+export class BatchSubmitError extends Error {}
+
+/** The error create throws: billing/auth → LlmFatalError, another API error → BatchSubmitError, anything else unchanged. */
+function submitError(err: unknown): unknown {
+  const f = fatal(err);
+  if (f || !(err instanceof Anthropic.APIError)) return f ?? err;
+  const body = (err.error as { error?: { message?: unknown } } | undefined)?.error?.message;
+  return new BatchSubmitError(`batch submit ${err.status ?? '?'}: ${typeof body === 'string' ? body : err.message}`); // the SDK message never contains the key
+}
+
+/** D81: the Message Batches API (submit, poll, read results). A billing/auth error on create is an LlmFatalError, another API error a BatchSubmitError. */
 export interface BatchApi {
   create(requests: BatchRequest[]): Promise<{ id: string }>;
   poll(id: string): Promise<'in_progress' | 'canceling' | 'ended'>;
@@ -37,7 +48,7 @@ export class AnthropicBatchApi implements BatchApi {
       const b = await this.client.beta.messages.batches.create({ requests: requests.map((r) => ({ custom_id: r.customId, params: r.params })), betas: BETAS });
       return { id: b.id };
     } catch (err) {
-      throw fatal(err) ?? err;
+      throw submitError(err);
     }
   }
 
@@ -78,7 +89,7 @@ export class FakeBatchApi implements BatchApi {
 
   async create(requests: BatchRequest[]): Promise<{ id: string }> {
     this.createCalls++;
-    if (this.createError) throw fatal(this.createError) ?? this.createError;
+    if (this.createError) throw submitError(this.createError);
     this.created.push(requests);
     return { id: `msgbatch_fake_${this.created.length}` };
   }
