@@ -21,7 +21,7 @@ export class PrismaAnalyseStageRepo extends PrismaJobLog implements AnalyseStage
 
   async listToAnalyse(docTypes: DocType[]): Promise<AnalyseDoc[]> {
     const rows = await this.db.document.findMany({
-      where: { status: { in: ['extracted', 'analysed'] }, sha256: { not: null }, docType: { in: docTypes }, extraction: { needsOcr: false },
+      where: { status: { in: ['extracted', 'analysed'] }, sha256: { not: null }, docType: { in: docTypes }, extraction: { needsOcr: false }, dupOfId: null, // D91
         // B-11b: a link letter whose transcript was fetched is not analysed; its transcript is (D23)
         OR: [{ linkStatus: null }, { linkStatus: { not: 'fetched' } }] },
       include: { stock: true, extraction: true },

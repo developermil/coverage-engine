@@ -25,6 +25,10 @@ const SourcesConfig = z.object({
     market_list_max_requests: z.number().int().positive().default(40),
     market_list_overlap_min: z.number().nonnegative().default(10),
     cooldown,
+    // D92: budgeted mode (both caps set): hard caps per host and IST day shared by every job, counted in bse_request
+    daily_api_cap: z.number().int().nonnegative().optional(),
+    daily_www_cap: z.number().int().nonnegative().optional(),
+    sweep_crosscheck_max_api: z.number().int().positive().default(5), // the D35 cross-check's share of the api cap, 05:30 sweep only
   }),
   // B-19 (D25): NSE, same polite rules; warm-up cookies only from the public homepage.
   nse: z.object({

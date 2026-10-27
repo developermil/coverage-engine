@@ -77,6 +77,8 @@ export function startScheduler(o: { cron: CronLike; queue: JobQueue; now?: () =>
 }
 
 export interface JobStages {
+  /** D92: called by each exchange job once it holds the run lock, with its name and IST slot (the BSE budget gates and logs by it). */
+  begin?: (name: JobName, slot: string) => void;
   /** D35 discover (NSE primary + BSE cross-check), incremental from the stored marks. */
   discover: () => Promise<boolean>;
   fetch: () => Promise<boolean>;
@@ -92,7 +94,7 @@ export interface JobStages {
   digest: (date: string) => Promise<boolean>;
 }
 
-const CHAINS: Record<Exclude<JobName, 'digest'>, Exclude<keyof JobStages, 'digest'>[]> = {
+const CHAINS: Record<Exclude<JobName, 'digest'>, Exclude<keyof JobStages, 'digest' | 'begin'>[]> = {
   sweep: ['discover', 'fetch', 'xbrl', 'extract', 'links', 'analyse', 'signals'],
   discover: ['discover', 'fetch', 'xbrl', 'extract', 'links'],
   bhavcopy: ['prices'],
@@ -145,6 +147,7 @@ export async function runJob(
   }
   let ok = true;
   let stageError: unknown;
+  o.stages.begin?.(name, data.slot); // under the lock: no other exchange job is running
   try {
     for (const s of CHAINS[name]) ok = (await o.stages[s]()) && ok;
   } catch (err) {

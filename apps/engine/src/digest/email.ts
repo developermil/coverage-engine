@@ -16,7 +16,7 @@ export const shortUrls = (text: string) =>
 function signalItem(s: DigestCard['signals'][number], i: number) {
   const href = s.page ? `${s.link}#page=${s.page}` : s.link;
   return h('li', { key: i, style: { marginBottom: '6px' } },
-    h('b', null, `[${s.severity}] ${s.ruleId}`), ` (${s.kind}): ${s.text}`,
+    h('b', null, `[${s.severity}] ${s.ruleId}`), ` (${s.kind}): ${s.text}${s.filings ? ` (${s.filings} filings)` : ''}`,
     s.quote ? h('div', { style: { fontStyle: 'italic', color: '#333' } }, `“${s.quote}”`) : null,
     h('div', null, h(Link, { href, style: { fontSize: '13px' } }, s.page ? `filing, page ${s.page}` : 'filing')),
   );
@@ -100,6 +100,9 @@ function footer(f: DigestFooter) {
         (f.droppedSignals === undefined ? '' : ` · Qual signals dropped (quote not on page): ${f.droppedSignals}`) +
         (f.linkOnly === undefined ? '' : ` · Transcript link only: ${f.linkOnly.length}`)),
     h(Text, { style: small }, `LLM spend today: ${inr(f.spendInr)} of ${inr(f.capInr)} · Deferred to next run (budget): ${f.backlog}`),
+    f.bse
+      ? h(Text, { style: small }, `BSE requests today (IST): api.bseindia.com ${f.bse.api} of ${f.bse.apiCap} · www.bseindia.com ${f.bse.www} of ${f.bse.wwwCap}${f.bse.paused ? ' · BSE paused today (blocked)' : ''}`)
+      : null,
     ...list('Failed:', f.failed.map((x, i) => h('li', { key: i, 'data-failed': i } as Record<string, unknown>, h(Link, { href: x.url }, x.label), `: ${shortUrls(x.error)}`))),
     ...list('Needs OCR:', f.needsOcr.map((x, i) => h('li', { key: i, 'data-ocr': i } as Record<string, unknown>, h(Link, { href: x.url }, x.label)))),
     ...list('Transcript link only (not fetched):', (f.linkOnly ?? []).map((x, i) => h('li', { key: i, 'data-link-only': i } as Record<string, unknown>, h(Link, { href: x.url }, x.label), `: ${shortUrls(x.reason)}`))),

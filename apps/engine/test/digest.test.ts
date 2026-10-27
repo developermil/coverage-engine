@@ -174,3 +174,26 @@ describe('ce backfill --quarters N (B-16)', () => {
     expect(await runBackfill({ quarters: 1, now: NOW, log: () => {}, discover: t, fetch: t, extract: t, links: t, analyse: t, signals: t, digest: async () => false })).toBe(false);
   });
 });
+
+describe('merged signals on a card (D91)', () => {
+  it('a signal kept for n > 1 filings says "(n filings)"; one filing says nothing', async () => {
+    const d = buildDigest({ forDate: '2026-10-24', now: NOW, signals: [sig('IDFCFIRSTB', 4, { filings: 2 }), sig('IDFCFIRSTB', 3, { ruleId: 'tone_shift' })], footer: footer(), ...settings });
+    expect(d.cards[0]!.signals.map((s) => s.filings)).toEqual([2, undefined]);
+    const html = await renderEmailHtml(d);
+    expect(html.match(/\(2 filings\)/g)).toHaveLength(1);
+    expect(html).not.toContain('(1 filings)');
+  });
+});
+
+describe('digest footer: the BSE budget (D92)', () => {
+  it('shows BSE requests used today / the caps, and "BSE paused today (blocked)" after a 403', async () => {
+    const base = { date: '2026-10-28', api: 7, apiCap: 12, www: 9, wwwCap: 40, paused: false };
+    const html = await renderEmailHtml(buildDigest({ forDate: '2026-10-28', now: NOW, signals: [], footer: footer({ bse: base }), ...settings }));
+    expect(html).toContain('BSE requests today (IST): api.bseindia.com 7 of 12 · www.bseindia.com 9 of 40');
+    expect(html).not.toContain('BSE paused');
+    const paused = await renderEmailHtml(buildDigest({ forDate: '2026-10-28', now: NOW, signals: [], footer: footer({ bse: { ...base, paused: true } }), ...settings }));
+    expect(paused).toContain('BSE paused today (blocked)');
+    const none = await renderEmailHtml(buildDigest({ forDate: '2026-10-28', now: NOW, signals: [], footer: footer(), ...settings }));
+    expect(none).not.toContain('BSE requests today');
+  });
+});

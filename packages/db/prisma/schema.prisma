@@ -195,9 +195,12 @@ model Signal {
   detectedAt DateTime   @default(now()) @map("detected_at") @db.Timestamptz
   digestId   Int?       @map("digest_id")
   dedupeKey  String?    @unique @map("dedupe_key") // B-16c: a re-run of the signals stage inserts no duplicate (NULL on rows written before it)
+  dupOfId    Int?       @map("dup_of_id") // D91: the qual signal this one was merged into before scoring (same fact); not scored, not shown
 
-  stock  Stock   @relation(fields: [stockId], references: [id])
-  digest Digest? @relation(fields: [digestId], references: [id])
+  stock  Stock    @relation(fields: [stockId], references: [id])
+  digest Digest?  @relation(fields: [digestId], references: [id])
+  dupOf  Signal?  @relation("SignalDupOf", fields: [dupOfId], references: [id], onDelete: SetNull)
+  dups   Signal[] @relation("SignalDupOf")
 
   @@map("signal")
 }
@@ -241,9 +244,26 @@ model JobRun {
   @@map("job_run")
 }
 
+// D92: every request to a BSE host while the BSE budget is on (shadow run): the daily caps count these rows per IST day, and a
+// 403 row pauses BSE for the rest of that day; job/slot = the serve job that sent it (null = a manual command)
+model BseRequest {
+  id      Int      @id @default(autoincrement())
+  at      DateTime @default(now()) @db.Timestamptz
+  istDate DateTime @map("ist_date") @db.Date
+  host    String
+  url     String
+  job     String?
+  slot    String?
+  status  Int? // HTTP status; 0 = no response; null = in flight
+
+  @@index([istDate, host])
+  @@map("bse_request")
+}
+
 model LlmSpendDaily {
   date    DateTime @id @db.Date
   costInr Decimal  @default(0) @map("cost_inr")
+  capInr  Decimal? @map("cap_inr") // doctor I4: the largest day-total cap a call was checked against that day (null before 27 Oct)
 
   @@map("llm_spend_daily")
 }

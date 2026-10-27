@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto';
 import type { BlobStore } from '../blob/types.ts';
+import { RequestCapError } from '../sources/http.ts';
 import type { DocType, FilingSource } from '../sources/types.ts';
 import type { JobLog, JobRunResult, StageReport } from './job-log.ts';
 
@@ -33,6 +34,8 @@ export interface FetchReport extends StageReport {
   bytesWritten: number;
   /** D90: documents of a source that is off (skipSources), left discovered for a later run. */
   skipped: number;
+  /** D92: documents whose request a cap refused (nothing sent), left discovered for a later run. */
+  notSent: number;
 }
 
 /** §1 Fetch+Store: download each document, store it by sha256 (one blob per sha256, D21), discovered → fetched | failed. */
@@ -59,6 +62,7 @@ export async function runFetch(opts: {
   let bytesDownloaded = 0;
   let bytesWritten = 0;
   const failures: string[] = [];
+  const notSent: { id: number; why: string }[] = [];
   for (const doc of docs) {
     try {
       const source = sources[doc.source];
@@ -72,10 +76,15 @@ export async function runFetch(opts: {
       nOut++;
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err);
+      if (err instanceof RequestCapError) {
+        notSent.push({ id: doc.id, why: message }); // D92: nothing was sent; the document stays discovered
+        continue;
+      }
       await repo.markFailed(doc.id, message);
       failures.push(`#${doc.id}: ${message}`);
     }
   }
+  if (notSent.length) log(`fetch: #${notSent[0]!.id} not sent (${notSent[0]!.why}); ${notSent.length} document(s) stay discovered for a later run`);
   const result: JobRunResult = {
     ok: failures.length === 0,
     nIn: docs.length,
@@ -83,5 +92,5 @@ export async function runFetch(opts: {
     error: failures.length ? `${failures.length} failed: ${failures.join('; ')}` : null,
   };
   await repo.finishJob(jobRunId, result);
-  return { jobRunId, ...result, failed: failures.length, bytesDownloaded, bytesWritten, skipped: listed.length - docs.length };
+  return { jobRunId, ...result, failed: failures.length, bytesDownloaded, bytesWritten, skipped: listed.length - docs.length, notSent: notSent.length };
 }

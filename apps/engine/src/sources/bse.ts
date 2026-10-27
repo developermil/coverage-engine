@@ -3,6 +3,7 @@ import { type Classifier, RuleClassifier } from '../classify/rules.ts';
 import type { StockIds } from '../watchlist/ids.ts';
 import { intervalMs, loadSourcesConfig, type SourcesConfig } from '../config/sources.ts';
 import { ixbrlToInstance } from '../xbrl/ixbrl.ts';
+import { activeBseBudget } from './bse-budget.ts';
 import { HttpError, PoliteClient, type PoliteClientOptions } from './http.ts';
 import type { FilingRef, FilingSource, Stock } from './types.ts';
 
@@ -38,6 +39,8 @@ export function bseClient(
     ...over,
     // D90: with BSE off a stage should not get here; if one does, its request is refused before sending (cap 0)
     ...(!cfg.enabled && { maxRequests: { ...over.maxRequests, 'api.bseindia.com': 0, 'www.bseindia.com': 0 } }),
+    // D92: under the daily budget the first 403 pauses BSE for the day, so no cool-down wait and retry
+    ...(cfg.enabled && activeBseBudget() && { ledger: activeBseBudget()!, cooldown: { hosts: [], ms: 0, maxPerRun: 0 } }),
   });
 }
 

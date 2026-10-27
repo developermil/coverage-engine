@@ -1,7 +1,7 @@
 import { ingestXbrl } from '../metrics/ingest.ts';
 import type { MetricRepo } from '../metrics/repo.ts';
 import type { XbrlQuarter } from '../sources/bse.ts';
-import { SourceBlockedError, SourceCoolingError } from '../sources/http.ts';
+import { RequestCapError, SourceBlockedError, SourceCoolingError } from '../sources/http.ts';
 import { parseResultsXbrl } from '../xbrl/parse.ts';
 import type { JobLog, StageReport } from './job-log.ts';
 
@@ -78,11 +78,13 @@ export async function runXbrlFetch(opts: {
   maxBseLists?: number;
   /** Only the first N filings (stock + quarter) of the pending list; the rest stay pending, untouched (capped live runs). */
   first?: number;
+  /** D92 (serve sweep): only filings filed at or after this; older pending ones (the B-20 history) are left alone. */
+  filedSince?: Date;
   log?: (m: string) => void;
 }): Promise<XbrlFetchReport> {
   const { repo, metrics, bse, maxBseLists = MAX_BSE_LISTS, log = console.warn } = opts;
   const jobRunId = await repo.startJob('xbrl');
-  const pending = await repo.listXbrlPending();
+  const pending = (await repo.listXbrlPending()).filter((d) => !opts.filedSince || d.filedAt >= opts.filedSince);
   const filingKey = (d: XbrlDoc) => `${d.stockId}|${quarterEndBefore(d.filedAt)}`;
   const firstKeys = [...new Set(pending.map(filingKey))].slice(0, opts.first ?? Infinity);
   const docs = pending.filter((d) => firstKeys.includes(filingKey(d)));
@@ -94,6 +96,7 @@ export async function runXbrlFetch(opts: {
   let skipped = 0;
   let rows = 0;
   let stop: unknown;
+  let capped: string | null = null; // D92: a cap refused a request (nothing sent): the run ends, the rest stays pending
 
   // a quarter whose xbrl metrics are already stored (an earlier doc of the same filing) needs no request
   for (const d of docs) {
@@ -142,6 +145,10 @@ export async function runXbrlFetch(opts: {
         skipped++;
       }
     } catch (err) {
+      if (err instanceof RequestCapError) {
+        capped = message(err);
+        break;
+      }
       await mark('failed', message(err));
       failures.push(`${name} #${doc.id}: ${message(err)}`);
       if (isStop(err)) {
@@ -150,6 +157,7 @@ export async function runXbrlFetch(opts: {
       }
     }
   }
+  if (capped) log(`xbrl: stopped, ${capped}; ${new Set(docs.filter((d) => !outcomes.has(filingKey(d))).map(filingKey)).size} filing(s) stay pending`);
 
   if (stop && !failures.length) failures.push(message(stop));
   const result = { ok: failures.length === 0, nIn: docs.length, nOut, error: failures.length ? `${failures.length} failed: ${failures.join('; ')}` : null };

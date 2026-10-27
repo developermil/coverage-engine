@@ -1,6 +1,12 @@
 # Enabled sources, rate limits and User-Agent (spec §7). Rates are req/s; CLAUDE.md caps every source at 0.5.
 bse:
-  enabled: false # D90: off for the NSE-only shadow run (BSE blocked us 26 Oct 20:50 UTC); Milind turns it on. Each BSE step logs one line and is skipped
+  enabled: true # D92: on for the shadow run, under the daily caps below (D90: false = every BSE step logs one line and is skipped)
+  # D92 budgeted mode: hard caps per IST day shared by every job and command (counted in Postgres, bse_request); a request over
+  # a cap is not sent; the first 403 pauses BSE for the rest of the IST day. 05:30 sweep: cross-check + XBRL of new results
+  # filings + BSE document fetches; 07:30 bhavcopy: the price file; 12:30 / 18:30 discovers: NSE only
+  daily_api_cap: 12
+  daily_www_cap: 40
+  sweep_crosscheck_max_api: 5
   rps: 0.5 # default for any BSE host not listed below
   user_agent: "coverage-engine/0.1 (equity research filings monitor; <=0.5 req/s)"
   hosts:

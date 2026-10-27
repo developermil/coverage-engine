@@ -1,4 +1,5 @@
 import type { MetricRow } from '../metrics/repo.ts';
+import type { QualRow } from '../signals/merge.ts';
 import { MemoryJobLog } from './job-log.ts';
 import type { NewSignal, SignalAnalysis, SignalsRepo } from './signals.ts';
 
@@ -36,6 +37,15 @@ export class MemorySignalsRepo extends MemoryJobLog implements SignalsRepo {
   async clearMismatch(docId: number): Promise<boolean> {
     if (!this.docErrors.get(docId)?.startsWith('stock_mismatch')) return false;
     return this.docErrors.delete(docId);
+  }
+  /** Stored qual rows the D91 merge reads (only what a test sets). */
+  readonly qual: (QualRow & { dupOfId: number | null })[] = [];
+
+  async listQual() {
+    return this.qual.map((r) => ({ ...r }));
+  }
+  async setSignalDupOf(changes: { id: number; dupOfId: number | null }[]): Promise<void> {
+    for (const c of changes) this.qual.find((r) => r.id === c.id)!.dupOfId = c.dupOfId;
   }
   async insertSignals(rows: NewSignal[]): Promise<number> {
     const fresh = rows.filter((r) => !this.rows.some((x) => x.dedupeKey === r.dedupeKey));

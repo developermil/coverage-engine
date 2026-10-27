@@ -348,11 +348,12 @@
   req: [R1, R13, G1-goal]
   spec: "§1, D7, D74"
   deliverable: bounded concurrency per source, batch DB writes, timings in job_run; 8-quarter metric backfill for the 50 pilot stocks (`ce backfill-history`, D74; history needed by rev_accel and YoY rules)
-  done_when: "Full daily cycle on the 50 pilot stocks (non-results day, warm cache) ≤ 60 min wall, per-source rate limit never exceeded (asserted from logs); ≥ 45/50 pilot stocks have ≥ 8 quarters of XBRL metrics (bank/NBFC/insurer parsers)"   # D74 (was: "Full daily cycle on 200 stocks (non-results day, warm cache) ≤ 60 min wall, per-source rate limit never exceeded (asserted from logs); ≥ 190/200 non-financial stocks have ≥ 8 quarters of metrics")
+  done_when: "Full daily cycle on the 50 pilot stocks (non-results day, warm cache) ≤ 60 min wall, per-source rate limit never exceeded (asserted from logs); ≥ 40 of the 42 pilot stocks that can reach 8 quarters with today's sources have ≥ 8 quarters of XBRL metrics (bank/NBFC/insurer parsers; the 10 that cannot are listed in D94)"   # D94 (was, D74: "... ≥ 45/50 pilot stocks have ≥ 8 quarters of XBRL metrics ..."); D74 (was: "Full daily cycle on 200 stocks (non-results day, warm cache) ≤ 60 min wall, per-source rate limit never exceeded (asserted from logs); ≥ 190/200 non-financial stocks have ≥ 8 quarters of metrics")
   if_fails: split stocks into 2 shifts
   depends: [B-17]
   # 27 Oct night (D82): ≥ 8 quarters 0/50 (backfill-1: 45 ingested, 25 failed 404, 8 skipped; backfill-2 blocked). Clause open.
   # D82 (g): with today's sources at most 42 of 52 can reach 8 quarters (insurers lack Dec 2024; 3 listed in 2025; MCX).
+  # D94 (27 Oct, Milind): restated to ≥ 40 of the 42 reachable; not reachable: GICRE, HDFCLIFE, ICICIGI, ICICILIFE, LICI, SBILIFE, GROWW, ICICIAMC, TATACAP, MCX.
 
 - id: B-21
   title: 5-day shadow run + miss audit
@@ -362,6 +363,7 @@
   spec: "G3"
   deliverable: audit script comparing system documents vs. manual BSE check for 20 random stocks; handoff G3
   done_when: "0 missed RESULTS/TRANSCRIPT/AR filings across 5 days for audited stocks; cards/day within 3–15 on ≥ 4 of 5 days"
+  # D95: Milind shortened the shadow run to 2 weekdays (Wed 28, Thu 29 Oct 2026) on 25 Oct; the cards/day clause for 2 days is open. D92: BSE under daily caps.
   if_fails: root-cause each miss → regression test → rerun 2 days
   depends: [B-20, B-18]
   gate_after: G3
@@ -479,6 +481,7 @@
   depends: [B-04, B-09]
   # D83 (27 Oct night): "≤ 10 api per run" PASSED (10; 5 + 5); "0 missed on the 5-stock sample" PASSED (0/5, 26 Oct);
   # "3 runs ≥ 60 min apart, 0 blocks" NOT passed as written: 2 BSE discover runs ≥ 60 min apart with 0 blocks, then api.bseindia.com blocked the backfill-2 step. Milind decides.
+  # D95 (27 Oct, Milind): NOT passed. Re-tested during the shadow run under the D92 BSE budget (ce shadow-report).
 
 - id: B-32
   title: Batch API in the nightly sweep

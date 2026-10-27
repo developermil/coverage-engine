@@ -1,10 +1,11 @@
 import type { PrismaClient } from '@ce/db';
 import { SCORE_WINDOW_DAYS } from '../signals/score.ts';
+import { PrismaBseRequestStore } from '../sources/prisma-bse-request-store.ts';
 import { linkOnlyReason } from '../stages/link-fetch.ts';
 import type { SignalRow } from './build.ts';
 import type { DigestFooter } from './digest-json.ts';
 
-type Db = Pick<PrismaClient, 'signal' | 'document' | 'analysis' | 'jobRun' | 'stock' | 'metric' | 'llmSpendDaily'>;
+type Db = Pick<PrismaClient, 'signal' | 'document' | 'analysis' | 'jobRun' | 'stock' | 'metric' | 'llmSpendDaily' | 'bseRequest' | '$transaction'>;
 const DAY = 86_400_000;
 const ymd = (d: Date) => d.toISOString().slice(0, 10);
 const docLabel = (d: { docType: string; filedAt: Date; stock: { nseSymbol: string | null; bseCode: string | null } }) =>
@@ -16,14 +17,15 @@ const docLabel = (d: { docType: string; filedAt: Date; stock: { nseSymbol: strin
  */
 export async function loadDigestData(
   db: Db,
-  o: { forDate: string; now: Date; capInr: number; skippedPrompts: string[]; staleDays: number },
+  o: { forDate: string; now: Date; capInr: number; skippedPrompts: string[]; staleDays: number; bseCaps?: { api: number; www: number } | null },
 ): Promise<{ signals: SignalRow[]; footer: DigestFooter }> {
   const dayAgo = new Date(o.now.getTime() - DAY);
   const rows = await db.signal.findMany({
-    where: { detectedAt: { gte: new Date(o.now.getTime() - SCORE_WINDOW_DAYS * DAY), lte: o.now } },
-    include: { stock: true },
+    where: { detectedAt: { gte: new Date(o.now.getTime() - SCORE_WINDOW_DAYS * DAY), lte: o.now }, dupOfId: null }, // D91: merged rows are not scored
+    include: { stock: true, dups: { select: { evidence: true } } },
     orderBy: { id: 'asc' },
   });
+  const docOf = (e: unknown) => ((e ?? {}) as { doc_id?: unknown }).doc_id ?? null;
   const signals = rows.map((s): SignalRow => {
     const payload = (s.payload ?? {}) as Record<string, unknown>;
     const ev = (s.evidence ?? {}) as Record<string, unknown>; // evidence.model_quote is never read (D38)
@@ -38,6 +40,7 @@ export async function loadDigestData(
       page: typeof ev.page === 'number' ? ev.page : null,
       quote: typeof ev.quote === 'string' ? ev.quote : null,
       detectedAt: s.detectedAt,
+      ...(s.dups.length && { filings: new Set([s.evidence, ...s.dups.map((d) => d.evidence)].map(docOf)).size }),
     };
   });
 
@@ -54,6 +57,7 @@ export async function loadDigestData(
   const backlog = await db.document.count({ where: { status: 'extracted', extraction: { needsOcr: false }, OR: [{ linkStatus: null }, { linkStatus: { not: 'fetched' } }] } });
   const jobs = await db.jobRun.findMany({ where: { ok: false, startedAt: { gte: dayAgo, lte: o.now } }, orderBy: { id: 'asc' } });
   const spend = await db.llmSpendDaily.findUnique({ where: { date: new Date(`${o.forDate}T00:00:00Z`) } });
+  const bse = o.bseCaps ? await new PrismaBseRequestStore(db).usage(o.forDate) : null;
 
   const staleBefore = new Date(new Date(`${o.forDate}T00:00:00Z`).getTime() - o.staleDays * DAY);
   const staleStocks: DigestFooter['staleStocks'] = [];
@@ -80,6 +84,7 @@ export async function loadDigestData(
       staleStocks,
       backlog,
       skippedPrompts: o.skippedPrompts,
+      ...(bse && o.bseCaps && { bse: { date: o.forDate, api: bse.api, apiCap: o.bseCaps.api, www: bse.www, wwwCap: o.bseCaps.www, paused: bse.blockedAt !== null } }),
     },
   };
 }

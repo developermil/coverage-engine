@@ -1,0 +1,115 @@
+{
+  "source": "ce_nse26: four pairs merged by the bare page rule (same type, page and quarter, two filings) that state different facts (AUBANK 75/380, SBIFUNDS 302/410, ICICILIFE 339/187, UNIONBANK 1981/2342), and AXISBANK 466/364 (same fact, overlap 0.29, left unmerged); stockId = symbol",
+  "rows": [
+    {
+      "id": 75,
+      "ruleId": "mgmt_change",
+      "severity": 2,
+      "page": 15,
+      "quote": "Approval of MD-tenure extension for three years",
+      "docId": 255,
+      "docType": "INVESTOR_PPT",
+      "filedAt": "2026-09-24T17:35:33+00:00",
+      "stockId": "AUBANK"
+    },
+    {
+      "id": 187,
+      "ruleId": "mgmt_change",
+      "severity": 3,
+      "page": 1,
+      "quote": "noted the resignation of Mr. Anup Bagchi as Managing Director and Chief Executive Officer, with effect from close of business hours on Tuesday, October 13, 2026.",
+      "docId": 1235,
+      "docType": "RESULTS",
+      "filedAt": "2026-10-02T11:29:20+00:00",
+      "stockId": "ICICILIFE"
+    },
+    {
+      "id": 302,
+      "ruleId": "mgmt_change",
+      "severity": 1,
+      "page": 1,
+      "quote": "the Postal Ballot Notice for seeking approval of members for appointment of Mr. Giridhar Sanjeevi as the Independent Director of the Company.",
+      "docId": 61,
+      "docType": "RESULTS",
+      "filedAt": "2026-10-23T12:07:57+00:00",
+      "stockId": "SBIFUNDS"
+    },
+    {
+      "id": 339,
+      "ruleId": "mgmt_change",
+      "severity": 1,
+      "page": 1,
+      "quote": "upon appointment as an Additional Director effective October 14, 2026, Mr. Sidharatha Mishra shall cease to be a Senior Management Personnel, from the said date.",
+      "docId": 1229,
+      "docType": "RESULTS",
+      "filedAt": "2026-10-13T07:48:24+00:00",
+      "stockId": "ICICILIFE"
+    },
+    {
+      "id": 364,
+      "ruleId": "demand_inflection",
+      "severity": 3,
+      "page": 5,
+      "quote": "SME book remains well diversified across geographies and sectors, grew 3% QOQ and 25% YOY to `1,51,619 crores. Corporate loan book grew 5% QOQ and 38% YOY.",
+      "docId": 362,
+      "docType": "INVESTOR_PPT",
+      "filedAt": "2026-07-18T06:07:39+00:00",
+      "stockId": "AXISBANK"
+    },
+    {
+      "id": 380,
+      "ruleId": "mgmt_change",
+      "severity": 3,
+      "page": 15,
+      "quote": "Added 3 new independent directors in FY26",
+      "docId": 256,
+      "docType": "INVESTOR_PPT",
+      "filedAt": "2026-09-24T11:51:52+00:00",
+      "stockId": "AUBANK"
+    },
+    {
+      "id": 410,
+      "ruleId": "mgmt_change",
+      "severity": 2,
+      "page": 1,
+      "quote": "approved appointment of Mr. R.S. Srinivas Jain as the Joint Chief Executive Officer and Key Managerial Personnel of the Company w.e.f. October 13, 2026.",
+      "docId": 2257,
+      "docType": "RESULTS",
+      "filedAt": "2026-10-13T14:49:29+00:00",
+      "stockId": "SBIFUNDS"
+    },
+    {
+      "id": 466,
+      "ruleId": "demand_inflection",
+      "severity": 3,
+      "page": 5,
+      "quote": "SME loans up 25% YOY and 3% QOQ, Corporate loans up 38% YOY and 5% QOQ of which Mid-Corporate (MC) up 27% YOY and 10% QOQ",
+      "docId": 361,
+      "docType": "INVESTOR_PPT",
+      "filedAt": "2026-07-18T07:51:52+00:00",
+      "stockId": "AXISBANK"
+    },
+    {
+      "id": 1981,
+      "ruleId": "tone_shift",
+      "severity": 2,
+      "page": 10,
+      "quote": "Strong Asset Quality Underpinned by Lower NPAs and High Provision Coverage",
+      "docId": 2504,
+      "docType": "INVESTOR_PPT",
+      "filedAt": "2026-08-21T05:50:03+00:00",
+      "stockId": "UNIONBANK"
+    },
+    {
+      "id": 2342,
+      "ruleId": "tone_shift",
+      "severity": 2,
+      "page": 10,
+      "quote": "Global Deposits 12,39,933 12,34,621 12,22,856 13,06,891 12,83,366 3.50 -1.80",
+      "docId": 2515,
+      "docType": "INVESTOR_PPT",
+      "filedAt": "2026-07-15T07:24:33+00:00",
+      "stockId": "UNIONBANK"
+    }
+  ]
+}

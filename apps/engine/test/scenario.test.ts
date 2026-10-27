@@ -162,6 +162,29 @@ describe('scenario cache: (stock, sorted signal ids, prompt@version, model)', ()
   });
 });
 
+describe('a budget stop still serves cached scenarios (session 28)', () => {
+  const sigs = scenarioTargets(SAMPLE, NOW, { cardThreshold: 4, symbols: ['HDFCBANK'] })[0]!;
+  const fresh = { ...sigs, signals: [...sigs.signals, { ...sigs.signals[0]!, id: 9 }] }; // another signal set: not cached
+
+  it('a stop on one call: the stocks after it still get their cached output, 0 calls', async () => {
+    const repo = new MemoryScenarioRepo();
+    await runScenarios({ targets: [sigs], llm: new FakeLLMClient(() => out([5, 6, 7])), prompt, repo, settings, capInr: 30, log: () => {} });
+    const broke = { modelFor: () => 'claude-sonnet-5-5', completeJson: async () => { throw new LlmBudgetError('LLM budget reached'); } };
+    const r = await runScenarios({ targets: [fresh, sigs], llm: broke, prompt, repo, settings, capInr: 30, log: () => {} });
+    expect(r.stopped).toMatch(/budget reached/);
+    expect([r.results.map((x) => x.kind), r.calls]).toEqual([['not_run', 'cached'], 0]);
+  });
+
+  it('a worst case over the cap: no call sent, cached ones still served', async () => {
+    const repo = new MemoryScenarioRepo();
+    const llm = new FakeLLMClient(() => out([5, 6, 7]));
+    await runScenarios({ targets: [sigs], llm, prompt, repo, settings, capInr: 30, log: () => {} });
+    const r = await runScenarios({ targets: [sigs, fresh], llm, prompt, repo, settings, capInr: 0.01, log: () => {} });
+    expect(r.stopped).toMatch(/no call sent/);
+    expect([r.results.map((x) => x.kind), llm.calls]).toEqual([['cached', 'not_run'], 1]);
+  });
+});
+
 describe('digest card with a scenario (spec §6)', () => {
   it('bull/base/bear table citing the card signal numbers, what to check next, disclaimer; DigestJSON valid; 600 px', async () => {
     const d = buildDigest({ forDate: '2026-10-26', now: NOW, signals: SAMPLE, footer, ...loadDigestSettings() });

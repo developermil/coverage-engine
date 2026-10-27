@@ -4,7 +4,8 @@ import type { LlmSettings } from '../config/settings.ts';
 /** `llm_spend_daily` (spec §3), keyed by IST date YYYY-MM-DD. */
 export interface SpendRepo {
   spentInr(date: string): Promise<number>;
-  addInr(date: string, inr: number): Promise<void>;
+  /** `capInr`: the day total the call was checked against; the day keeps the largest (doctor I4 compares with it). */
+  addInr(date: string, inr: number, capInr?: number): Promise<void>;
 }
 
 export const istDate = (d: Date) => new Date(d.getTime() + 330 * 60_000).toISOString().slice(0, 10);
@@ -60,13 +61,15 @@ export function worstCaseInr(settings: LlmSettings, model: string, inputBytes: n
 
 export class MemorySpendRepo implements SpendRepo {
   readonly days = new Map<string, number>();
+  readonly caps = new Map<string, number>();
 
   async spentInr(date: string) {
     return this.days.get(date) ?? 0;
   }
 
-  async addInr(date: string, inr: number) {
+  async addInr(date: string, inr: number, capInr?: number) {
     this.days.set(date, (this.days.get(date) ?? 0) + inr);
+    if (capInr !== undefined) this.caps.set(date, Math.max(this.caps.get(date) ?? 0, capInr));
   }
 }
 
@@ -82,9 +85,10 @@ export class PrismaSpendRepo implements SpendRepo {
     return row ? Number(row.costInr) : 0;
   }
 
-  async addInr(date: string, inr: number) {
+  async addInr(date: string, inr: number, capInr?: number) {
     const d = new Date(`${date}T00:00:00Z`);
-    await this.db.llmSpendDaily.upsert({ where: { date: d }, create: { date: d, costInr: inr }, update: { costInr: { increment: inr } } });
+    const row = await this.db.llmSpendDaily.upsert({ where: { date: d }, create: { date: d, costInr: inr, capInr }, update: { costInr: { increment: inr } } });
+    if (capInr !== undefined && (row.capInr === null || Number(row.capInr) < capInr)) await this.db.llmSpendDaily.update({ where: { date: d }, data: { capInr } });
   }
 }
 
@@ -104,8 +108,10 @@ export class RunSpendRepo implements SpendRepo {
     return this.spent;
   }
 
-  async addInr(date: string, inr: number) {
+  /** A run cap allows the day's other spend plus the cap, so that day total is what is recorded. */
+  async addInr(date: string, inr: number, capInr?: number) {
+    const other = (await this.day.spentInr(date)) - this.spent;
     this.spent += inr;
-    await this.day.addInr(date, inr);
+    await this.day.addInr(date, inr, capInr === undefined ? undefined : other + capInr);
   }
 }

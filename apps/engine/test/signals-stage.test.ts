@@ -80,3 +80,21 @@ describe('signals stage (B-16c)', () => {
     expect(repo.rows.filter((x) => x.kind === 'qual').map((x) => x.ruleId)).toEqual(['demand_inflection', 'tone_shift']);
   });
 });
+
+describe('signals stage: same fact from two filings is merged before scoring (D91)', () => {
+  it('marks the duplicate dup_of the kept row, counts the merge, and a re-run changes nothing', async () => {
+    const repo = new MemorySignalsRepo();
+    const q = 'while we said 170 to 180 basis points in the previous earnings call, we feel now we could land up more with 150 to 160 basis points on credit cost.';
+    const base = { stockId: 1, ruleId: 'guidance_up', severity: 4, page: 10, quote: q, docType: 'TRANSCRIPT' };
+    repo.qual.push(
+      { ...base, id: 144, docId: 1356, filedAt: new Date('2026-07-31T08:13:45Z'), dupOfId: null },
+      { ...base, id: 158, docId: 1357, filedAt: new Date('2026-07-31T07:37:08Z'), dupOfId: null },
+      { ...base, id: 200, docId: 1357, page: 3, quote: 'other words entirely', filedAt: new Date('2026-07-31T07:37:08Z'), dupOfId: null },
+    );
+    const r1 = await runSignals({ repo, config: cfg, log: () => {} });
+    expect([r1.merged, r1.mergedStocks]).toEqual([1, { 1: 1 }]);
+    expect(repo.qual.map((r) => [r.id, r.dupOfId])).toEqual([[144, 158], [158, null], [200, null]]);
+    const r2 = await runSignals({ repo, config: cfg, log: () => {} });
+    expect(r2.merged).toBe(0);
+  });
+});

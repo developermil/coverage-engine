@@ -1,0 +1,93 @@
+{
+  "source": "ce_nse26 signal rows 144-147 (doc 1356) and 158-161 (doc 1357): the IDFCFIRSTB Q1FY27 transcript filed twice on NSE, same extracted text",
+  "rows": [
+    {
+      "id": 144,
+      "stockId": 1,
+      "ruleId": "guidance_up",
+      "severity": 4,
+      "page": 10,
+      "quote": "while we said 170 to 180 basis points in the previous earnings call, we feel now we could land up more with 150 to 160 basis points on credit cost.",
+      "docId": 1356,
+      "docType": "TRANSCRIPT",
+      "filedAt": "2026-07-31T08:13:45Z"
+    },
+    {
+      "id": 145,
+      "stockId": 1,
+      "ruleId": "guidance_up",
+      "severity": 3,
+      "page": 9,
+      "quote": "hopefully for the year itself, we should be able to post 1% is our belief as far as our eyes can see. So that's a bit of an upgrade.",
+      "docId": 1356,
+      "docType": "TRANSCRIPT",
+      "filedAt": "2026-07-31T08:13:45Z"
+    },
+    {
+      "id": 146,
+      "stockId": 1,
+      "ruleId": "guidance_up",
+      "severity": 2,
+      "page": 10,
+      "quote": "we had guided for a 5.75% margin, and we have come at 5.9% if we adjust for income tax refund. But now for the year, our expectation is that we could hit margin closer to 5.8%.",
+      "docId": 1356,
+      "docType": "TRANSCRIPT",
+      "filedAt": "2026-07-31T08:13:45Z"
+    },
+    {
+      "id": 147,
+      "stockId": 1,
+      "ruleId": "tone_shift",
+      "severity": 3,
+      "page": 8,
+      "quote": "We believe it will start materially moving down year-on-year now because it's all in the base case now.",
+      "docId": 1356,
+      "docType": "TRANSCRIPT",
+      "filedAt": "2026-07-31T08:13:45Z"
+    },
+    {
+      "id": 158,
+      "stockId": 1,
+      "ruleId": "guidance_up",
+      "severity": 4,
+      "page": 10,
+      "quote": "while we said 170 to 180 basis points in the previous earnings call, we feel now we could land up more with 150 to 160 basis points on credit cost.",
+      "docId": 1357,
+      "docType": "TRANSCRIPT",
+      "filedAt": "2026-07-31T07:37:08Z"
+    },
+    {
+      "id": 159,
+      "stockId": 1,
+      "ruleId": "guidance_up",
+      "severity": 3,
+      "page": 10,
+      "quote": "now for the year, our expectation is that we could hit margin closer to 5.8%. So in that sense, we now feel that margin could improve from 5.75% to 5.8%.",
+      "docId": 1357,
+      "docType": "TRANSCRIPT",
+      "filedAt": "2026-07-31T07:37:08Z"
+    },
+    {
+      "id": 160,
+      "stockId": 1,
+      "ruleId": "guidance_up",
+      "severity": 4,
+      "page": 9,
+      "quote": "at least by this year, in fact, not just by the year ending, but hopefully for the year itself, we should be able to post 1% is our belief as far as our eyes can see.",
+      "docId": 1357,
+      "docType": "TRANSCRIPT",
+      "filedAt": "2026-07-31T07:37:08Z"
+    },
+    {
+      "id": 161,
+      "stockId": 1,
+      "ruleId": "demand_inflection",
+      "severity": 3,
+      "page": 14,
+      "quote": "we feel that we could end up or target a book increase of 15% on a Y-o-Y basis.",
+      "docId": 1357,
+      "docType": "TRANSCRIPT",
+      "filedAt": "2026-07-31T07:37:08Z"
+    }
+  ]
+}

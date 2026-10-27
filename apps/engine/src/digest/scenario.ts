@@ -198,8 +198,20 @@ export async function runScenarios(o: {
   }
   const report: ScenarioRunReport = { results: [], reserveInr, calls: 0, costInr: 0 };
   const notRun = (from: number) => o.targets.slice(from).map((t) => ({ symbol: t.stock.symbol, kind: 'not_run' as const }));
+  // after a budget stop each remaining stock still gets its cached output (0 calls); only a new call is not sent
+  const cachedOnly = async (from: number) => {
+    const out: ScenarioRunReport['results'] = [];
+    for (const t of o.targets.slice(from)) {
+      const r = await writeScenario({ llm: noCalls(llm), prompt, repo, stock: t.stock, signals: t.signals, log }).catch((err: unknown) => {
+        if (err instanceof LlmBudgetError) return null;
+        throw err;
+      });
+      out.push(r?.kind === 'cached' ? { symbol: t.stock.symbol, kind: 'cached', output: r.output } : { symbol: t.stock.symbol, kind: 'not_run' });
+    }
+    return out;
+  };
   if (o.dryRun) return { ...report, results: notRun(0) };
-  if (reserveInr > o.capInr) return { ...report, results: notRun(0), stopped: `worst case ₹${reserveInr.toFixed(2)} > cap ₹${o.capInr}; no call sent` };
+  if (reserveInr > o.capInr) return { ...report, results: await cachedOnly(0), stopped: `worst case ₹${reserveInr.toFixed(2)} > cap ₹${o.capInr}; no call sent` };
   for (const [i, t] of o.targets.entries()) {
     try {
       const r = await writeScenario({ llm, prompt, repo, stock: t.stock, signals: t.signals, log });
@@ -209,12 +221,20 @@ export async function runScenarios(o: {
     } catch (err) {
       if (!(err instanceof LlmBudgetError)) throw err;
       report.stopped = err.message;
-      report.results.push(...notRun(i));
+      report.results.push({ symbol: t.stock.symbol, kind: 'not_run' }, ...(await cachedOnly(i + 1)));
       break;
     }
   }
   return report;
 }
+
+/** An LLM client that refuses every call as over budget: used to read only the cache once the budget has stopped a run. */
+const noCalls = (llm: LLMClient): LLMClient => ({
+  modelFor: (tier) => llm.modelFor(tier),
+  completeJson: async () => {
+    throw new LlmBudgetError('budget stopped this run; cached output only');
+  },
+});
 
 /** The digest with each card's scenario and what-to-check filled from `bySymbol` (cards without one keep null). */
 export function withScenarios(digest: DigestJSON, bySymbol: Map<string, ScenarioOutput>): DigestJSON {

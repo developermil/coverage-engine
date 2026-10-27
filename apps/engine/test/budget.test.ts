@@ -4,7 +4,7 @@ import { MemoryAnalysisRepo } from '../src/analyse/analyse.ts';
 import { budgetFor, loadLlmSettings } from '../src/config/settings.ts';
 import { AnthropicLLMClient, type CreateMessage } from '../src/llm/anthropic.ts';
 import { parsePrompt } from '../src/llm/prompt.ts';
-import { MemorySpendRepo } from '../src/llm/spend.ts';
+import { MemorySpendRepo, RunSpendRepo } from '../src/llm/spend.ts';
 import { LlmFatalError } from '../src/llm/types.ts';
 import type { DocType } from '../src/sources/types.ts';
 import { runAnalyse } from '../src/stages/analyse.ts';
@@ -126,3 +126,31 @@ describe('budget guard + priority queue (B-14, I4 / F4)', () => {
     expect(budgetFor(settings, true)).toBe(settings.budget_inr_backfill);
   });
 });
+
+describe('the cap in force is recorded with each day’s spend (session 28, doctor I4)', () => {
+  it('a call records the cap it was checked against; the day keeps the largest', async () => {
+    const spend = new MemorySpendRepo();
+    const call = (cap: number) => new AnthropicLLMClient({ settings: { ...settings, budget_inr_daily: cap }, spend, create: async () => reply(), now: NOW, log: () => {} });
+    const repo = new MemoryAnalyseStageRepo();
+    repo.add({ sha256: 'a'.repeat(64), docType: 'RESULTS', stock, pages: ['p'] });
+    await runAnalyse({ prompts: [PROMPT], llm: call(2300), repo, analyses: new MemoryAnalysisRepo(), log: () => {} });
+    expect(spend.caps.get(DAY)).toBe(2300);
+    await spend.addInr(DAY, 1, 200);
+    expect(spend.caps.get(DAY)).toBe(2300);
+  });
+
+  it('a per-run cap is recorded as the day total it allows: the day’s other spend + the run cap', async () => {
+    const day = new MemorySpendRepo();
+    await day.addInr(DAY, 1194.86, 2300);
+    const run = new RunSpendRepo(day);
+    await run.addInr(DAY, 10, 200);
+    await run.addInr(DAY, 20, 200);
+    expect(day.caps.get(DAY)).toBe(2300);
+    const fresh = new MemorySpendRepo();
+    await fresh.addInr(DAY, 150, 200);
+    const run2 = new RunSpendRepo(fresh);
+    await run2.addInr(DAY, 40, 200);
+    expect(fresh.caps.get(DAY)).toBe(350); // ₹150 before the run + its ₹200
+  });
+});
+
