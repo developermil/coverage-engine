@@ -82,9 +82,14 @@ export const normaliseForKey = (s: string) => Array.from(s, normaliseChar).join(
 const BR = /<\/?br\s*\/?>/giu;
 /** A hyphen then a line break in the PDF, which the model often copies as "tech- led": joined on both sides. */
 const HYPHEN_BREAK = /(?<=\p{L})[-‐‑]\s+(?=\p{L})/gu;
+/**
+ * S36: for matching, any hyphen inside a word reads as nothing, with or without a line break after it, so a real hyphen
+ * the PDF breaks the line at ("year-\non-year") reads the same as the quote's "year-on-year" (D100 joined the page only).
+ */
+const HYPHEN_IN_WORD = /(?<=\p{L})[-‐‑‒–—―−]\s*(?=\p{L}|$)/uy;
 const SPANS: [RegExp, string][] = [
   [new RegExp(BR.source, 'iuy'), ''],
-  [new RegExp(HYPHEN_BREAK.source, 'uy'), ''],
+  [HYPHEN_IN_WORD, ''],
   [/(?:₹|(?<![\p{L}\p{N}])(?:rs\.?|inr)(?=\s*\d))/iuy, '₹'],
 ];
 
@@ -112,7 +117,7 @@ function normaliseWithMap(s: string): { text: string; from: number[] } {
   return { text, from };
 }
 
-/** Compare text as it reads, not as the PDF lays it out: case, Unicode forms, quote/dash/₹ variants, <br>, hyphenated line breaks and whitespace are ignored. */
+/** Compare text as it reads, not as the PDF lays it out: case, Unicode forms, quote/dash/₹ variants, <br>, hyphens inside words and whitespace are ignored. */
 export const normaliseForMatch = (s: string) => normaliseWithMap(s).text;
 
 const NEGATIONS = new Set(['not', 'no', 'nor', 'never', 'neither', 'none', 'nil', 'without', 'cannot']);
