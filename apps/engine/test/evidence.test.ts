@@ -159,6 +159,20 @@ describe('quote normalisation (D99 item 1, D100)', () => {
     expect(r.kept[0]!.evidence_quote).not.toContain('</br>');
   });
 
+  // S36: the 5 rows doctor I3 failed on the VM after D100 (ce_nse26 stored quotes, page text excerpts). A real hyphen
+  // that falls at a line break ("year-\non-year") was joined on the page only, so the quote's "year-on-year" no longer read the same.
+  const I3_ROWS: [string, string, string][] = [
+    ['signal 115, doc 272 p.6', ' newer geographies. Gold loan business grew by 130% year-\non-year and 15% quarter-on-quarter to reach INR4,500 crores.\nWe initiated', 'Gold loan business grew by 130% year-on-year and 15% quarter-on-quarter to reach INR4,500 crores.'],
+    ['signal 180, doc 1563 p.6', 'g business momentum\nJioBlackRock Broking: Launched self-directed investing platform, featuring introductory zero-\nbrokerage plan across stocks, ETFs, and IPOs**', 'JioBlackRock Broking: Launched self-directed investing platform, featuring introductory zero-'],
+    ['signal 368, doc 459 p.5', 'ments. Accordingly, the company has filed an application to re-\ncategorise the Company into an Unregistered Core Investment Company (C IC) and the same is currently under review by the\nReserve Bank of India (RBI).\n', 'the company has filed an application to re-categorise the Company into an Unregistered Core Investment Company (C IC) and the same is currently under review by the Reserve Bank of India (RBI).'],
+    ['signal 2011, doc 234 p.10', '\n+Protect\nINSURANCE\nJV with LivWell Holdings - tech-\nled, curated life insurance\nproducts\n2026\n', 'JV with LivWell Holdings - tech-led, curated life insurance products'],
+    ['signal 2258, doc 210 p.11', '\nplatform journey -\nformed a JV with\nLivWell Holdings to\nbuild a tech-led, AI-\npowered life\ninsurance business\nReceived', 'formed a JV with LivWell Holdings to build a tech-led, AI-powered life insurance business'],
+  ];
+  it.each(I3_ROWS)('I3 row %s: the stored quote reads the same as its page (exact)', (_, text, quote) => {
+    expect(normaliseForMatch(text)).toContain(normaliseForMatch(quote));
+    expect(verifyQuotes([sig(1, quote)], [text]).kept[0]?.match.ratio).toBe(1);
+  });
+
   it('still rejects a quote that is not in the filing, and a real quote more than ±1 page away', () => {
     const pages = [page, 'Nothing.', 'Nothing.'];
     const r = verifyQuotes([sig(1, 'Our gold loan business grew 60% YoY and we expect it to double.'), sig(3, 'Our gold loan business grew 40% YoY.')], pages);
