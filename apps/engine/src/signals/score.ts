@@ -35,17 +35,21 @@ export const stockScore = (signals: Scored[], now: Date) => {
 export const getsCard = (signals: Scored[], now: Date, cardThreshold: number) =>
   round(stockScore(signals, now)) >= cardThreshold || signals.some((s) => s.severity === 5 && recencyWeight(ageDays(s, now)) > 0);
 
+/** D102 tie-break: the stock's total evidence, Σ severity × recency weight over all its signals inside the window (the pre-D102 score). */
+export const totalEvidence = (signals: Scored[], now: Date) => signals.reduce((sum, s) => sum + weighted(s, now), 0);
+
 /**
- * The one ranking the digest uses (B-15): signals inside the window grouped by stock, stocks that get a card by score desc
- * (ties by symbol), each stock's signals in card order (D102). Scores rounded to 2 decimals.
+ * The one ranking the digest uses (B-15): signals inside the window grouped by stock, stocks that get a card by score desc,
+ * ties by total evidence desc, then newest signal, then symbol (D102); each stock's signals in card order. Scores rounded to 2 decimals.
  */
 export function rankForCards<T extends Scored & { stock: { symbol: string } }>(signals: T[], now: Date, cardThreshold: number): { sigs: T[]; score: number }[] {
   const byStock = new Map<string, T[]>();
   for (const s of signals) if (recencyWeight(ageDays(s, now)) > 0) byStock.set(s.stock.symbol, [...(byStock.get(s.stock.symbol) ?? []), s]);
   return [...byStock.values()]
     .filter((sigs) => getsCard(sigs, now, cardThreshold))
-    .map((sigs) => ({ sigs: cardOrder(sigs, now), score: round(stockScore(sigs, now)) }))
-    .sort((a, b) => b.score - a.score || a.sigs[0]!.stock.symbol.localeCompare(b.sigs[0]!.stock.symbol));
+    .map((sigs) => ({ sigs: cardOrder(sigs, now), score: round(stockScore(sigs, now)), evidence: round(totalEvidence(sigs, now)), newest: Math.max(...sigs.map((s) => s.detectedAt.getTime())) }))
+    .sort((a, b) => b.score - a.score || b.evidence - a.evidence || b.newest - a.newest || a.sigs[0]!.stock.symbol.localeCompare(b.sigs[0]!.stock.symbol))
+    .map(({ sigs, score }) => ({ sigs, score }));
 }
 
 const round = (n: number) => Math.round(n * 100) / 100;

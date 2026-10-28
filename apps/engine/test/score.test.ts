@@ -76,3 +76,22 @@ describe('D102 stock score = top 3 signals by severity × recency weight, at mos
     expect(r!.sigs.map((x) => [x.ruleId, x.severity])).toEqual([['guidance_up', 4], ['tone_shift', 3], ['new_segment', 2], ['tone_shift', 3]]);
   });
 });
+
+describe('D102 tie-break: equal score → total evidence (Σ over all live signals), then newest signal, then symbol', () => {
+  const t = (symbol: string, type: string, severity: number, days = 0) => ({ stock: { symbol }, ruleId: type, severity, detectedAt: ago(days) });
+
+  it('more total evidence wins a tie on the top-3 score', () => {
+    const ranked = rankForCards([t('AAA', 'a', 4), t('ZZZ', 'a', 4), t('ZZZ', 'a', 3)], NOW, 0);
+    expect(ranked.map((r) => [r.sigs[0]!.stock.symbol, r.score])).toEqual([['ZZZ', 4], ['AAA', 4]]);
+  });
+
+  it('equal score and total evidence: the stock with the newest signal wins', () => {
+    const ranked = rankForCards([t('AAA', 'a', 4, 7), t('AAA', 'b', 3, 7), t('ZZZ', 'a', 3), t('ZZZ', 'b', 1, 7)], NOW, 0); // both 3.5 and Σ 3.5
+    expect(ranked.map((r) => [r.sigs[0]!.stock.symbol, r.score])).toEqual([['ZZZ', 3.5], ['AAA', 3.5]]);
+  });
+
+  it('all equal: symbol decides', () => {
+    const ranked = rankForCards([t('ZZZ', 'a', 4), t('AAA', 'a', 4)], NOW, 0);
+    expect(ranked.map((r) => r.sigs[0]!.stock.symbol)).toEqual(['AAA', 'ZZZ']);
+  });
+});
