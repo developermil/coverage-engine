@@ -62,7 +62,7 @@ describe('digest from Postgres (B-16 done_when, offline part)', () => {
     const width = widthProblems(html);
     console.log(`B-16: cards=${cards} (≤ 20; stocks with signals 24) overflow=${digest.overflow.length} failed footer=${failedRows} SQL=${failed} needs_ocr footer=${ocrRows} SQL=${ocr} stale=${footer.staleStocks.length} backlog=${footer.backlog} width problems=${width.length} html bytes=${Buffer.byteLength(html)}`);
     expect(cards).toBeLessThanOrEqual(20);
-    expect(cards).toBe(20);
+    expect(cards).toBe(settings.maxCards); // the cap is reached (24 stocks with signals); D102 cap 10
     expect(failedRows).toBe(Number(failed));
     expect(Number(failed)).toBeGreaterThan(0);
     expect(html).toMatch(new RegExp(`Failed: ${failed}\\b`));
