@@ -98,6 +98,13 @@ describe('ce eval (B-25)', () => {
     expect(llm.calls).toBe(2);
   });
 
+  it('drops a table-row / numbers prediction before scoring, as the signals stage does (D101 R1)', async () => {
+    const table = sig('demand_inflection', 'positive', 1, 'Overseas Advances 888 3,517 6,142 8,106 18,095');
+    const llm = new FakeLLMClient((p) => (p.id === 'results_summary' ? { ...RESULTS_OUT, qual_signals: [...RESULTS_OUT.qual_signals, table] } : TRANSCRIPT_OUT));
+    const r = await runEval({ labels: [LABEL_A, LABEL_B], repo, llm, prompts: PROMPTS, analyses: new MemoryAnalysisRepo(), settings: SETTINGS, log: () => {} });
+    expect([r.tableRows, r.predicted, r.matched, r.evidenceOk]).toEqual([1, 4, 2, 3]);
+  });
+
   it('breaks the scores down per signal type (session-31 step 1)', async () => {
     const r = await runEval({ labels: [LABEL_A, LABEL_B], repo, llm: fake(), prompts: PROMPTS, analyses: new MemoryAnalysisRepo(), settings: SETTINGS, log: () => {} });
     expect(r.perType).toEqual({

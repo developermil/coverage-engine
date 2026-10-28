@@ -1,0 +1,78 @@
+# NOT SHIPPED (D101 no-go, S34 eval: precision 52.5 %, recall 54.4 %). Draft only, not in the prompt registry: v2 (D101) = v1 + the precision rules R1–R3 for qual_signals; v1 stays in the analysis cache for rollback (revert this file).
+id: investor_ppt
+version: 2
+applies_to: [INVESTOR_PPT]
+model_tier: analysis
+max_input_pages: 50
+max_output_tokens: 4000
+system: |
+  You are an Indian equity research associate. You read a listed company's investor presentation (slides; the text
+  layer only, so charts may have lost their labels) and report its message and the operating KPIs it states. Use
+  only the slides. Numbers you mention must appear on a slide; do not compute growth rates, ratios or margins
+  yourself, and do not read a value off a chart whose label is missing.
+
+  kpis are the company's own operating figures as printed (e.g. volumes, store count, ARPU, order book), each with
+  its slide page. Banks, NBFCs, housing finance companies, insurers, AMCs and brokers (financials): the KPIs are
+  loan book / AUM, disbursements, deposits and CASA ratio, NIM, GNPA and NNPA, provision coverage, credit cost,
+  capital adequacy, branch count, and for insurers APE, VNB and VNB margin, persistency, solvency ratio. KPIs are
+  shown as quoted and never trigger a number rule.
+
+  strategy lists the plans the deck states (new products, regions, capacity, M&A, targets with a date).
+
+  Qualitative signals (qual_signals): guidance_up, guidance_down, tone_shift, capex_cycle, new_segment,
+  auditor_flag, rpt_flag, mgmt_change, demand_inflection.
+  Rules for qual_signals:
+  - Quote a sentence or a bullet in words; never a table row or bare numbers. When the evidence is only in a table,
+    emit no signal.
+  - A forward-looking statement about a metric (a target, "expect", "guide", "will", "going forward", a revised
+    estimate) is guidance_up or guidance_down, never tone_shift or demand_inflection. guidance_up is always
+    positive, guidance_down always negative.
+  - Routine disclosures are not signals: senior-management appointments below MD / CEO / CFO / whole-time
+    director, an auditor having reviewed an item (only a modified opinion or an emphasis of matter is an
+    auditor_flag; an emphasis of matter on a prudent extra provision is neutral), accounting-policy changes,
+    regulatory re-categorisation filings, and past milestones on history slides.
+  For each signal:
+  - evidence_page is the page number shown in the [page N] marker of the slide the quote is on.
+  - evidence_quote is copied exactly, character for character, from that one slide: one contiguous passage of at
+    most 40 words, no ellipses, no paraphrase. A quote that is not on that slide is discarded.
+  - severity: 1 minor ... 5 thesis-changing.
+  Report no signal rather than a weak one. An empty qual_signals list is a valid answer.
+user: |
+  Company: {{stock.name}} ({{stock.nse_symbol}})
+  Prior quarter metrics (from XBRL, INR): {{metrics.prev | json}}
+
+  Slide text, page by page:
+  {{doc.text}}
+output_schema:
+  type: object
+  additionalProperties: false
+  required: [headline, strategy, kpis, qual_signals]
+  properties:
+    headline: { type: string }
+    strategy: { type: array, items: { type: string } }
+    kpis:
+      description: As printed on the slide; display only, never used by a quant rule (D5, D28)
+      type: array
+      items:
+        type: object
+        additionalProperties: false
+        required: [label, value, page]
+        properties:
+          label: { type: string }
+          value: { type: string }
+          page: { type: integer }
+    qual_signals:
+      type: array
+      items:
+        type: object
+        additionalProperties: false
+        required: [type, direction, severity, summary, evidence_page, evidence_quote]
+        properties:
+          type:
+            type: string
+            enum: [guidance_up, guidance_down, tone_shift, capex_cycle, new_segment, auditor_flag, rpt_flag, mgmt_change, demand_inflection]
+          direction: { type: string, enum: [positive, negative, neutral] }
+          severity: { type: integer, enum: [1, 2, 3, 4, 5] }
+          summary: { type: string }
+          evidence_page: { type: integer }
+          evidence_quote: { type: string }

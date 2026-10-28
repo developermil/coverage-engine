@@ -29,6 +29,15 @@ export interface NewSignal {
   score: number;
   payload: Record<string, unknown>;
   evidence: { doc_id: number | null; url: string; page: number | null; quote: string | null; model_quote?: string };
+  /** D101: a new qual row of a document already seen keeps the document's first detection, so a re-analysis does not restart its 7-day window. */
+  detectedAt?: Date;
+}
+
+/** D101: a stored qual row by its key, for retiring the rows the latest analysis of its document no longer yields. */
+export interface StoredQualKey {
+  dedupeKey: string;
+  detectedAt: Date;
+  retired: boolean;
 }
 
 export interface SignalsRepo extends JobLog {
@@ -45,7 +54,11 @@ export interface SignalsRepo extends JobLog {
   clearMismatch(docId: number): Promise<boolean>;
   /** Inserts, skipping rows whose dedupeKey exists; returns the number inserted. */
   insertSignals(rows: NewSignal[]): Promise<number>;
-  /** D91: every stored qual signal with its filing (doc type, filed at) and its current dup_of_id. */
+  /** D101: every stored qual row that has a dedupe key (retired or not). */
+  listQualKeys(): Promise<StoredQualKey[]>;
+  /** D101: sets retired_at on the rows with these keys (null brings them back). */
+  setRetired(keys: string[], at: Date | null): Promise<void>;
+  /** D91: every stored qual signal not retired (D101) with its filing (doc type, filed at) and its current dup_of_id. */
   listQual(): Promise<(QualRow & { dupOfId: number | null })[]>;
   setSignalDupOf(changes: { id: number; dupOfId: number | null }[]): Promise<void>;
 }
@@ -59,6 +72,9 @@ export interface SignalsReport extends StageReport {
   flaggedDocs: number;
   /** D88: documents whose older stock_mismatch flag was cleared because page 1 now matches. */
   unflaggedDocs: number;
+  /** D101: stored qual rows retired this run (the latest analysis of their document no longer yields them) and brought back. */
+  retired: number;
+  unretired: number;
   /** D91: qual rows newly marked dup_of another (same fact) this run, in total and per stock id. */
   merged: number;
   mergedStocks: Record<number, number>;
@@ -66,8 +82,10 @@ export interface SignalsReport extends StageReport {
 }
 
 /** D44: keyed on the document's bytes and the quote, not the analysis, so a prompt version bump citing the same passage adds nothing. */
-const qualKey = (a: SignalAnalysis, type: string, quote: string) =>
-  `${a.stockId}:qual:${a.docSha256}:${type}:${createHash('sha1').update(normaliseForKey(quote)).digest('hex')}`;
+const docKey = (a: Pick<SignalAnalysis, 'stockId' | 'docSha256'>) => `${a.stockId}:qual:${a.docSha256}:`;
+const qualKey = (a: SignalAnalysis, type: string, quote: string) => `${docKey(a)}${type}:${createHash('sha1').update(normaliseForKey(quote)).digest('hex')}`;
+/** The document part of a qual dedupe key (stock:qual:sha:). */
+const docKeyOf = (dedupeKey: string) => dedupeKey.split(':').slice(0, 3).join(':') + ':';
 
 /** D5: numbers that trigger quant signals come only from XBRL or values computed from it, never from the LLM. */
 const RULE_METHODS: ReadonlySet<MetricRow['method']> = new Set(['xbrl', 'computed']);
@@ -86,15 +104,22 @@ export async function runSignals(opts: { repo: SignalsRepo; config: SignalsConfi
   const checked = new Set<number>();
   let unflagged = 0;
   const failures: string[] = [];
+  // D101: documents whose latest analyses were all read this run; their stored qual rows these analyses no longer yield are retired
+  const read = new Set<string>();
+  const unread = new Set<string>();
 
   for (const a of await repo.listAnalyses()) {
     const raw = (a.output as { qual_signals?: unknown } | null)?.qual_signals ?? [];
     const parsed = CoreSignalsSchema.safeParse(raw);
     if (!parsed.success) {
       log(`signals: analysis ${a.analysisId}: qual_signals invalid, skipped`);
+      unread.add(docKey(a));
       continue;
     }
-    if (!parsed.data.length) continue;
+    if (!parsed.data.length) {
+      read.add(docKey(a));
+      continue;
+    }
     try {
       const pages = await repo.textByPage(a);
       const mismatch = a.stock ? stockMismatch(pages[0] ?? '', a.stock) : null;
@@ -102,11 +127,12 @@ export async function runSignals(opts: { repo: SignalsRepo; config: SignalsConfi
         log(`signals: doc ${a.docId}: ${mismatch}; ${parsed.data.length} qual signal(s) skipped`);
         if (!flagged.has(a.docId)) await repo.flagDocument(a.docId, mismatch);
         flagged.add(a.docId);
+        unread.add(docKey(a));
         continue;
       }
       if (!checked.has(a.docId) && (await repo.clearMismatch(a.docId))) unflagged++;
       checked.add(a.docId);
-      const v = verifyQuotes(parsed.data, pages);
+      const v = verifyQuotes(parsed.data, pages, { prose: true });
       droppedQual += v.dropped.length;
       for (const d of v.dropped) log(`signals: analysis ${a.analysisId}: qual ${d.signal.type} p.${d.signal.evidence_page} dropped: ${d.reason}`);
       v.kept.forEach((s) =>
@@ -117,11 +143,26 @@ export async function runSignals(opts: { repo: SignalsRepo; config: SignalsConfi
           evidence: { doc_id: a.docId, url: a.url, page: s.evidence_page, quote: s.evidence_quote, ...(s.model_quote && { model_quote: s.model_quote }) }, // D38
         }),
       );
+      read.add(docKey(a));
     } catch (err) {
       failures.push(`analysis ${a.analysisId}: ${err instanceof Error ? err.message : String(err)}`);
+      unread.add(docKey(a));
     }
   }
   const nAnalyses = rows.length;
+
+  // D101: a new row of a document seen before keeps the document's first detection (its 7-day window does not restart)
+  const storedKeys = await repo.listQualKeys();
+  const firstSeen = new Map<string, Date>();
+  for (const k of storedKeys) {
+    const d = docKeyOf(k.dedupeKey);
+    if (!firstSeen.has(d) || k.detectedAt < firstSeen.get(d)!) firstSeen.set(d, k.detectedAt);
+  }
+  const storedSet = new Set(storedKeys.map((k) => k.dedupeKey));
+  for (const r of rows) {
+    const first = firstSeen.get(docKeyOf(r.dedupeKey));
+    if (first && !storedSet.has(r.dedupeKey)) r.detectedAt = first;
+  }
 
   const rules = quantRules(opts.config);
   const stocks = await repo.listStocks();
@@ -141,6 +182,15 @@ export async function runSignals(opts: { repo: SignalsRepo; config: SignalsConfi
   }
 
   const inserted = await repo.insertSignals(rows);
+
+  // D101: retire what the latest analyses of a fully read document no longer yield (a prompt version, R1); bring back what they yield again
+  const yielded = new Set(rows.slice(0, nAnalyses).map((r) => r.dedupeKey));
+  const settled = (k: StoredQualKey) => read.has(docKeyOf(k.dedupeKey)) && !unread.has(docKeyOf(k.dedupeKey));
+  const toRetire = storedKeys.filter((k) => settled(k) && !k.retired && !yielded.has(k.dedupeKey)).map((k) => k.dedupeKey);
+  const toRestore = storedKeys.filter((k) => k.retired && yielded.has(k.dedupeKey)).map((k) => k.dedupeKey);
+  await repo.setRetired(toRetire, new Date());
+  await repo.setRetired(toRestore, null);
+  for (const k of toRetire) log(`signals: qual ${k} retired: the latest analysis of its document no longer yields it`);
 
   // D91: before scoring, one row per fact: the others are marked dup_of it (kept in the table, not scored or shown)
   const stored = await repo.listQual();
@@ -162,5 +212,5 @@ export async function runSignals(opts: { repo: SignalsRepo; config: SignalsConfi
     error: failures.length ? `${failures.length} failed: ${failures.join('; ')}` : null,
   };
   await repo.finishJob(jobRunId, result);
-  return { jobRunId, ...result, inserted, qual: nAnalyses, quant: rows.length - nAnalyses, droppedQual, flaggedDocs: flagged.size, unflaggedDocs: unflagged, merged, mergedStocks, rows };
+  return { jobRunId, ...result, inserted, qual: nAnalyses, quant: rows.length - nAnalyses, droppedQual, retired: toRetire.length, unretired: toRestore.length, flaggedDocs: flagged.size, unflaggedDocs: unflagged, merged, mergedStocks, rows };
 }

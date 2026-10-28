@@ -6,7 +6,7 @@ import { analyseDocument, analysisSchema, docText, type AnalysisRepo } from '../
 import type { LlmSettings } from '../config/settings.ts';
 import { worstCaseInr } from '../llm/spend.ts';
 import { LlmBudgetError, type LLMClient, type PromptSpec } from '../llm/types.ts';
-import { QUAL_TYPES, type QualSignal, verifyQuotes } from '../signals/qual.ts';
+import { numbersOnlyQuote, QUAL_TYPES, type QualSignal, verifyQuotes } from '../signals/qual.ts';
 
 /** B-25: the doc types the eval set covers (results, concall transcripts, investor decks). */
 export const EVAL_DOC_TYPES = ['RESULTS', 'TRANSCRIPT', 'INVESTOR_PPT'] as const;
@@ -92,6 +92,8 @@ export interface EvalReport {
   recall: number;
   precision: number;
   evidenceMatch: number;
+  /** D101 R1: predictions dropped as a table row / bare numbers before scoring, as the signals stage drops them. */
+  tableRows: number;
   metricsExpected: number;
   metricsOk: number;
   /** LLM calls sent this run, analyses served from cache, analyses a real run would still send (dry run). */
@@ -132,7 +134,7 @@ export async function runEval(o: {
 }): Promise<EvalReport> {
   const { repo, llm, analyses, log = console.error } = o;
   const r: EvalReport = {
-    labels: o.labels.length, unlabelled: 0, missing: [], scored: 0, expected: 0, predicted: 0, matched: 0, evidenceOk: 0, recall: 0, precision: 0, evidenceMatch: 0,
+    labels: o.labels.length, unlabelled: 0, missing: [], scored: 0, expected: 0, predicted: 0, matched: 0, evidenceOk: 0, recall: 0, precision: 0, evidenceMatch: 0, tableRows: 0,
     metricsExpected: 0, metricsOk: 0, calls: 0, cached: 0, toCall: 0, failed: [], deferred: [], newInr: 0, worstCaseInr: 0, perFiling: [], perType: {},
   };
   const bump = (type: string, k: keyof TypeCounts) => {
@@ -151,7 +153,7 @@ export async function runEval(o: {
       continue;
     }
     const prompts = o.prompts.filter((p) => p.appliesTo.includes(label.doc_type));
-    const predicted: QualSignal[] = [];
+    let predicted: QualSignal[] = [];
     let complete = prompts.length > 0;
     for (const prompt of prompts) {
       const model = llm.modelFor(prompt.modelTier);
@@ -192,6 +194,9 @@ export async function runEval(o: {
       if (budgetHit) r.deferred.push(label12(label));
       continue;
     }
+    const raw = predicted.length;
+    predicted = predicted.filter((p) => !numbersOnlyQuote(p.evidence_quote)); // D101 R1: the digest never sees these
+    r.tableRows += raw - predicted.length;
     const hits = matchedExpected(label.expected_signals, predicted);
     const kept = verifyQuotes(predicted, doc.textByPage).kept;
     const matched = hits.filter(Boolean).length;

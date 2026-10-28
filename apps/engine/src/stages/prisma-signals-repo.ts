@@ -3,7 +3,7 @@ import type { PrismaClient } from '@ce/db';
 import type { BlobStore } from '../blob/types.ts';
 import type { MetricRow, StoredMetricName } from '../metrics/repo.ts';
 import type { QualRow } from '../signals/merge.ts';
-import type { NewSignal, SignalAnalysis, SignalsRepo } from './signals.ts';
+import type { NewSignal, SignalAnalysis, SignalsRepo, StoredQualKey } from './signals.ts';
 import { PrismaJobLog } from './prisma-job-log.ts';
 
 type Db = Pick<PrismaClient, 'jobRun' | 'analysis' | 'document' | 'stock' | 'metric' | 'signal' | '$transaction'>;
@@ -15,20 +15,26 @@ export class PrismaSignalsRepo extends PrismaJobLog implements SignalsRepo {
   protected declare readonly db: Db;
   private readonly blobs: BlobStore;
   private readonly textRefs = new Map<number, string>();
+  /** D101: per prompt id, the version in the prompt registry; a stored analysis of a later version is not read (rollback = revert the YAML). */
+  private readonly maxVersion: ReadonlyMap<string, number>;
 
-  constructor(db: Db, blobs: BlobStore) {
+  constructor(db: Db, blobs: BlobStore, maxVersion: ReadonlyMap<string, number> = new Map()) {
     super(db);
     this.blobs = blobs;
+    this.maxVersion = maxVersion;
   }
 
-  /** Per (doc bytes, prompt) the highest version (latest row on a tie), once per stock holding those bytes (D21). */
+  /** Per (doc bytes, prompt) the highest version up to the registry's (latest row on a tie), once per stock holding those bytes (D21). */
   async listAnalyses(opts: { stockIds?: number[]; docSha256?: string } = {}): Promise<SignalAnalysis[]> {
     const rows = await this.db.analysis.findMany({
       where: { scope: 'core', ...(opts.docSha256 && { docSha256: opts.docSha256 }) },
       orderBy: [{ promptVersion: 'desc' }, { id: 'desc' }],
     });
     const latest = new Map<string, (typeof rows)[number]>();
-    for (const a of rows) if (!latest.has(`${a.docSha256}|${a.promptId}`)) latest.set(`${a.docSha256}|${a.promptId}`, a);
+    for (const a of rows) {
+      if (a.promptVersion > (this.maxVersion.get(a.promptId) ?? Infinity)) continue;
+      if (!latest.has(`${a.docSha256}|${a.promptId}`)) latest.set(`${a.docSha256}|${a.promptId}`, a);
+    }
     const out: SignalAnalysis[] = [];
     for (const a of [...latest.values()].sort((x, y) => x.id - y.id)) {
       const docs = await this.db.document.findMany({
@@ -80,7 +86,7 @@ export class PrismaSignalsRepo extends PrismaJobLog implements SignalsRepo {
   }
 
   async listQual(): Promise<(QualRow & { dupOfId: number | null })[]> {
-    const rows = await this.db.signal.findMany({ where: { kind: 'qual' }, orderBy: { id: 'asc' } });
+    const rows = await this.db.signal.findMany({ where: { kind: 'qual', retiredAt: null }, orderBy: { id: 'asc' } });
     const ev = (r: (typeof rows)[number]) => (r.evidence ?? {}) as { doc_id?: number | null; page?: number | null; quote?: string | null };
     const docIds = [...new Set(rows.map((r) => ev(r).doc_id).filter((id): id is number => typeof id === 'number'))];
     const docs = new Map((await this.db.document.findMany({ where: { id: { in: docIds } }, select: { id: true, docType: true, filedAt: true } })).map((d) => [d.id, d]));
@@ -98,10 +104,19 @@ export class PrismaSignalsRepo extends PrismaJobLog implements SignalsRepo {
     await this.db.$transaction(changes.map((c) => this.db.signal.update({ where: { id: c.id }, data: { dupOfId: c.dupOfId } })));
   }
 
+  async listQualKeys(): Promise<StoredQualKey[]> {
+    const rows = await this.db.signal.findMany({ where: { kind: 'qual', dedupeKey: { not: null } }, select: { dedupeKey: true, detectedAt: true, retiredAt: true } });
+    return rows.map((r) => ({ dedupeKey: r.dedupeKey!, detectedAt: r.detectedAt, retired: r.retiredAt !== null }));
+  }
+
+  async setRetired(keys: string[], at: Date | null): Promise<void> {
+    if (keys.length) await this.db.signal.updateMany({ where: { dedupeKey: { in: keys } }, data: { retiredAt: at } });
+  }
+
   async insertSignals(rows: NewSignal[]): Promise<number> {
     if (!rows.length) return 0;
     const { count } = await this.db.signal.createMany({
-      data: rows.map((r) => ({ dedupeKey: r.dedupeKey, stockId: r.stockId, ruleId: r.ruleId, kind: r.kind, severity: r.severity, score: r.score, payload: r.payload as object, evidence: r.evidence })),
+      data: rows.map((r) => ({ dedupeKey: r.dedupeKey, stockId: r.stockId, ruleId: r.ruleId, kind: r.kind, severity: r.severity, score: r.score, payload: r.payload as object, evidence: r.evidence, ...(r.detectedAt && { detectedAt: r.detectedAt }) })),
       skipDuplicates: true, // UNIQUE(dedupe_key)
     });
     return count;

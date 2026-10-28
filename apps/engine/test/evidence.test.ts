@@ -1,6 +1,7 @@
-import { readFileSync } from 'node:fs';
+import { readdirSync, readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
-import { normaliseForMatch, verifyQuotes, type QualSignal } from '../src/signals/qual.ts';
+import { parse } from 'yaml';
+import { normaliseForMatch, numbersOnlyQuote, verifyQuotes, type QualSignal } from '../src/signals/qual.ts';
 
 // Extracted text (unpdf, B-06) of HUL's Q1 FY26 results, BSE 2025-07-31 (fixtures/pdf/manifest.json: results-hindunilvr-2025-07-31.pdf).
 const PAGES = JSON.parse(readFileSync(new URL('./fixtures/text/results-hindunilvr-2025-07-31.pages.json', import.meta.url), 'utf8')) as string[];
@@ -163,5 +164,37 @@ describe('quote normalisation (D99 item 1, D100)', () => {
     const r = verifyQuotes([sig(1, 'Our gold loan business grew 60% YoY and we expect it to double.'), sig(3, 'Our gold loan business grew 40% YoY.')], pages);
     expect(r.kept).toEqual([]);
     expect(r.dropped.map((d) => d.reason)).toEqual([expect.stringContaining('quote not found on page 1/2'), expect.stringContaining('quote not found on page 3/2')]);
+  });
+});
+
+// D101 R1: a qual quote that is a table row or bare numbers is not evidence. The 9 ✗ rows of .review/precision-s32.md R1
+// (stored quotes, ce_nse26); every expected signal in eval/filings/ is a negative (none may be dropped).
+describe('table-row / numbers quotes (D101 R1)', () => {
+  const TABLE_ROWS: [string, number, string][] = [
+    ['AXISBANK', 16, 'Total Advances excl. loans from the Bank for FCNR (B) deposits 13,29,968 19.1% 5.4%'],
+    ['AXISBANK', 20, '3.46% 3.36%'],
+    ['CANBK', 45, 'Advances Growth (Global) 11%-12% 19.46%'],
+    ['KOTAKBANK', 14, 'Customer Assets (A + B) 626,801 509,399 570,901 23% 10%'],
+    ['KOTAKBANK', 12, 'CASA Ratio 38.2% 42.3% 40.3%'],
+    ['MAHABANK', 6, 'Overseas Advances 888 3,517 6,142 8,106 18,095'],
+    ['MAHABANK', 12, 'Recovery in written off accounts 281 305 737 163 503 1,042 107 1,423'],
+    ['MAHABANK', 7, 'CASA % 50.35 49.54 52.51 48.51 46.47'],
+    ['SBIFUNDS', 26, 'VII. Profit / (loss) for the period 6,935 7,408 -6% 15,663 15,858 -1% 30,513'],
+  ];
+
+  it.each(TABLE_ROWS)('drops %s p%i as a table row / numbers (the quote is on the page)', (_stock, page, quote) => {
+    const pages = Array.from({ length: page }, (_, i) => (i === page - 1 ? `Header\n${quote}\nFooter` : ''));
+    expect(numbersOnlyQuote(quote)).toBe(true);
+    const r = verifyQuotes([sig(page, quote)], pages, { prose: true });
+    expect(r.kept).toEqual([]);
+    expect(r.dropped.map((d) => d.reason)).toEqual(['table row / numbers']);
+    expect(verifyQuotes([sig(page, quote)], pages).kept).toHaveLength(1); // a checklist answer (B-27) may still quote a table
+  });
+
+  it('drops no expected signal of the eval set', () => {
+    const dir = new URL('../../../eval/filings/', import.meta.url);
+    const quotes = readdirSync(dir).flatMap((f) => ((parse(readFileSync(new URL(f, dir), 'utf8')) as { expected_signals: { quote: string }[] }).expected_signals ?? []).map((e) => e.quote));
+    expect(quotes.length).toBeGreaterThanOrEqual(57);
+    expect(quotes.filter(numbersOnlyQuote)).toEqual([]);
   });
 });

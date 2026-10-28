@@ -1,7 +1,7 @@
 import type { MetricRow } from '../metrics/repo.ts';
 import type { QualRow } from '../signals/merge.ts';
 import { MemoryJobLog } from './job-log.ts';
-import type { NewSignal, SignalAnalysis, SignalsRepo } from './signals.ts';
+import type { NewSignal, SignalAnalysis, SignalsRepo, StoredQualKey } from './signals.ts';
 
 /** In-memory SignalsRepo for tests. */
 export class MemorySignalsRepo extends MemoryJobLog implements SignalsRepo {
@@ -47,9 +47,25 @@ export class MemorySignalsRepo extends MemoryJobLog implements SignalsRepo {
   async setSignalDupOf(changes: { id: number; dupOfId: number | null }[]): Promise<void> {
     for (const c of changes) this.qual.find((r) => r.id === c.id)!.dupOfId = c.dupOfId;
   }
+  /** D101: retired_at by dedupe key (only what the stage sets). */
+  readonly retiredAt = new Map<string, Date>();
+  /** detected_at of each inserted row: its own detectedAt, else `now` at insert. */
+  readonly detectedAt = new Map<string, Date>();
+  now = () => new Date();
+
+  async listQualKeys(): Promise<StoredQualKey[]> {
+    return this.rows.filter((r) => r.kind === 'qual').map((r) => ({ dedupeKey: r.dedupeKey, detectedAt: this.detectedAt.get(r.dedupeKey)!, retired: this.retiredAt.has(r.dedupeKey) }));
+  }
+  async setRetired(keys: string[], at: Date | null): Promise<void> {
+    for (const k of keys) {
+      if (at) this.retiredAt.set(k, at);
+      else this.retiredAt.delete(k);
+    }
+  }
   async insertSignals(rows: NewSignal[]): Promise<number> {
     const fresh = rows.filter((r) => !this.rows.some((x) => x.dedupeKey === r.dedupeKey));
     this.rows.push(...fresh);
+    for (const r of fresh) this.detectedAt.set(r.dedupeKey, r.detectedAt ?? this.now());
     return fresh.length;
   }
 }

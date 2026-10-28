@@ -71,6 +71,22 @@ describe('signals stage on Postgres (B-16c done_when)', () => {
     console.log(`B-16c run3 (XBRL +50 %): inserted=${r3.inserted}; run4: inserted=${r4.inserted} | SQL quant rows ${await db.signal.count({ where: { kind: 'quant' } })}`);
     expect([r3.quant, r3.inserted, r4.inserted]).toEqual([1, 1, 0]);
     expect(await db.signal.findFirst({ where: { kind: 'quant' } })).toMatchObject({ ruleId: 'pat_surprise', evidence: { doc_id: d1.id } });
+
+    // D101: v3 types the same passage as guidance: the v2 row is retired, the new row keeps the document's first detection.
+    await analysis(3, [{ ...qual('We expect demand to recover gradually in rural markets, supported by good monsoon.'), type: 'guidance_up' }]);
+    const r5 = await runSignals({ repo, config: loadSignalsConfig(), log: () => {} });
+    const rows = await db.signal.findMany({ where: { kind: 'qual' }, orderBy: { id: 'asc' } });
+    console.log(`D101 run5 (v3): inserted=${r5.inserted} retired=${r5.retired} | qual rows ${rows.map((x) => `${x.ruleId}:${x.retiredAt ? 'retired' : 'live'}`).join(', ')}`);
+    expect([r5.inserted, r5.retired]).toEqual([1, 1]);
+    expect(rows.map((x) => [x.ruleId, x.retiredAt !== null])).toEqual([['demand_inflection', true], ['guidance_up', false]]);
+    expect(rows[1]!.detectedAt).toEqual(rows[0]!.detectedAt);
+    expect((await repo.listQual()).map((x) => x.ruleId)).toEqual(['guidance_up']); // D91 merges only live rows
+
+    // D101 rollback: with results_summary back at v2 in the registry, v3 is not read; the v2 row comes back, the v3 row is retired.
+    const r6 = await runSignals({ repo: new PrismaSignalsRepo(db, blobs, new Map([['results_summary', 2]])), config: loadSignalsConfig(), log: () => {} });
+    const back = await db.signal.findMany({ where: { kind: 'qual' }, orderBy: { id: 'asc' } });
+    expect([r6.inserted, r6.retired, r6.unretired]).toEqual([0, 1, 1]);
+    expect(back.map((x) => [x.ruleId, x.retiredAt !== null])).toEqual([['demand_inflection', false], ['guidance_up', true]]);
   });
 
   it('D72: a document whose page 1 names another company gets document.error and no qual signal', async () => {

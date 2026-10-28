@@ -8,7 +8,7 @@ import { MemorySignalsRepo } from '../src/stages/memory-signals-repo.ts';
 const cfg = loadSignalsConfig(); // pat_surprise +25 % / −20 %
 const PAGES = [
   'Hindustan Unilever Limited\nOutcome of Board Meeting',
-  'Underlying volume growth of 4%.\nWe expect demand   to recover gradually in rural markets,\nsupported by good monsoon.',
+  'Underlying volume growth of 4% in the quarter.\nWe expect demand   to recover gradually in rural markets,\nsupported by good monsoon.',
 ];
 const QUAL = [
   { type: 'demand_inflection', direction: 'positive', severity: 3, summary: 'rural demand recovering', evidence_page: 2, evidence_quote: 'We expect demand to recover gradually in rural markets, supported by good monsoon.' },
@@ -73,11 +73,62 @@ describe('signals stage (B-16c)', () => {
     expect(repo.rows[0]!.dedupeKey).toBe(`1:qual:aa:demand_inflection:${sha1}`);
     // results_summary v3 on the same bytes: same quote with other case/whitespace, plus one new quote.
     const again = { ...QUAL[0]!, severity: 4, summary: 'rural recovery', evidence_quote: 'We expect demand to recover gradually in RURAL markets,  supported by good monsoon.' };
-    const fresh = { ...QUAL[0]!, type: 'tone_shift', evidence_quote: 'Underlying volume growth of 4%.' };
+    // D101 R1: the new quote must read as a sentence (≥ 4 words of ≥ 3 letters), not a table row.
+    const fresh = { ...QUAL[0]!, type: 'tone_shift', evidence_quote: 'Underlying volume growth of 4% in the quarter.' };
     repo.analyses.splice(0, 1, { analysisId: 20, stockId: 1, docId: 100, docSha256: 'aa', url: 'https://x/hul.pdf', output: { headline: 'v3', qual_signals: [again, fresh] }, pages: PAGES });
     const r = await runSignals({ repo, config: cfg, log: () => {} });
     expect([r.qual, r.inserted]).toEqual([2, 1]);
     expect(repo.rows.filter((x) => x.kind === 'qual').map((x) => x.ruleId)).toEqual(['demand_inflection', 'tone_shift']);
+  });
+});
+
+// D101: the latest analysis of a document decides its qual rows; what it no longer yields is retired (kept, not scored or shown).
+describe('signals stage: rows the latest analysis no longer yields are retired (D101)', () => {
+  const at = (iso: string) => () => new Date(iso);
+  const v3 = (qual: unknown[]) => ({ analysisId: 20, stockId: 1, docId: 100, docSha256: 'aa', url: 'https://x/hul.pdf', output: { headline: 'v3', qual_signals: qual }, pages: PAGES });
+
+  it('a type fix by a new prompt version retires the old row; the new row keeps the document first detection', async () => {
+    const repo = setup();
+    repo.now = at('2026-10-23T00:00:00Z');
+    await runSignals({ repo, config: cfg, log: () => {} });
+    const oldKey = repo.rows[0]!.dedupeKey;
+    repo.now = at('2026-10-28T00:00:00Z');
+    repo.analyses.splice(0, 1, v3([{ ...QUAL[0]!, type: 'guidance_up' }]));
+    const r = await runSignals({ repo, config: cfg, log: () => {} });
+    expect([r.inserted, r.retired, r.unretired]).toEqual([1, 1, 0]);
+    expect([...repo.retiredAt.keys()]).toEqual([oldKey]);
+    const fresh = repo.rows.find((x) => x.ruleId === 'guidance_up')!;
+    expect(repo.detectedAt.get(fresh.dedupeKey)).toEqual(new Date('2026-10-23T00:00:00Z'));
+    // a rollback to the old version brings the old row back and retires the new one
+    repo.analyses.splice(0, 1, { ...v3(QUAL), analysisId: 10 });
+    const back = await runSignals({ repo, config: cfg, log: () => {} });
+    expect([back.inserted, back.retired, back.unretired]).toEqual([0, 1, 1]);
+    expect([...repo.retiredAt.keys()]).toEqual([fresh.dedupeKey]);
+  });
+
+  it('R1 retires a stored table-row signal; an analysis with no qual signal retires its document rows too', async () => {
+    const repo = setup();
+    const page = 'CASA Ratio 38.2% 42.3% 40.3%';
+    repo.analyses.push({ analysisId: 30, stockId: 1, docId: 300, docSha256: 'cc', url: 'https://x/k.pdf', output: { qual_signals: [] }, pages: [page] });
+    await runSignals({ repo, config: cfg, log: () => {} });
+    repo.rows.push({ dedupeKey: '1:qual:cc:tone_shift:x', stockId: 1, ruleId: 'tone_shift', kind: 'qual', severity: 2, score: 2, payload: {}, evidence: { doc_id: 300, url: '', page: 1, quote: page } }); // stored before R1
+    repo.detectedAt.set('1:qual:cc:tone_shift:x', new Date('2026-10-23T00:00:00Z'));
+    repo.analyses.splice(1, 1, { ...repo.analyses[1]!, output: { qual_signals: [{ type: 'tone_shift', direction: 'negative', severity: 2, summary: 's', evidence_page: 1, evidence_quote: page }] } });
+    const logs: string[] = [];
+    const r = await runSignals({ repo, config: cfg, log: (m) => logs.push(m) });
+    expect([r.droppedQual, r.retired]).toEqual([2, 1]); // the D38-short one of setup(), and the table row
+    expect(logs).toContain('signals: analysis 30: qual tone_shift p.1 dropped: table row / numbers');
+    expect(repo.retiredAt.has('1:qual:cc:tone_shift:x')).toBe(true);
+    expect(repo.retiredAt.has(repo.rows[0]!.dedupeKey)).toBe(false); // the other document is untouched
+  });
+
+  it('a document whose analysis could not be read keeps its rows', async () => {
+    const repo = setup();
+    await runSignals({ repo, config: cfg, log: () => {} });
+    repo.analyses.splice(0, 1, v3([{ type: 'made_up_type', evidence_page: 2 }]));
+    const r = await runSignals({ repo, config: cfg, log: () => {} });
+    expect(r.retired).toBe(0);
+    expect(repo.retiredAt.size).toBe(0);
   });
 });
 
