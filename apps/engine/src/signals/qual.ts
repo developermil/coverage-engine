@@ -25,6 +25,22 @@ export const MIN_MATCH_RATIO = 0.9;
 const FUZZY_WORD_LEN = 6;
 /** D38: a quote this short says too little to be evidence unless it carries a number. */
 const MIN_QUOTE_WORDS = 6;
+/** D101 R1: a qual quote needs this many words of ≥ 3 letters, at most this share of digits and number punctuation, and fewer trailing figures. */
+const MIN_PROSE_WORDS = 4;
+const MAX_NUMBER_SHARE = 0.4;
+const MAX_TRAILING_FIGURES = 2;
+const FIGURE = /^[-+(]*₹?\d[\d,.]*%?\)*$/u;
+
+/** D101 R1: a table row (a label followed by figures) or bare numbers, not a sentence or a bullet in words. */
+export function numbersOnlyQuote(quote: string): boolean {
+  const tokens = quote.replace(BR, ' ').trim().split(/\s+/);
+  const proseWords = tokens.filter((t) => /^\p{L}{3,}$/u.test(t.replace(/^\P{L}+|\P{L}+$/gu, ''))).length;
+  const chars = tokens.join('');
+  const numberShare = (chars.match(/[\d.,%()+\-/₹]/gu) ?? []).length / Math.max(chars.length, 1);
+  let trailing = 0;
+  while (trailing < tokens.length && FIGURE.test(tokens[tokens.length - 1 - trailing]!)) trailing++;
+  return proseWords < MIN_PROSE_WORDS || numberShare > MAX_NUMBER_SHARE || trailing > MAX_TRAILING_FIGURES;
+}
 
 const normaliseChar = (c: string) =>
   /\s/.test(c)
@@ -155,10 +171,11 @@ export type Verified<S extends Evidence> = S & { match: EvidenceMatch; model_quo
  * spec §5 / I3 (B-12): a qual signal stays only if its quote is in the extracted text of its cited page or the page
  * before or after it, exactly after normalisation or at ≥ MIN_MATCH_RATIO with every number, negation and short word
  * exact. A kept signal carries the page it was found on and, for a fuzzy match, the page's own text as its quote
- * (the model's quote moves to model_quote, as on a ±1-page match). Quotes under 6 words without a number are dropped (D38).
+ * (the model's quote moves to model_quote, as on a ±1-page match). Quotes under 6 words without a number are dropped (D38);
+ * with `prose` (qual signals, not checklist answers), so is a table row or bare numbers (D101 R1).
  * The rest are dropped with a reason, for the count in the digest footer.
  */
-export function verifyQuotes<S extends Evidence = QualSignal>(signals: S[], textByPage: string[]): { kept: Verified<S>[]; dropped: { signal: S; reason: string }[] } {
+export function verifyQuotes<S extends Evidence = QualSignal>(signals: S[], textByPage: string[], opts: { prose?: boolean } = {}): { kept: Verified<S>[]; dropped: { signal: S; reason: string }[] } {
   const kept: Verified<S>[] = [];
   const dropped: { signal: S; reason: string }[] = [];
   for (const signal of signals) {
@@ -178,6 +195,10 @@ export function verifyQuotes<S extends Evidence = QualSignal>(signals: S[], text
     const nWords = raw.split(/\s+/).length;
     if (nWords < MIN_QUOTE_WORDS && !/\d/.test(raw)) {
       dropped.push({ signal, reason: `quote has ${nWords} words (< ${MIN_QUOTE_WORDS}) and no number` });
+      continue;
+    }
+    if (opts.prose && numbersOnlyQuote(raw)) {
+      dropped.push({ signal, reason: 'table row / numbers' });
       continue;
     }
     const exact = pages.find((p) => normaliseForMatch(textByPage[p - 1]!).includes(quote));

@@ -413,6 +413,8 @@
   done_when: "`pnpm ce eval --model <default>` prints signal recall, precision, evidence-match %, ₹ cost for 30/30 filings; numbers recorded in handoffs/G2.md"
   if_fails: 15 filings, signals only
   depends: [B-15]
+  # S34 (28 Oct): PASSED. `pnpm ce --db ce_nse26 eval` scored 34/34 labelled filings (≥ 30): recall 77.2 % (44/57), precision 57.9 % (44/76),
+  # evidence-match 93.4 % (71/76), ₹0.00 (0 calls); recorded in handoffs/G2.md.
 
 - id: B-26
   title: Tenants + shared core cache + per-tenant digests

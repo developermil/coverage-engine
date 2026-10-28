@@ -1,5 +1,6 @@
 # B-25 eval label draft (ce eval draft, 2026-10-26T12:22:28.998Z). Copy rows from proposed into expected_signals
 # (fix type / polarity / page / quote as needed), add missed ones, then set labelled_by and labelled_at.
+# Labelled 2026-10-28 from .review/missed-check/proposals.md (Milind's ticks).
 stock: IDFCFIRSTB
 doc_sha256: be86a41cdf681c4b698eacc5de5186e13128e9994c05550ce0499096918fc0f9
 doc_type: RESULTS
@@ -14,5 +15,5 @@ expected_metrics:
   interest_earned: 119232900000
   eps_diluted: 1.21
 proposed: []
-labelled_by: null
-labelled_at: null
+labelled_by: milind
+labelled_at: '2026-10-28'

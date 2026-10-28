@@ -65,3 +65,19 @@ describe('shipped prompts (B-11, D47)', () => {
     });
   }
 });
+
+// D101 (S34): R1–R3 as prompt rules, a no-go on the eval set (precision 52.5 %, recall 54.4 %); kept as drafts outside the registry.
+describe('D101 prompt drafts (not shipped)', () => {
+  const drafts = loadPrompts(join(PROMPTS_DIR, '..', 'eval', 'prompts-d101'));
+  it('load, carry R1–R3, and keep the shipped output schema and max_output_tokens (D40)', () => {
+    expect(drafts.map((p) => `${p.id}@${p.version}`).sort()).toEqual(['investor_ppt@2', 'results_summary@4', 'transcript_analysis@2']);
+    for (const d of drafts) {
+      const text = d.system.replace(/\s+/g, ' ');
+      expect(text, d.id).toContain('Quote a sentence or a bullet in words; never a table row or bare numbers. When the evidence is only in a table, emit no signal.');
+      expect(text, d.id).toContain('is guidance_up or guidance_down, never tone_shift or demand_inflection. guidance_up is always positive, guidance_down always negative.');
+      expect(text, d.id).toContain('regulatory re-categorisation filings, and past milestones on history slides.');
+      expect(d.outputSchema, d.id).toEqual(byId(d.id).outputSchema);
+      expect(d.maxOutputTokens, d.id).toBe(byId(d.id).maxOutputTokens);
+    }
+  });
+});

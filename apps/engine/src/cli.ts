@@ -353,8 +353,8 @@ async function main(argv: string[]): Promise<number> {
         return true;
       },
       signals: async () => {
-        const r = await runSignals({ repo: new PrismaSignalsRepo(db, blobs), config: loadSignalsConfig() });
-        console.error(`signals: job_run ${r.jobRunId} ok=${r.ok} candidates=${r.nIn} inserted=${r.inserted} qual=${r.qual} quant=${r.quant} qual_dropped=${r.droppedQual} merged=${r.merged} stock_mismatch=${r.flaggedDocs} mismatch_cleared=${r.unflaggedDocs}${r.error ? ` error=${r.error}` : ''}`);
+        const r = await runSignals({ repo: new PrismaSignalsRepo(db, blobs, new Map(loadPromptRegistry().prompts.map((p) => [p.id, p.version]))), config: loadSignalsConfig() });
+        console.error(`signals: job_run ${r.jobRunId} ok=${r.ok} candidates=${r.nIn} inserted=${r.inserted} qual=${r.qual} quant=${r.quant} qual_dropped=${r.droppedQual} retired=${r.retired} unretired=${r.unretired} merged=${r.merged} stock_mismatch=${r.flaggedDocs} mismatch_cleared=${r.unflaggedDocs}${r.error ? ` error=${r.error}` : ''}`);
         return r.ok;
       },
       digest: async (date?: string, outFile?: string) => (await stage.digestFiles(date, outFile)).ok,
@@ -1107,7 +1107,7 @@ async function evalCmd(db: Db, blobs: LocalBlobStore, v: { model?: string; 'dry-
   for (const f of r.failed) console.log(`  failed: ${f}`);
   for (const d of r.deferred) console.log(`  not run (budget): ${d}`);
   console.log(`scored ${r.scored}/${labelled} labelled filings`);
-  console.log(`signal recall ${pct(r.recall)} (${r.matched}/${r.expected}); precision ${pct(r.precision)} (${r.matched}/${r.predicted}); evidence-match ${pct(r.evidenceMatch)} (${r.evidenceOk}/${r.predicted})`);
+  console.log(`signal recall ${pct(r.recall)} (${r.matched}/${r.expected}); precision ${pct(r.precision)} (${r.matched}/${r.predicted}); evidence-match ${pct(r.evidenceMatch)} (${r.evidenceOk}/${r.predicted}); table row / numbers dropped before scoring (D101 R1): ${r.tableRows}`);
   console.log('per signal type (expected / predicted / matched / quote found):');
   for (const [type, t] of Object.entries(r.perType).sort(([a], [b]) => a.localeCompare(b))) {
     console.log(`  ${type.padEnd(22)} ${t.expected} / ${t.predicted} / ${t.matched} / ${t.evidenceOk}  recall ${t.expected ? pct(t.matched / t.expected) : '—'}, precision ${t.predicted ? pct(t.matched / t.predicted) : '—'}`);

@@ -21,7 +21,7 @@ export async function loadDigestData(
 ): Promise<{ signals: SignalRow[]; footer: DigestFooter }> {
   const dayAgo = new Date(o.now.getTime() - DAY);
   const rows = await db.signal.findMany({
-    where: { detectedAt: { gte: new Date(o.now.getTime() - SCORE_WINDOW_DAYS * DAY), lte: o.now }, dupOfId: null }, // D91: merged rows are not scored
+    where: { detectedAt: { gte: new Date(o.now.getTime() - SCORE_WINDOW_DAYS * DAY), lte: o.now }, dupOfId: null, retiredAt: null }, // D91: merged rows are not scored; D101: nor retired ones
     include: { stock: true, dups: { select: { evidence: true } } },
     orderBy: { id: 'asc' },
   });
