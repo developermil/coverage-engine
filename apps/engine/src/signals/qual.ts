@@ -42,6 +42,26 @@ export function numbersOnlyQuote(quote: string): boolean {
   return proseWords < MIN_PROSE_WORDS || numberShare > MAX_NUMBER_SHARE || trailing > MAX_TRAILING_FIGURES;
 }
 
+const APPOINT = /\bappoint/i;
+const TOP_TITLE = /\b(managing director|md|chief executive|ceo|chief financial|cfo|whole[- ]?time director|chair(man|person|woman)?)\b/i;
+const REVIEWED = /\breview(ed)?\b/i;
+const MODIFIED_OPINION = /emphasis of matter|\bqualified\b|\badverse\b|\bdisclaimer\b/i;
+const ROUTINE_FILING = /accounting polic(y|ies)|re-?categori[sz]/i;
+
+/**
+ * D102 R3, after the model answers and before quote checks: routine disclosures are not signals. An appointment below
+ * MD / CEO / CFO / whole-time director / chairman, an auditor having "reviewed" an item with no modified opinion or
+ * emphasis of matter, an accounting-policy change or a re-categorisation application. (R2, re-typing forward-looking
+ * tone_shift / demand_inflection to guidance, lowered eval precision and recall and was dropped.)
+ */
+export function routineReason(s: Pick<QualSignal, 'type' | 'evidence_quote'>): string | null {
+  const quote = s.evidence_quote;
+  if (s.type === 'mgmt_change' && APPOINT.test(quote) && !TOP_TITLE.test(quote)) return 'routine: appointment below MD / CEO / CFO / WTD / chairman';
+  if (s.type === 'auditor_flag' && REVIEWED.test(quote) && !MODIFIED_OPINION.test(quote)) return 'routine: auditor review, no modified opinion';
+  if (ROUTINE_FILING.test(quote)) return 'routine: accounting policy / re-categorisation';
+  return null;
+}
+
 const normaliseChar = (c: string) =>
   /\s/.test(c)
     ? ''

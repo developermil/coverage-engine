@@ -4,9 +4,10 @@ import { getsCard, rankForCards, recencyWeight, stockScore } from '../src/signal
 const NOW = new Date('2026-10-26T01:30:00Z'); // 07:00 IST
 const DAY = 86_400_000;
 const ago = (days: number) => new Date(NOW.getTime() - days * DAY);
-const s = (symbol: string, severity: number, days = 0) => ({ stock: { symbol }, severity, detectedAt: ago(days) });
+let n = 0; // each helper signal its own type, so the pre-D102 sums below stay within the top-3 rule
+const s = (symbol: string, severity: number, days = 0) => ({ stock: { symbol }, ruleId: `t${n++}`, severity, detectedAt: ago(days) });
 
-describe('B-15 stock score (spec §5: Σ severity × recency weight, 1.0 today → 0.5 at 7 days)', () => {
+describe('B-15 stock score (spec §5: severity × recency weight, 1.0 today → 0.5 at 7 days)', () => {
   it('weight 1.0 at day 0', () => {
     expect(recencyWeight(0)).toBe(1);
     expect(stockScore([s('A', 4)], NOW)).toBe(4);
@@ -42,9 +43,36 @@ describe('B-15 stock score (spec §5: Σ severity × recency weight, 1.0 today �
     expect(getsCard([s('A', 4, 7)], NOW, 4)).toBe(false);
   });
 
-  it('ranking: score desc; ties by symbol; non-qualifying stocks left out; a card lists its signals by severity, then newest', () => {
+  it('ranking: score desc; ties by symbol; non-qualifying stocks left out; a card lists its signals by severity × weight', () => {
     const ranked = rankForCards([s('ZED', 4), s('ABC', 2), s('ABC', 2), s('TOP', 5), s('TOP', 1, 2), s('LOW', 3), s('MID', 5, 7)], NOW, 4);
     expect(ranked.map((r) => [r.sigs[0]!.stock.symbol, r.score])).toEqual([['TOP', 5.86], ['ABC', 4], ['ZED', 4], ['MID', 2.5]]);
     expect(ranked[0]!.sigs.map((x) => x.severity)).toEqual([5, 1]);
+  });
+});
+
+describe('D102 stock score = top 3 signals by severity × recency weight, at most one per signal type', () => {
+  const t = (symbol: string, type: string, severity: number, days = 0) => ({ stock: { symbol }, ruleId: type, severity, detectedAt: ago(days) });
+
+  it('a stock with 20 low-severity signals no longer outranks a stock with 2 high-severity ones', () => {
+    const many = Array.from({ length: 20 }, (_, i) => t('MANY', `type${i}`, 2));
+    const ranked = rankForCards([...many, t('TWO', 'guidance_down', 5), t('TWO', 'auditor_flag', 4)], NOW, 4);
+    expect(ranked.map((r) => [r.sigs[0]!.stock.symbol, r.score])).toEqual([['TWO', 9], ['MANY', 6]]);
+  });
+
+  it('only the strongest signal of each type counts, and at most 3 types', () => {
+    expect(stockScore([t('A', 'tone_shift', 4), t('A', 'tone_shift', 4), t('A', 'tone_shift', 3)], NOW)).toBe(4);
+    expect(stockScore([t('A', 'a', 4), t('A', 'b', 3), t('A', 'c', 2), t('A', 'd', 1)], NOW)).toBe(9);
+    // severity × weight decides, not severity alone: a fresh 4 (4.0) beats a 7-day-old 5 (2.5) of the same type
+    expect(stockScore([t('A', 'x', 5, 7), t('A', 'x', 4)], NOW)).toBe(4);
+  });
+
+  it('the severity-5 override stays (inside the window)', () => {
+    expect(getsCard([t('A', 'guidance_down', 5, 7)], NOW, 10)).toBe(true);
+    expect(getsCard([t('A', 'guidance_down', 4), t('A', 'tone_shift', 4)], NOW, 10)).toBe(false);
+  });
+
+  it('card order: one signal per type first (strongest first), then the rest by severity × weight', () => {
+    const [r] = rankForCards([t('A', 'tone_shift', 3), t('A', 'tone_shift', 3, 1), t('A', 'guidance_up', 4, 2), t('A', 'new_segment', 2)], NOW, 0);
+    expect(r!.sigs.map((x) => [x.ruleId, x.severity])).toEqual([['guidance_up', 4], ['tone_shift', 3], ['new_segment', 2], ['tone_shift', 3]]);
   });
 });
