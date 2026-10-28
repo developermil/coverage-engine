@@ -131,12 +131,12 @@ D68: `rev_accel` compares this quarter's YoY growth with the average of the prev
 
 Qualitative signals come from prompt `qual_signals[]`; types: `guidance_up/down`, `tone_shift`, `capex_cycle`, `new_segment`, `auditor_flag`, `rpt_flag`, `mgmt_change`, `demand_inflection`. Every qual signal must cite `evidence_page` + `evidence_quote` that is **string-matched** against the extracted text; unmatched ⇒ signal dropped and logged.
 
-**Stock score** = Σ severity × recency weight (1.0 today → 0.5 at 7 days). A stock gets a digest card if score ≥ `card_threshold` (default 4) **or** any severity-5 signal.
+**Stock score** (D102) = Σ severity × recency weight (1.0 today → 0.5 at 7 days) over the stock's **top 3 signals, at most one per signal type** (strongest of each type by severity × weight). A stock gets a digest card if score ≥ `card_threshold` (default 4) **or** any severity-5 signal.
 
 ## §6 Digest (R8, R11, R12)
 
-- Sorted by score desc; max `max_cards` (default 20); overflow listed as one-line rows.
-- Card: stock, score, top ≤ 5 signals (each with source link + page), 3-line "why it might be happening", bull/base/bear table, "what to check next" (≤ 3 items), disclaimer.
+- Sorted by score desc; max `max_cards` (default 10, D102); overflow listed as one-line rows, by score desc.
+- Card: stock, score, top ≤ 5 signals in card order (D102: strongest of each type first, then the rest, by severity × weight; each with source link + page), 3-line "why it might be happening", bull/base/bear table, "what to check next" (≤ 3 items), disclaimer.
 - D67: for a tenant with client prompts, every filing in the window with checklist output shows it: on the stock's card, else as a compact block in "Checklist updates" below the cards (watchlist order, one line per answer + page link, not addressed in one line). Rendered from stored client output only.
 - Footer (always present, R12): documents discovered / analysed / **failed (with links)**, documents with `needs_ocr=true` (scanned, not analysed in MVP), sources unreachable, LLM spend vs. cap, stocks with stale data > 100 days.
 - Rendered once from DigestJSON to HTML with react-email (D14); email = same HTML, sent via SMTP (nodemailer); Slack = Block Kit summary + link to HTML.

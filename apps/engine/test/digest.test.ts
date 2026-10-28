@@ -25,29 +25,32 @@ describe('stock score (spec §5)', () => {
   it('recency weight is 1.0 today, 0.5 at 7 days, 0 after', () => {
     expect([0, 3.5, 7, 7.01, -1].map(recencyWeight)).toEqual([1, 0.75, 0.5, 0, 0]);
   });
-  it('score = Σ severity × recency weight', () => {
-    expect(stockScore([{ severity: 3, detectedAt: NOW }, { severity: 4, detectedAt: ago(7) }, { severity: 5, detectedAt: ago(9) }], NOW)).toBe(5);
+  it('score = Σ severity × recency weight of the top 3 types (D102)', () => {
+    expect(stockScore([{ ruleId: 'a', severity: 3, detectedAt: NOW }, { ruleId: 'b', severity: 4, detectedAt: ago(7) }, { ruleId: 'c', severity: 5, detectedAt: ago(9) }], NOW)).toBe(5);
   });
 });
 
 describe('DigestJSON builder (B-16, D16)', () => {
-  // S00..S24: score 2.5 + 2i (a 7-day-old severity 5, so all qualify); LOW: 3 < 4; SEV5: 2.5 < 4 but severity 5
+  // S00..S24: a 7-day-old severity 5 (2.5, so all qualify) + a severity-2 tone_shift aged 7 − i/4 days (1.0 → 1.86): score rises with i;
+  // LOW: 3 < 4; SEV5: 2.5 < 4 but severity 5
   const signals = [
-    ...Array.from({ length: 25 }, (_, i) => [sig(`S${String(i).padStart(2, '0')}`, 5, { detectedAt: ago(7) }), ...Array.from({ length: i }, () => sig(`S${String(i).padStart(2, '0')}`, 2, { ruleId: 'tone_shift' }))]).flat(),
+    ...Array.from({ length: 25 }, (_, i) => [sig(`S${String(i).padStart(2, '0')}`, 5, { detectedAt: ago(7) }), sig(`S${String(i).padStart(2, '0')}`, 2, { ruleId: 'tone_shift', detectedAt: ago(7 - i / 4) })]).flat(),
     sig('LOW', 3),
     sig('SEV5', 5, { detectedAt: ago(7) }), // score 2.5 < 4, but severity 5
   ];
   const d = buildDigest({ forDate: '2026-10-24', now: NOW, signals, footer: footer(), ...settings });
 
-  it('config: max_cards 20, card_threshold 4, stale_days 100', () => {
-    expect(settings).toEqual({ maxCards: 20, cardThreshold: 4, staleDays: 100 });
+  it('config: max_cards 10 (D102), card_threshold 4, stale_days 100', () => {
+    expect(settings).toEqual({ maxCards: 10, cardThreshold: 4, staleDays: 100 });
   });
-  it('≤ 20 cards, by score desc; the rest of the qualifying stocks are one-line overflow rows', () => {
-    expect(d.cards).toHaveLength(20);
+  it('≤ 10 cards, by score desc; the rest of the qualifying stocks are one-line overflow rows, by score desc', () => {
+    expect(d.cards).toHaveLength(10);
     const scores = d.cards.map((c) => c.score);
     expect(scores).toEqual([...scores].sort((a, b) => b - a));
     expect(d.cards[0]!.stock.symbol).toBe('S24');
-    expect(d.overflow.map((o) => o.stock.symbol).sort()).toEqual(['S00', 'S01', 'S02', 'S03', 'S04', 'SEV5'].sort());
+    expect(d.overflow.map((o) => o.stock.symbol)).toEqual([...Array.from({ length: 15 }, (_, i) => `S${String(14 - i).padStart(2, '0')}`), 'SEV5']);
+    const over = d.overflow.map((o) => o.score);
+    expect(over).toEqual([...over].sort((a, b) => b - a));
     expect([...d.cards, ...d.overflow].some((c) => c.stock.symbol === 'LOW')).toBe(false);
   });
   it('a card has ≤ 5 signals, strongest first, each with link and page', () => {
@@ -83,9 +86,9 @@ describe('email HTML from DigestJSON (B-16, react-email)', () => {
     expect(widthProblems(html.replace('<body', '<body><table width="640"><tr><td>x</td></tr></table'))).toEqual(expect.arrayContaining([expect.stringMatching(/640/)]));
     expect(widthProblems(html.replace('Coverage digest', `Coverage digest ${'x'.repeat(80)}`))).toEqual(expect.arrayContaining([expect.stringMatching(/long word/)]));
   });
-  it('20 cards; every card has the disclaimer; signals link to the PDF page', () => {
-    expect(html.match(/data-card="/g)).toHaveLength(20);
-    expect(html.split(DISCLAIMER).length - 1).toBe(21); // 20 cards + footer (D9)
+  it('10 cards; every card has the disclaimer; signals link to the PDF page', () => {
+    expect(html.match(/data-card="/g)).toHaveLength(10);
+    expect(html.split(DISCLAIMER).length - 1).toBe(11); // 10 cards + footer (D9)
     expect(html).toContain(`href="${PDF}#page=3"`);
     expect(html).toContain('Rural demand improved sequentially in the quarter');
   });
@@ -93,7 +96,7 @@ describe('email HTML from DigestJSON (B-16, react-email)', () => {
     expect(html).toContain('Scenarios: not generated');
   });
   it('escapes text', () => {
-    expect(html).toContain('PAT &lt;up&gt; 3');
+    expect(html).toContain('PAT &lt;up&gt; 1');
     expect(html).not.toContain('<up>');
   });
   it('footer lists every failed doc and every needs_ocr doc, with links and counts', () => {

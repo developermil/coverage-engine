@@ -6,7 +6,7 @@ import { analyseDocument, analysisSchema, docText, type AnalysisRepo } from '../
 import type { LlmSettings } from '../config/settings.ts';
 import { worstCaseInr } from '../llm/spend.ts';
 import { LlmBudgetError, type LLMClient, type PromptSpec } from '../llm/types.ts';
-import { numbersOnlyQuote, QUAL_TYPES, type QualSignal, verifyQuotes } from '../signals/qual.ts';
+import { numbersOnlyQuote, QUAL_TYPES, type QualSignal, routineReason, verifyQuotes } from '../signals/qual.ts';
 
 /** B-25: the doc types the eval set covers (results, concall transcripts, investor decks). */
 export const EVAL_DOC_TYPES = ['RESULTS', 'TRANSCRIPT', 'INVESTOR_PPT'] as const;
@@ -197,6 +197,7 @@ export async function runEval(o: {
     const raw = predicted.length;
     predicted = predicted.filter((p) => !numbersOnlyQuote(p.evidence_quote)); // D101 R1: the digest never sees these
     r.tableRows += raw - predicted.length;
+    predicted = predicted.filter((p) => !routineReason(p)); // D102 R3, as the signals stage drops them
     const hits = matchedExpected(label.expected_signals, predicted);
     const kept = verifyQuotes(predicted, doc.textByPage).kept;
     const matched = hits.filter(Boolean).length;

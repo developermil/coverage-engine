@@ -4,7 +4,7 @@ import type { SignalsConfig } from '../signals/pat-surprise.ts';
 import { quantRules } from '../signals/rules/index.ts';
 import { stockMismatch, type StockIdentity } from '../signals/doc-identity.ts';
 import { mergeQualDuplicates, type QualRow } from '../signals/merge.ts';
-import { CoreSignalsSchema, normaliseForKey, verifyQuotes } from '../signals/qual.ts';
+import { CoreSignalsSchema, normaliseForKey, routineReason, verifyQuotes } from '../signals/qual.ts';
 import type { JobLog, JobRunResult, StageReport } from './job-log.ts';
 
 /** One analysis to read qual signals from: the latest prompt version per (doc bytes, prompt, stock). */
@@ -132,9 +132,10 @@ export async function runSignals(opts: { repo: SignalsRepo; config: SignalsConfi
       }
       if (!checked.has(a.docId) && (await repo.clearMismatch(a.docId))) unflagged++;
       checked.add(a.docId);
-      const v = verifyQuotes(parsed.data, pages, { prose: true });
-      droppedQual += v.dropped.length;
-      for (const d of v.dropped) log(`signals: analysis ${a.analysisId}: qual ${d.signal.type} p.${d.signal.evidence_page} dropped: ${d.reason}`);
+      const routine = parsed.data.flatMap((signal) => { const reason = routineReason(signal); return reason ? [{ signal, reason }] : []; }); // D102 R3
+      const v = verifyQuotes(parsed.data.filter((s) => !routineReason(s)), pages, { prose: true });
+      droppedQual += routine.length + v.dropped.length;
+      for (const d of [...routine, ...v.dropped]) log(`signals: analysis ${a.analysisId}: qual ${d.signal.type} p.${d.signal.evidence_page} dropped: ${d.reason}`);
       v.kept.forEach((s) =>
         rows.push({
           dedupeKey: qualKey(a, s.type, s.evidence_quote),

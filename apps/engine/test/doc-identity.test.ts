@@ -93,7 +93,7 @@ describe('document ↔ stock guard (first-page identifiers)', () => {
   it('signals stage: a mismatched document is flagged and its qual signals are skipped', async () => {
     const repo = new MemorySignalsRepo();
     repo.stocks.push({ id: 1, label: 'MUTHOOTFIN' });
-    const quote = 'Appointed Mr. Panakala Raju M as a Chief Software Officer of the Company';
+    const quote = 'Appointed Mr. Panakala Raju M as a Chief Executive Officer of the Company'; // a CEO: D102 R3 drops a CSO appointment
     const qual = [{ type: 'mgmt_change', direction: 'neutral', severity: 2, summary: 'new CSO', evidence_page: 1, evidence_quote: quote }];
     const pages = [`${SHRIRAM_P1}\n5. ${quote} (Senior`];
     repo.analyses.push({ analysisId: 1, stockId: 1, docId: 156, docSha256: 'ss', url: 'https://x/Mathew.pdf', output: { qual_signals: qual }, pages, stock: MUTHOOTFIN });

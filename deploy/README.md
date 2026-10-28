@@ -90,6 +90,38 @@ read-only ones (`doctor`, `shadow-report`).
 Schema migrations (a new Prisma migration after a code update): ship the code (step 2), then
 `sudo docker compose -f deploy/docker-compose.yml --profile tools run --rm migrate`.
 
+## 4a. Code update on the VM (tarball + rebuild, D102)
+
+Only when no slot (05:30, 07:30, 12:30, 18:30 IST) is within 60 min. The `.env` stays as it is (no scp). From the PC, on master:
+
+```bash
+git status --short                                                                   # clean; no scratch files (they would ship)
+git ls-files -co --exclude-standard -z | tar --null -czf /tmp/ce-app.tgz -T -
+gcloud compute scp /tmp/ce-app.tgz ce-vm:/tmp/ --zone asia-south1-a --tunnel-through-iap
+VM --command 'sudo docker tag ce-engine:latest ce-engine:prev && { sudo docker tag ce-engine-tools:latest ce-engine-tools:prev || true; } &&
+  sudo tar -xzf /tmp/ce-app.tgz -C /opt/ce/app && rm /tmp/ce-app.tgz &&
+  cd /opt/ce/app && sudo docker compose -f deploy/docker-compose.yml build engine &&
+  sudo docker compose -f deploy/docker-compose.yml --profile tools build migrate'
+VM --command 'cd /opt/ce/app && sudo docker compose -f deploy/docker-compose.yml stop engine'          # postgres keeps running
+VM --command 'cd /opt/ce/app && sudo docker compose -f deploy/docker-compose.yml --profile tools run --rm migrate'
+VM --command 'cd /opt/ce/app && C="sudo docker compose -f deploy/docker-compose.yml run --rm engine --db ce_nse26" &&
+  $C doctor && $C run signals && $C digest --date <tomorrow IST> --no-scenarios --out /app/data/digests/preview.html && $C digest --routing --no-scenarios'
+VM --command 'cd /opt/ce/app && sudo docker compose -f deploy/docker-compose.yml up -d engine && sudo docker compose -f deploy/docker-compose.yml ps'
+```
+
+**Rollback** (the image keeps code and config; the D101 migration only adds the nullable `signal.retired_at`, which the old
+code does not read, so no down-migration is needed):
+
+```bash
+VM --command 'cd /opt/ce/app && sudo docker compose -f deploy/docker-compose.yml stop engine &&
+  sudo docker tag ce-engine:prev ce-engine:latest &&
+  sudo docker compose -f deploy/docker-compose.yml run --rm engine --db ce_nse26 run signals &&
+  sudo docker compose -f deploy/docker-compose.yml up -d --no-build engine && sudo docker compose -f deploy/docker-compose.yml ps'
+```
+
+After a rollback the old code ignores `retired_at`, so rows retired by R1 / R3 count again, as they did before the update.
+`/opt/ce/app` then holds the newer source; a later `build` would rebuild it, so re-extract the old tarball first if one is needed.
+
 ## 5. Backup
 
 ```bash
