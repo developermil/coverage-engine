@@ -1,6 +1,6 @@
 import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
-import { verifyQuotes, type QualSignal } from '../src/signals/qual.ts';
+import { normaliseForMatch, verifyQuotes, type QualSignal } from '../src/signals/qual.ts';
 
 // Extracted text (unpdf, B-06) of HUL's Q1 FY26 results, BSE 2025-07-31 (fixtures/pdf/manifest.json: results-hindunilvr-2025-07-31.pdf).
 const PAGES = JSON.parse(readFileSync(new URL('./fixtures/text/results-hindunilvr-2025-07-31.pages.json', import.meta.url), 'utf8')) as string[];
@@ -65,7 +65,7 @@ describe('evidence matcher (B-12, spec §5 / I3)', () => {
     const k = r.kept[0]!;
     expect(Math.abs(k.evidence_page - page)).toBeLessThanOrEqual(1);
     // I3: the kept quote is on the kept page exactly (after normalisation), so the digest never shows the model's variant
-    expect(norm(PAGES[k.evidence_page - 1]!)).toContain(norm(k.evidence_quote.replace(/(\.\.\.|…)$/, '')));
+    expect(normaliseForMatch(PAGES[k.evidence_page - 1]!)).toContain(normaliseForMatch(k.evidence_quote.replace(/(\.\.\.|…)$/, '')));
   });
 
   it.each(FABRICATED)('fabricated: %s (p.%i)', (_, page, quote) => {
@@ -123,4 +123,45 @@ describe('evidence follow-ups (B-12b, D38)', () => {
   });
 });
 
-const norm = (s: string) => s.normalize('NFKC').toLowerCase().replace(/[‘’`´]/g, "'").replace(/[“”]/g, '"').replace(/[‐‑‒–—―−]/g, '-').replace(/\s+/g, '');
+
+// D99 item 1 / D100: both sides normalised (NFKC, quotes, dashes, ₹ / Rs. / INR, whitespace, hyphenated line breaks,
+// <br> tags, case); nothing fuzzier than B-12 already was.
+describe('quote normalisation (D99 item 1, D100)', () => {
+  // Excerpts of the extracted text (ce_nse26) of the 4 G2 predictions counted "quote not found" (Milind: the quote is on the cited page).
+  // S32: normalisation does not reach them; 2 are D38 short quotes, 2 are OCR-garbled text layers (ellective Aprtl,
+  // opproprioted). Pinned as dropped with the reason until Milind rules (S32 report Q1); a fix there flips these.
+  const MILIND: [string, string[], number, string, string][] = [
+    ['CHOLAFIN deck p.7', ['', '', '', '', '', '', '2026\n• Launched Gold loan\nbusiness.\n• Total AUM crossed ₹2.42\nlakh Cr.'], 7, 'Launched Gold loan business.', 'quote has 4 words (< 6) and no number'],
+    ['IDFCFIRSTB deck p.47', [...Array(46).fill(''), 'minimal impact of 2 bps on ROA in steady state\nNIM bridge and estimated recovery\n-16 bps'], 47, 'NIM bridge and estimated recovery', 'quote has 5 words (< 6) and no number'],
+    ['FEDERALBNK results p.7', [...Array(6).fill(''), "a.ross aI\nemployee share-based comp€nsation schemes, the Bank changed its accounting policy, ellective Aprtl 01, 2025, from Intrinsic Vatue Method ro Fair vatue Method for\nstock options granted to all its employees. The fak value"], 7, 'the Bank changed its accounting policy, effective April 01, 2025, from Intrinsic Value Method to Fair Value Method for stock options granted to all its employees.', 'quote not found on page 7/6: word "effective" not in the passage'],
+    ['IOB results p.18', [...Array(17).fill(''), '29. During the holf yeor ended September 30, 2026, the Bonk opproprioted its\noccumuloted losses of <8,73,334.22 Lokhs os of Morch 31, 2026, ogoinst on\nequivolent bolonce stonding to the credit of the Shore Premium Account\npursuont to'], 18, 'the Bank appropriated its accumulated losses of ₹8,73,334.22 Lakhs as of March 31, 2026, against an equivalent balance standing to the credit of the Share Premium Account', 'quote not found on page 18/17: best ratio 0.88 < 0.9'],
+  ];
+  it.each(MILIND)("Milind's row %s: on the cited page, still dropped (decision pending)", (_, pages, page, quote, reason) => {
+    const r = verifyQuotes([sig(page, quote)], pages);
+    expect(r.dropped.map((d) => d.reason)).toEqual([reason]);
+  });
+
+  const page = 'Total income at Rs. 1,245 crore. Our gold loan busi-\nness grew 40% YoY.\nThe pipeline is INR 1,00,000 crores of sanctioned, but not disbursed loans.';
+  const OK: [string, string][] = [
+    ['₹ for Rs.', 'Total income at ₹1,245 crore. Our gold loan business grew 40% YoY.'],
+    ['INR glued to the number', 'The pipeline is INR1,00,000 crores of sanctioned, but not disbursed loans.'],
+    ['₹ for INR', 'The pipeline is ₹ 1,00,000 crores of sanctioned, but not disbursed loans.'],
+    ['hyphenated line break joined', 'Our gold loan business grew 40% YoY.'],
+    ['line-break hyphen copied as "busi- ness"', 'Our gold loan busi- ness grew 40% YoY.'],
+    ['trailing </br> from the model', 'The pipeline is INR 1,00,000 crores of sanctioned, but not disbursed loans.</br>'],
+    ['case and ₹ with a space', 'TOTAL INCOME AT ₹ 1,245 CRORE.'],
+  ];
+  it.each(OK)('matches: %s', (_, quote) => {
+    const r = verifyQuotes([sig(1, quote)], [page]);
+    expect(r.dropped.map((d) => d.reason)).toEqual([]);
+    expect(r.kept[0]!.match.ratio).toBe(1);
+    expect(r.kept[0]!.evidence_quote).not.toContain('</br>');
+  });
+
+  it('still rejects a quote that is not in the filing, and a real quote more than ±1 page away', () => {
+    const pages = [page, 'Nothing.', 'Nothing.'];
+    const r = verifyQuotes([sig(1, 'Our gold loan business grew 60% YoY and we expect it to double.'), sig(3, 'Our gold loan business grew 40% YoY.')], pages);
+    expect(r.kept).toEqual([]);
+    expect(r.dropped.map((d) => d.reason)).toEqual([expect.stringContaining('quote not found on page 1/2'), expect.stringContaining('quote not found on page 3/2')]);
+  });
+});

@@ -4,7 +4,7 @@ import type { SignalsConfig } from '../signals/pat-surprise.ts';
 import { quantRules } from '../signals/rules/index.ts';
 import { stockMismatch, type StockIdentity } from '../signals/doc-identity.ts';
 import { mergeQualDuplicates, type QualRow } from '../signals/merge.ts';
-import { CoreSignalsSchema, normaliseForMatch, verifyQuotes } from '../signals/qual.ts';
+import { CoreSignalsSchema, normaliseForKey, verifyQuotes } from '../signals/qual.ts';
 import type { JobLog, JobRunResult, StageReport } from './job-log.ts';
 
 /** One analysis to read qual signals from: the latest prompt version per (doc bytes, prompt, stock). */
@@ -67,7 +67,7 @@ export interface SignalsReport extends StageReport {
 
 /** D44: keyed on the document's bytes and the quote, not the analysis, so a prompt version bump citing the same passage adds nothing. */
 const qualKey = (a: SignalAnalysis, type: string, quote: string) =>
-  `${a.stockId}:qual:${a.docSha256}:${type}:${createHash('sha1').update(normaliseForMatch(quote)).digest('hex')}`;
+  `${a.stockId}:qual:${a.docSha256}:${type}:${createHash('sha1').update(normaliseForKey(quote)).digest('hex')}`;
 
 /** D5: numbers that trigger quant signals come only from XBRL or values computed from it, never from the LLM. */
 const RULE_METHODS: ReadonlySet<MetricRow['method']> = new Set(['xbrl', 'computed']);

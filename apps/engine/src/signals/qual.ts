@@ -36,15 +36,38 @@ const normaliseChar = (c: string) =>
         .replace(/[“”]/g, '"')
         .replace(/[‐‑‒–—―−]/g, '-');
 
-/** Compare text as it reads, not as the PDF lays it out: case, Unicode forms, quote/dash variants and whitespace are ignored. */
-export const normaliseForMatch = (s: string) => Array.from(s, normaliseChar).join('');
+/** D44: the signal dedupe key's form of a quote; frozen at the B-12 rules so a matcher change never re-keys stored rows. */
+export const normaliseForKey = (s: string) => Array.from(s, normaliseChar).join('');
+
+/**
+ * D100: spans that read the same however the PDF or the model wrote them, matched at a position of the original text:
+ * a <br> tag (the model appends `</br>`), a hyphen at a line break (busi-\nness = business), ₹ / Rs. / INR before a number.
+ */
+const BR = /<\/?br\s*\/?>/giu;
+/** A hyphen then a line break in the PDF, which the model often copies as "tech- led": joined on both sides. */
+const HYPHEN_BREAK = /(?<=\p{L})[-‐‑]\s+(?=\p{L})/gu;
+const SPANS: [RegExp, string][] = [
+  [new RegExp(BR.source, 'iuy'), ''],
+  [new RegExp(HYPHEN_BREAK.source, 'uy'), ''],
+  [/(?:₹|(?<![\p{L}\p{N}])(?:rs\.?|inr)(?=\s*\d))/iuy, '₹'],
+];
 
 /** The normalised text plus, for each of its characters, the index of the original character it came from. */
 function normaliseWithMap(s: string): { text: string; from: number[] } {
   let text = '';
   const from: number[] = [];
   let i = 0;
-  for (const c of s) {
+  outer: while (i < s.length) {
+    for (const [re, to] of SPANS) {
+      re.lastIndex = i;
+      const m = re.exec(s);
+      if (!m) continue;
+      text += to;
+      for (let k = 0; k < to.length; k++) from.push(i);
+      i += m[0].length || 1;
+      continue outer;
+    }
+    const c = String.fromCodePoint(s.codePointAt(i)!);
     const n = normaliseChar(c);
     text += n;
     for (let k = 0; k < n.length; k++) from.push(i);
@@ -53,9 +76,13 @@ function normaliseWithMap(s: string): { text: string; from: number[] } {
   return { text, from };
 }
 
+/** Compare text as it reads, not as the PDF lays it out: case, Unicode forms, quote/dash/₹ variants, <br>, hyphenated line breaks and whitespace are ignored. */
+export const normaliseForMatch = (s: string) => normaliseWithMap(s).text;
+
 const NEGATIONS = new Set(['not', 'no', 'nor', 'never', 'neither', 'none', 'nil', 'without', 'cannot']);
 /** Words as read, hyphenated ones joined (re-estimation = reestimation). */
-const words = (s: string) => s.normalize('NFKC').toLowerCase().replace(/(\p{L})[-‐‑‒–—―−](\p{L})/gu, '$1$2').split(/[^\p{L}\p{N}]+/u).filter(Boolean);
+const spansRead = (s: string) => SPANS.reduce((t, [re, to]) => t.replace(new RegExp(re.source, re.flags.replace('y', 'g')), to === '₹' ? ' ' : to), s);
+const words = (s: string) => spansRead(s).normalize('NFKC').toLowerCase().replace(/(\p{L})[-‐‑‒–—―−](\p{L})/gu, '$1$2').split(/[^\p{L}\p{N}]+/u).filter(Boolean);
 const numbers = (s: string) => normaliseForMatch(s).match(/\d+/g) ?? [];
 
 /** Fewest edits that turn `quote` into some passage of `text`, and where that passage starts and ends (Sellers 1980). */
@@ -136,7 +163,8 @@ export function verifyQuotes<S extends Evidence = QualSignal>(signals: S[], text
   const dropped: { signal: S; reason: string }[] = [];
   for (const signal of signals) {
     const cited = signal.evidence_page;
-    const raw = signal.evidence_quote.trim().replace(/^(\.\.\.|…)|(\.\.\.|…)$/g, '').trim();
+    const untagged = signal.evidence_quote.replace(BR, ' ').trim(); // D100: the stored quote never carries the model's </br>
+    const raw = untagged.replace(/^(\.\.\.|…)|(\.\.\.|…)$/g, '').trim();
     const quote = normaliseForMatch(raw);
     const pages = [cited, cited - 1, cited + 1].filter((p) => p >= 1 && p <= textByPage.length);
     if (!pages.length) {
@@ -154,7 +182,8 @@ export function verifyQuotes<S extends Evidence = QualSignal>(signals: S[], text
     }
     const exact = pages.find((p) => normaliseForMatch(textByPage[p - 1]!).includes(quote));
     if (exact !== undefined) {
-      kept.push({ ...signal, evidence_page: exact, match: { page: exact, ratio: 1 }, ...(exact !== cited && { model_quote: signal.evidence_quote }) });
+      const moved = exact !== cited || untagged !== signal.evidence_quote.trim();
+      kept.push({ ...signal, evidence_page: exact, evidence_quote: untagged, match: { page: exact, ratio: 1 }, ...(moved && { model_quote: signal.evidence_quote }) });
       continue;
     }
     let best: { page: number; ratio: number; passage: string; problem: string | null } | null = null;
@@ -164,7 +193,7 @@ export function verifyQuotes<S extends Evidence = QualSignal>(signals: S[], text
       const b = bestPassage(quote, text);
       const ratio = 1 - b.edits / quote.length;
       if (best && ratio <= best.ratio) continue;
-      const passage = b.end > b.start ? page.slice(from[b.start], from[b.end - 1]! + 1).replace(/\s+/g, ' ').trim() : '';
+      const passage = b.end > b.start ? page.slice(from[b.start], from[b.end - 1]! + 1).replace(HYPHEN_BREAK, '').replace(/\s+/g, ' ').trim() : '';
       best = { page: p, ratio, passage, problem: wordProblem(raw, passage) };
     }
     if (best && best.ratio >= MIN_MATCH_RATIO && !best.problem) {
