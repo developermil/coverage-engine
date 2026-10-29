@@ -1,5 +1,5 @@
 import { MemoryJobLog } from './job-log.ts';
-import { linkOnlyReason, type LinkFetchRepo, type LinkLetterDoc, type LinkStatus } from './link-fetch.ts';
+import { linkOnlyReason, type LinkFetchRepo, type LinkLetterDoc, type LinkStatus, NO_PDF_URL } from './link-fetch.ts';
 
 type Row = LinkLetterDoc & { url: string; label: string; linkStatus: LinkStatus | null; linkError: string | null };
 type Linked = { linkOfId: number; stockId: number; source: string; sourceId: string; docType: 'TRANSCRIPT'; url: string; sha256: string; blobPath: string; status: 'fetched' };
@@ -14,7 +14,7 @@ export class MemoryLinkFetchRepo extends MemoryJobLog implements LinkFetchRepo {
   }
   async listLinkPending(): Promise<LinkLetterDoc[]> {
     return this.rows
-      .filter((r) => r.linkStatus === null || r.linkStatus === 'failed')
+      .filter((r) => r.linkStatus === null || r.linkStatus === 'failed' || (r.linkStatus === 'link_only' && !!r.linkError?.startsWith(`${NO_PDF_URL}:`))) // D106
       .map(({ id, stockId, source, sourceId, filedAt, textRef, blobPath }) => ({ id, stockId, source, sourceId, filedAt, textRef, blobPath }));
   }
   async markLink(id: number, status: LinkStatus, error: string | null): Promise<void> {

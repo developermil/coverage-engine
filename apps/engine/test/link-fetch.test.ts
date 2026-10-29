@@ -90,18 +90,18 @@ describe('B-11b transcript link-letter fetch (D23)', () => {
     expect(repo.linked).toHaveLength(1);
   });
 
-  it('a letter with 0 or ≥ 2 candidate URLs is not fetched and is listed (link only, with the reason)', async () => {
+  it('a letter with 0 or ≥ 2 candidate URLs is not fetched and is listed (link only, with the reason); an IR page is tried once (D106)', async () => {
     const { blobs, repo } = await setup({ LT: LETTERS.LT, TWO: LETTERS.TWO });
     const f = fetcher({});
     const r = await runLinkFetch({ repo, blobs, fetcher: f });
-    expect(f.sent).toEqual([]);
+    expect(f.sent).toEqual(['https://investors.larsentoubro.com/Transcripts-Archives.aspx']);
     expect(r).toMatchObject({ ok: true, nIn: 2, nOut: 0, linkOnly: 2 });
     expect(repo.rows.map((d) => [d.linkStatus, d.linkError])).toEqual([
-      ['link_only', 'no PDF URL on the company domain: https://investors.larsentoubro.com/Transcripts-Archives.aspx'],
+      ['link_only', 'IR page: HTTP 404 from https://investors.larsentoubro.com/Transcripts-Archives.aspx'],
       ['link_only', '2 PDF URLs, none names a transcript: https://www.abc.co.in/a1.pdf, https://www.abc.co.in/b2.pdf'],
     ]);
     expect(await repo.listLinkOnly()).toEqual([
-      { label: 'LT', url: 'https://www.bseindia.com/LT.pdf', reason: 'no PDF URL on the company domain: https://investors.larsentoubro.com/Transcripts-Archives.aspx' },
+      { label: 'LT', url: 'https://www.bseindia.com/LT.pdf', reason: 'IR page: HTTP 404 from https://investors.larsentoubro.com/Transcripts-Archives.aspx' },
       { label: 'TWO', url: 'https://www.bseindia.com/TWO.pdf', reason: '2 PDF URLs, none names a transcript: https://www.abc.co.in/a1.pdf, https://www.abc.co.in/b2.pdf' },
     ]);
   });
@@ -241,16 +241,17 @@ describe('B-11b transcript link-letter fetch (D23)', () => {
     // Page-1 text of two real NSE filings, copied from the ce_nse26 blob store (test/fixtures/letters/README.md).
     const fixture = (name: string) => JSON.parse(readFileSync(new URL(`fixtures/letters/${name}`, import.meta.url), 'utf8')) as string[];
 
-    it('reads NSE letters with the same D23 rules: ABCAPITAL #181 and ICICIBANK #1143 print IR pages only → link only, 0 requests', async () => {
+    it('reads NSE letters with the same D23 rules: ABCAPITAL #181 and ICICIBANK #1143 print IR pages only → one IR page each (D106), link only when it 404s', async () => {
       const { blobs, repo } = await setup({ ABCAPITAL: fixture('nse-abcapital-181.json'), ICICIBANK: fixture('nse-icicibank-1143.json') }, 'nse');
       const f = fetcher({});
       const r = await runLinkFetch({ repo, blobs, fetcher: f, readLinks: async () => [] });
       expect(r).toMatchObject({ ok: true, nIn: 2, nOut: 0, linkOnly: 2, transcripts: 0 });
-      expect(f.sent).toEqual([]);
+      expect(f.sent).toEqual(['https://www.adityabirlacapital.com/investor-relations/quarterly-results', 'https://www.icici.bank.in/about-us/qfr']); // the cut 'news-' URL is skipped
       expect(repo.rows.map((d) => [d.linkStatus, d.linkError])).toEqual([
-        ['link_only', 'no PDF URL on the company domain: https://www.adityabirlacapital.com/investor-relations/quarterly-results'],
-        ['link_only', 'no PDF URL on the company domain: https://www.icici.bank.in/about-us/news-, https://www.icici.bank.in/about-us/qfr'], // a URL wrapped at a hyphen is cut there (D47 joins unchanged): still an IR page,
+        ['link_only', 'IR page: HTTP 404 from https://www.adityabirlacapital.com/investor-relations/quarterly-results'],
+        ['link_only', 'IR page: HTTP 404 from https://www.icici.bank.in/about-us/qfr'],
       ]);
+      expect(await repo.listLinkPending()).toEqual([]); // tried once: not relisted
     });
 
     it('fetches an NSE letter\'s one company PDF; the stored transcript\'s source names the NSE filing', async () => {
@@ -271,5 +272,50 @@ describe('B-11b transcript link-letter fetch (D23)', () => {
       expect(f.sent).toEqual([]);
       expect(repo.rows.map((d) => d.linkError)).toEqual(['no PDF URL on the company domain', 'no PDF URL on the company domain']);
     });
+  });
+});
+
+describe('D106: a letter that prints only a company IR page (INDUSINDBK #2689, 27 Oct)', () => {
+  const PAGE = 'https://www.indusind.com/in/en/investors/investor-landing.html';
+  const FINAL = 'https://www.indusind.bank.in/in/en/investors/investor-landing.html';
+  const T = 'https://www.indusind.bank.in/content/dam/indusind-corporate/investors/QuarterFinancialResults/FY2026-2027/Quarter2/Analyst-Call-Transcript-Q2FY27.pdf';
+  const html = readFileSync(new URL('./fixtures/links/indusind-investor-landing-20261029.html', import.meta.url));
+  const LETTER = letter(`The transcript is available on www.indusind.bank.in and at ${PAGE}`);
+
+  it('fetches the page once (≤ 1 redirect) and the one Q2FY27 transcript PDF (0 redirects); stored like any linked transcript', async () => {
+    const { blobs, repo } = await setup({ INDUSINDBK: LETTER }, 'nse');
+    repo.rows[0]!.filedAt = new Date('2026-10-27T11:26:00+05:30');
+    const calls: [string, string | undefined, number | undefined][] = [];
+    const f: LinkFetcher = {
+      async get(url, accept, maxRedirects) {
+        calls.push([url, accept, maxRedirects]);
+        if (url === PAGE) return { body: new Uint8Array(html), finalUrl: FINAL };
+        if (url === T) return { body: PDF, finalUrl: T };
+        throw new HttpError(404, url, `HTTP 404 from ${url}`);
+      },
+      requests: () => ({}),
+    };
+    const r = await runLinkFetch({ repo, blobs, fetcher: f, readLinks: async () => [] });
+    expect(calls).toEqual([[PAGE, 'text/html', 1], [T, 'application/pdf', 0]]);
+    expect(r).toMatchObject({ ok: true, nOut: 1, linkOnly: 0 });
+    expect(repo.rows[0]).toMatchObject({ linkStatus: 'fetched', linkError: null });
+    expect(repo.linked[0]).toMatchObject({ sourceId: 'nse:ann-INDUSINDBK', linkOfId: 1, url: T });
+  });
+
+  it('a stored link-only letter of that kind is read again once; with no transcript for the quarter it stays link only with the reason', async () => {
+    const { blobs, repo } = await setup({ INDUSINDBK: LETTER }, 'nse');
+    Object.assign(repo.rows[0]!, { filedAt: new Date('2027-01-25T10:00:00+05:30'), linkStatus: 'link_only', linkError: `no PDF URL on the company domain: www.indusind.bank.in, ${PAGE}` });
+    const f: LinkFetcher = { get: async () => ({ body: new Uint8Array(html), finalUrl: FINAL }), requests: () => ({}) };
+    const r = await runLinkFetch({ repo, blobs, fetcher: f, readLinks: async () => [] });
+    expect(r).toMatchObject({ nIn: 1, nOut: 0, linkOnly: 1 });
+    expect(repo.rows[0]!.linkError).toBe(`IR page: no transcript PDF for Q3FY27 on www.indusind.bank.in (page ${PAGE})`);
+    expect(await repo.listLinkPending()).toEqual([]);
+  });
+
+  it('a letter whose company URLs are bare hosts only is not relisted', async () => {
+    const { blobs, repo } = await setup({ X: letter('see www.abc.in') }, 'nse');
+    await runLinkFetch({ repo, blobs, fetcher: fetcher({}), readLinks: async () => [] });
+    expect(repo.rows[0]!.linkError).toBe('no PDF URL on the company domain (no IR page to fetch): www.abc.in');
+    expect(await repo.listLinkPending()).toEqual([]);
   });
 });
