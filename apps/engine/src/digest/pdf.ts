@@ -1,0 +1,80 @@
+import { existsSync } from 'node:fs';
+import { launch } from 'puppeteer-core';
+import type { DigestJSON } from './digest-json.ts';
+import { type EmailAttachment, renderEmailHtml, renderShortEmailHtml } from './email.ts';
+
+/** D111: a PDF render that fails or takes longer than this sends the full HTML email instead. */
+export const PDF_TIMEOUT_MS = 60_000;
+
+/** `CHROMIUM_PATH`, else the image's Debian chromium, else a local Chrome / Edge (the PC, for tests and previews). */
+export function chromiumPath(env: NodeJS.ProcessEnv = process.env): string | null {
+  const candidates = [env.CHROMIUM_PATH, '/usr/bin/chromium', '/usr/bin/chromium-browser',
+    'C:/Program Files/Google/Chrome/Application/chrome.exe', 'C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe'];
+  return candidates.find((p): p is string => !!p && existsSync(p)) ?? null;
+}
+
+export const pdfName = (forDate: string, tenantId: string | null) => `prebell-digest-${forDate}-${tenantId ?? 'all'}.pdf`;
+
+/** D111 print CSS on the full digest HTML: A4, readable size, every card after the first starts a page, links stay links. */
+const PRINT_CSS = `<style>
+@page { size: A4; margin: 14mm 12mm; }
+body { font-size: 14px; -webkit-print-color-adjust: exact; print-color-adjust: exact; }
+[data-card] + [data-card] { break-before: page; }
+[data-card] li, [data-client] li { break-inside: avoid; }
+a { color: #0645ad; }
+</style>`;
+
+export const printHtml = (fullHtml: string) => fullHtml.replace(/<\/head>/i, `${PRINT_CSS}</head>`);
+
+/** Headless Chromium (puppeteer-core + the system browser): HTML → A4 PDF. No network: the HTML is self-contained. */
+export async function htmlToPdf(html: string, o: { executablePath: string; timeoutMs: number }): Promise<Buffer> {
+  const browser = await launch({ executablePath: o.executablePath, headless: true, timeout: o.timeoutMs, protocolTimeout: o.timeoutMs,
+    args: ['--no-sandbox', '--disable-gpu', '--disable-dev-shm-usage', '--no-first-run'] });
+  try {
+    const page = await browser.newPage();
+    await page.setJavaScriptEnabled(false);
+    await page.setContent(html, { waitUntil: 'load', timeout: o.timeoutMs });
+    return Buffer.from(await page.pdf({ format: 'A4', printBackground: true, preferCSSPageSize: true, timeout: o.timeoutMs }));
+  } finally {
+    await browser.close().catch(() => {});
+  }
+}
+
+/** The default renderer: the system Chromium, or a clear error (the caller falls back to the full email). */
+export const systemPdf = (timeoutMs = PDF_TIMEOUT_MS) => (html: string) => {
+  const exe = chromiumPath();
+  if (!exe) return Promise.reject(new Error('no Chromium found (CHROMIUM_PATH, /usr/bin/chromium)'));
+  return htmlToPdf(html, { executablePath: exe, timeoutMs });
+};
+
+/**
+ * D111: the short email + `prebell-digest-<date>-<tenant>.pdf` (the full digest from the same DigestJSON). Never miss a
+ * digest: when the render fails or takes longer than `timeoutMs`, the full HTML email goes out without an attachment.
+ */
+export async function composeDigestEmail(o: {
+  digest: DigestJSON;
+  tenantId: string | null;
+  renderPdf: (html: string) => Promise<Buffer>;
+  timeoutMs?: number;
+  log?: (m: string) => void;
+}): Promise<{ html: string; attachments: EmailAttachment[]; fallback: string | null }> {
+  const { timeoutMs = PDF_TIMEOUT_MS, log = console.error } = o;
+  const full = await renderEmailHtml(o.digest);
+  const label = `digest ${o.digest.forDate}${o.tenantId ? ` tenant=${o.tenantId}` : ''}`;
+  let timer: NodeJS.Timeout | undefined;
+  try {
+    const t0 = Date.now();
+    const pdf = await Promise.race([
+      o.renderPdf(printHtml(full)),
+      new Promise<never>((_, reject) => { timer = setTimeout(() => reject(new Error(`took longer than ${timeoutMs} ms`)), timeoutMs); }),
+    ]);
+    log(`${label}: PDF ${pdf.length} bytes in ${Date.now() - t0} ms; short email + attachment`);
+    return { html: await renderShortEmailHtml(o.digest), attachments: [{ filename: pdfName(o.digest.forDate, o.tenantId), content: pdf, contentType: 'application/pdf' }], fallback: null };
+  } catch (err) {
+    const why = err instanceof Error ? err.message : String(err);
+    log(`${label}: PDF render failed (${why}); sending the full HTML email instead`);
+    return { html: full, attachments: [], fallback: why };
+  } finally {
+    clearTimeout(timer);
+  }
+}

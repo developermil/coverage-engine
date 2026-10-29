@@ -16,6 +16,7 @@ import { budgetFor, loadDeliverySettings, loadDigestSettings, loadLlmSettings } 
 import { buildDigest, type SignalRow } from './digest/build.ts';
 import { renderEmailHtml, sendEmail, type SmtpEnv, smtpFromEnv, widthProblems } from './digest/email.ts';
 import { digestSteps, routeEmails, type TenantEmail } from './digest/recipients.ts';
+import { composeDigestEmail, systemPdf } from './digest/pdf.ts';
 import { PrismaDigestSendRepo, sendDigestOnce } from './digest/send-once.ts';
 import { loadDigestData } from './digest/prisma-repo.ts';
 import { digestRow, recordDigest } from './digest/record.ts';
@@ -137,8 +138,9 @@ const USAGE = `usage (any command takes --db <name>: the same server as DATABASE
                                                        requests in all; a stored quarter costs 0)
   ce run prices [--date <YYYY-MM-DD>]                 (BSE bhavcopy of that IST day or the last trading day before)
   ce run valuation --date <YYYY-MM-DD>                (pe_ttm + market_cap from price_daily and metric)
-  ce digest [--date <YYYY-MM-DD>] [--out <file.html>]  (DigestJSON → HTML file, no send; default today IST, data/digests/<date>.html;
-                                                       after \`ce tenants sync\`: one per tenant, data/digests/<tenant>/<date>.html)
+  ce digest [--date <YYYY-MM-DD>] [--out <file.html>] [--pdf]  (DigestJSON → HTML file, no send; default today IST, data/digests/<date>.html;
+                                                       after \`ce tenants sync\`: one per tenant, data/digests/<tenant>/<date>.html;
+                                                       --pdf: also <date>-email.html + <date>.pdf, what serve sends (D111))
   ce tenants sync                                     (B-26: config/tenants.yaml → tenant tables; watchlist ISINs with no stock row listed;
                                                        B-27: the tenant's active client prompts → tenant_prompt)
   ce prompt test --tenant <id> --prompt <id> --last-quarter [--docs <id,..>] [--budget-inr <N>] [--out <file.md>]
@@ -219,7 +221,7 @@ const OPTIONS = {
   until: { type: 'string' }, save: { type: 'string' }, from: { type: 'string' }, source: { type: 'string' }, 'include-linked': { type: 'boolean' },
   backfill: { type: 'boolean' }, out: { type: 'string' }, quarters: { type: 'string' },
   tenant: { type: 'string' }, prompt: { type: 'string' }, 'last-quarter': { type: 'boolean' }, docs: { type: 'string' }, ids: { type: 'string' }, stocks: { type: 'string' }, quarter: { type: 'string' }, 'max-requests': { type: 'string' }, 'budget-inr': { type: 'string' },
-  'no-cooldown': { type: 'boolean' }, db: { type: 'string' }, 'dry-run': { type: 'boolean' }, 'no-scenarios': { type: 'boolean' }, routing: { type: 'boolean' },
+  'no-cooldown': { type: 'boolean' }, db: { type: 'string' }, 'dry-run': { type: 'boolean' }, 'no-scenarios': { type: 'boolean' }, routing: { type: 'boolean' }, pdf: { type: 'boolean' },
   'max-api': { type: 'string' }, 'max-www': { type: 'string' }, 'max-nse': { type: 'string' }, 'nse-results': { type: 'string' }, groups: { type: 'string' },
   days: { type: 'string' }, sample: { type: 'string' }, seed: { type: 'string' },
   model: { type: 'string' }, n: { type: 'string' }, dir: { type: 'string' }, 'bytes-per-page': { type: 'string' }, 'max-doc-bytes': { type: 'string' },
@@ -386,14 +388,21 @@ async function main(argv: string[]): Promise<number> {
           digests = digests.map((d) => ({ ...d, digest: withScenarios(d.digest, bySymbol) }));
         }
         let ok = true;
-        const emails: TenantEmail[] = [];
+        const emails: (TenantEmail & { digest: DigestJSON })[] = [];
         const stockCount = new Map(tenants.map((t) => [t.id, t.stockIds.length]));
         for (const { tenantId, digest, out } of digests) {
           const html = await renderEmailHtml(digest);
-          emails.push({ tenantId, stockCount: tenantId ? (stockCount.get(tenantId) ?? 0) : 1, subject: `Coverage digest ${forDate}${tenantId ? ` (${tenantId})` : ''}: ${digest.cards.length} card(s)`, html });
+          emails.push({ tenantId, stockCount: tenantId ? (stockCount.get(tenantId) ?? 0) : 1, subject: `Coverage digest ${forDate}${tenantId ? ` (${tenantId})` : ''}: ${digest.cards.length} card(s)`, html, digest });
           if (steps.writeFiles) {
             mkdirSync(dirname(out), { recursive: true });
             writeFileSync(out, html);
+          }
+          if (steps.writeFiles && values.pdf) { // D111 preview: what serve would send (short email + PDF), never sent here
+            const e = await composeDigestEmail({ digest, tenantId, renderPdf: systemPdf() });
+            const base = out.replace(/\.html$/, '');
+            writeFileSync(`${base}-email.html`, e.html);
+            if (e.attachments[0]) writeFileSync(`${base}.pdf`, e.attachments[0].content);
+            console.error(`digest ${forDate}: preview -> ${base}-email.html (${Buffer.byteLength(e.html)} bytes)${e.attachments[0] ? `, ${base}.pdf (${e.attachments[0].content.length} bytes)` : ` (no PDF: ${e.fallback})`}`);
           }
           const width = widthProblems(html);
           console.error(`digest ${forDate}${tenantId ? ` tenant=${tenantId}` : ''}: cards=${digest.cards.length} checklist_updates=${digest.checklistUpdates?.length ?? 0} overflow=${digest.overflow.length} failed=${footer.failed.length} needs_ocr=${footer.needsOcr.length} backlog=${footer.backlog} width_problems=${width.length} -> ${steps.writeFiles ? out : '(not written, --routing)'}`);
@@ -453,7 +462,12 @@ async function main(argv: string[]): Promise<number> {
             return built.ok;
           }
           // D96: shadow (all to SMTP_USER, [SHADOW <tenant>]) unless delivery.live; addresses are never logged
-          const emails = async () => routeEmails({ emails: built.emails, live: loadDeliverySettings().live, smtpUser: smtp.user });
+          // D111: short email + the full digest as a PDF; a failed or slow (> 60 s) render sends the full HTML email instead
+          const emails = async () => {
+            const composed = [];
+            for (const e of built.emails) composed.push({ ...e, ...(await composeDigestEmail({ digest: e.digest, tenantId: e.tenantId, renderPdf: systemPdf() })) });
+            return routeEmails({ emails: composed, live: loadDeliverySettings().live, smtpUser: smtp.user });
+          };
           await sendDigestOnce({ repo: new PrismaDigestSendRepo(db), forDate: date, emails, send: (subject, html, e) => sendEmail(smtp, subject, html, e) });
           return built.ok;
         },

@@ -24,6 +24,10 @@ RUN CI=true pnpm install --frozen-lockfile --prod --ignore-scripts
 
 FROM node:24-bookworm-slim AS runtime
 ENV NODE_ENV=production
+# D111: headless Chromium prints the digest PDF (puppeteer-core drives the system browser; no browser download)
+RUN apt-get update && apt-get install -y --no-install-recommends chromium fonts-dejavu-core fonts-liberation \
+  && rm -rf /var/lib/apt/lists/*
+ENV CHROMIUM_PATH=/usr/bin/chromium
 WORKDIR /app
 COPY --from=prune --chown=node:node /app /app
 # data/ (blobs, NSE session, digests) is a named volume; created here so the volume inherits node's ownership

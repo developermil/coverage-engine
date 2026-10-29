@@ -140,6 +140,7 @@ Qualitative signals come from prompt `qual_signals[]`; types: `guidance_up/down`
 - D67: for a tenant with client prompts, every filing in the window with checklist output shows it: on the stock's card, else as a compact block in "Checklist updates" below the cards (watchlist order, one line per answer + page link, not addressed in one line). Rendered from stored client output only.
 - Footer (always present, R12): documents discovered / analysed / **failed (with links)**, documents with `needs_ocr=true` (scanned, not analysed in MVP), sources unreachable, LLM spend vs. cap, stocks with stale data > 100 days.
 - Rendered once from DigestJSON to HTML with react-email (D14); email = same HTML, sent via SMTP (nodemailer); Slack = Block Kit summary + link to HTML.
+- D111: the sent email is short (date, card count, each card stock with score + top signal type + page link, checklist-update count, footer counts in one line, disclaimer; no quotes) and carries `prebell-digest-<date>-<tenant>.pdf`: the full HTML printed with print CSS (A4, a page break between cards, clickable links) by headless Chromium. A render that fails or takes > 60 s sends the full HTML email instead (logged).
 
 ## §7 Config
 
