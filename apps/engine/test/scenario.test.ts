@@ -188,7 +188,7 @@ describe('a budget stop still serves cached scenarios (session 28)', () => {
 describe('digest card with a scenario (spec §6)', () => {
   it('bull/base/bear table citing the card signal numbers, what to check next, disclaimer; DigestJSON valid; 600 px', async () => {
     const d = buildDigest({ forDate: '2026-10-26', now: NOW, signals: SAMPLE, footer, ...loadDigestSettings() });
-    expect(d.cards.map((c) => c.stock.symbol)).toEqual(['HDFCBANK', 'BAJAJHFL', 'HINDUNILVR']);
+    expect(d.cards.map((c) => c.stock.symbol)).toEqual(['HDFCBANK', 'BAJAJHFL']); // HINDUNILVR 4.3 < the D110 bar 5
     const withS = withScenarios(d, new Map([['HDFCBANK', out([6, 5, 7])]]));
     const card = withS.cards[0]!;
     expect(card.scenarios!.bull[0]!.signalIds).toEqual([6]);

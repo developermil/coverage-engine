@@ -140,6 +140,43 @@ export function renderEmailHtml(d: DigestJSON): Promise<string> {
   return render(doc).then((html) => html.replaceAll('&#x27;', "'"));
 }
 
+/** D111: the footer counts in one line (the PDF and the full email list the documents). */
+export const footerCounts = (f: DigestFooter) =>
+  `Discovered (24 h): ${f.discovered} · Analysed (24 h): ${f.analysed} · Failed: ${f.failed.length} · Scanned, needs OCR (not analysed): ${f.needsOcr.length} · ` +
+  `Transcript link only: ${f.linkOnly?.length ?? 0} · Sources unreachable: ${f.sourcesUnreachable.length} · Stale data: ${f.staleStocks.length} · ` +
+  `Deferred (budget): ${f.backlog} · LLM spend today: ${inr(f.spendInr)} of ${inr(f.capInr)}`;
+
+/**
+ * D111: the short email that carries the PDF. Date, card count, each card stock with its score and one-line reason (its top
+ * signal type + page link), the checklist-update count, the footer counts in one line and the disclaimer. No quotes.
+ */
+export function renderShortEmailHtml(d: DigestJSON): Promise<string> {
+  const reason = (c: DigestCard) => {
+    const s = c.signals[0];
+    if (!s) return null;
+    const href = s.page ? `${s.link}#page=${s.page}` : s.link;
+    return [` · [${s.severity}] ${s.ruleId} · `, h(Link, { key: 'l', href }, s.page ? `p. ${s.page}` : 'filing')];
+  };
+  const doc = h(Html, { lang: 'en' },
+    h(Head, null),
+    h(Body, { style: { fontFamily: 'Arial, sans-serif', backgroundColor: '#ffffff', margin: '0', padding: '0' } },
+      h(Container, { style: { maxWidth: `${WIDTH}px`, width: '100%', padding: '0 8px' } },
+        h(Heading, { as: 'h2' }, `Coverage digest ${d.forDate}`),
+        h(Text, null, `${d.cards.length} card(s). The full digest (quotes, scenarios, checklist, overflow) is in the attached PDF.`),
+        d.cards.length
+          ? h('ol', { style: { paddingLeft: '20px', fontSize: '14px', ...breakable } }, d.cards.map((c, i) =>
+              h('li', { key: i, 'data-short-card': c.stock.symbol, style: { marginBottom: '4px' } } as Record<string, unknown>, h('b', null, c.stock.symbol), ` score ${c.score}`, reason(c))))
+          : h(Text, null, 'No stock reached the card bar today.'),
+        h(Text, { style: small }, `Checklist updates: ${d.checklistUpdates?.length ?? 0} · More stocks with signals: ${d.overflow.length}`),
+        h(Hr, null),
+        h(Text, { style: { ...small, ...breakable } }, footerCounts(d.footer)),
+        h(Text, { style: { fontSize: '12px', color: '#777' } }, DISCLAIMER),
+      ),
+    ),
+  );
+  return render(doc).then((html) => html.replaceAll('&#x27;', "'"));
+}
+
 /**
  * B-16 600 px check: the body sits in a max-width 600 px container; no element sets a width, min-width or max-width over
  * 600 px (attribute or CSS, px or em at 16 px); no visible word is longer than 60 characters (it would push the layout
@@ -172,9 +209,15 @@ export function smtpFromEnv(env: NodeJS.ProcessEnv = process.env): SmtpEnv {
   return { host: env.SMTP_HOST!, port: Number(env.SMTP_PORT), user: env.SMTP_USER!, pass: env.SMTP_PASS! };
 }
 
-/** D8: plain SMTP via nodemailer, to SMTP_USER unless D96's routing gives the recipients. */
-export async function sendEmail(smtp: SmtpEnv, subject: string, html: string, rcpt?: { to: string[]; bcc: string[] }): Promise<{ messageId: string }> {
+export interface EmailAttachment {
+  filename: string;
+  content: Buffer;
+  contentType: string;
+}
+
+/** D8: plain SMTP via nodemailer, to SMTP_USER unless D96's routing gives the recipients; D111: the digest PDF rides along. */
+export async function sendEmail(smtp: SmtpEnv, subject: string, html: string, rcpt?: { to: string[]; bcc: string[]; attachments?: EmailAttachment[] }): Promise<{ messageId: string }> {
   const transport = createTransport({ host: smtp.host, port: smtp.port, secure: smtp.port === 465, auth: { user: smtp.user, pass: smtp.pass } });
-  const info = await transport.sendMail({ from: smtp.user, to: rcpt?.to ?? smtp.user, ...(rcpt?.bcc.length ? { bcc: rcpt.bcc } : {}), subject, html });
+  const info = await transport.sendMail({ from: smtp.user, to: rcpt?.to ?? smtp.user, ...(rcpt?.bcc.length ? { bcc: rcpt.bcc } : {}), subject, html, ...(rcpt?.attachments?.length ? { attachments: rcpt.attachments } : {}) });
   return { messageId: info.messageId };
 }

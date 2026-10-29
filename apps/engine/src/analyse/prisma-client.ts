@@ -1,4 +1,5 @@
 import type { PrismaClient } from '@ce/db';
+import { notOcrWaiting } from './ocr-wait.ts';
 import type { BlobStore } from '../blob/types.ts';
 import type { ClientCardSection } from '../digest/digest-json.ts';
 import type { ClientPromptSpec } from '../llm/client-prompt.ts';
@@ -23,7 +24,7 @@ export class PrismaClientDocRepo implements ClientDocRepo {
   async list(o: { stockIds: number[]; docTypes: DocType[]; since?: Date; ids?: number[] }): Promise<ClientDoc[]> {
     const rows = await this.db.document.findMany({
       where: {
-        stockId: { in: o.stockIds }, docType: { in: o.docTypes }, status: { in: ['extracted', 'analysed'] }, sha256: { not: null }, extraction: { needsOcr: false },
+        stockId: { in: o.stockIds }, docType: { in: o.docTypes }, status: { in: ['extracted', 'analysed'] }, sha256: { not: null }, extraction: { needsOcr: false }, ...notOcrWaiting(new Date()), // D112
         OR: [{ linkStatus: null }, { linkStatus: { not: 'fetched' } }], // B-11b: a fetched link letter's transcript is the document
         ...(o.since && { filedAt: { gte: o.since } }), ...(o.ids && { id: { in: o.ids } }),
       },

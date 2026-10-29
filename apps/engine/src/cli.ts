@@ -16,6 +16,10 @@ import { budgetFor, loadDeliverySettings, loadDigestSettings, loadLlmSettings } 
 import { buildDigest, type SignalRow } from './digest/build.ts';
 import { renderEmailHtml, sendEmail, type SmtpEnv, smtpFromEnv, widthProblems } from './digest/email.ts';
 import { digestSteps, routeEmails, type TenantEmail } from './digest/recipients.ts';
+import { composeDigestEmail, systemPdf } from './digest/pdf.ts';
+import { ocrAvailable, sweepOcrDeadline, TesseractEngine } from './extract/ocr.ts';
+import { runOcr } from './stages/ocr.ts';
+import { PrismaOcrRepo } from './stages/prisma-ocr-repo.ts';
 import { PrismaDigestSendRepo, sendDigestOnce } from './digest/send-once.ts';
 import { loadDigestData } from './digest/prisma-repo.ts';
 import { digestRow, recordDigest } from './digest/record.ts';
@@ -118,6 +122,9 @@ const USAGE = `usage (any command takes --db <name>: the same server as DATABASE
   --no-cooldown (discover, run fetch, run xbrl-fetch)  (D66, capped live checks: no D25 cool-down; the first 403 on any exchange
                                                        host stops the run, 0 retries, nothing more sent)
   ce run extract                                      (fetched docs → text pages + needs_ocr; each sha256 parsed once)
+  ce run ocr [--ids <id,..>]                          (D112: local OCR (pdftoppm 300 dpi + tesseract eng) of needs_ocr docs not tried
+                                                       yet, newest filing first, ≤ 80 pages / 10 min each; ≥ 50 % pages with text →
+                                                       the OCR text becomes the extraction, needs_ocr false; --ids: exactly those)
   ce run links                                        (B-11b, D23/D79: each extracted BSE or NSE TRANSCRIPT link letter → the one PDF URL
                                                        it prints, fetched once (0.5 req/s per company host, no other link followed),
                                                        stored and extracted; no/several URLs or a dead link: footer 'link only')
@@ -137,8 +144,9 @@ const USAGE = `usage (any command takes --db <name>: the same server as DATABASE
                                                        requests in all; a stored quarter costs 0)
   ce run prices [--date <YYYY-MM-DD>]                 (BSE bhavcopy of that IST day or the last trading day before)
   ce run valuation --date <YYYY-MM-DD>                (pe_ttm + market_cap from price_daily and metric)
-  ce digest [--date <YYYY-MM-DD>] [--out <file.html>]  (DigestJSON → HTML file, no send; default today IST, data/digests/<date>.html;
-                                                       after \`ce tenants sync\`: one per tenant, data/digests/<tenant>/<date>.html)
+  ce digest [--date <YYYY-MM-DD>] [--out <file.html>] [--pdf]  (DigestJSON → HTML file, no send; default today IST, data/digests/<date>.html;
+                                                       after \`ce tenants sync\`: one per tenant, data/digests/<tenant>/<date>.html;
+                                                       --pdf: also <date>-email.html + <date>.pdf, what serve sends (D111))
   ce tenants sync                                     (B-26: config/tenants.yaml → tenant tables; watchlist ISINs with no stock row listed;
                                                        B-27: the tenant's active client prompts → tenant_prompt)
   ce prompt test --tenant <id> --prompt <id> --last-quarter [--docs <id,..>] [--budget-inr <N>] [--out <file.md>]
@@ -219,7 +227,7 @@ const OPTIONS = {
   until: { type: 'string' }, save: { type: 'string' }, from: { type: 'string' }, source: { type: 'string' }, 'include-linked': { type: 'boolean' },
   backfill: { type: 'boolean' }, out: { type: 'string' }, quarters: { type: 'string' },
   tenant: { type: 'string' }, prompt: { type: 'string' }, 'last-quarter': { type: 'boolean' }, docs: { type: 'string' }, ids: { type: 'string' }, stocks: { type: 'string' }, quarter: { type: 'string' }, 'max-requests': { type: 'string' }, 'budget-inr': { type: 'string' },
-  'no-cooldown': { type: 'boolean' }, db: { type: 'string' }, 'dry-run': { type: 'boolean' }, 'no-scenarios': { type: 'boolean' }, routing: { type: 'boolean' },
+  'no-cooldown': { type: 'boolean' }, db: { type: 'string' }, 'dry-run': { type: 'boolean' }, 'no-scenarios': { type: 'boolean' }, routing: { type: 'boolean' }, pdf: { type: 'boolean' },
   'max-api': { type: 'string' }, 'max-www': { type: 'string' }, 'max-nse': { type: 'string' }, 'nse-results': { type: 'string' }, groups: { type: 'string' },
   days: { type: 'string' }, sample: { type: 'string' }, seed: { type: 'string' },
   model: { type: 'string' }, n: { type: 'string' }, dir: { type: 'string' }, 'bytes-per-page': { type: 'string' }, 'max-doc-bytes': { type: 'string' },
@@ -294,6 +302,16 @@ async function main(argv: string[]): Promise<number> {
         const r = await runExtract({ repo: new PrismaExtractRepo(db), extractor: new PdfExtractor(blobs), blobs });
         console.error(`extract: job_run ${r.jobRunId} ok=${r.ok} to_extract=${r.nIn} extracted=${r.nOut} failed=${r.failed} needs_ocr=${r.needsOcr}`);
         return (r.nOut ? await dedupe(db) : true) && r.ok; // D91: text links need the extracted text
+      },
+      /** D112: local OCR of needs_ocr documents; in the sweep it stops at `deadline` (07:15 IST) and the rest waits. */
+      ocr: async (o: { ids?: number[]; deadline?: Date } = {}) => {
+        if (!ocrAvailable()) {
+          console.error('ocr: pdftoppm/tesseract (eng) not found; skipped (the image installs them)');
+          return true;
+        }
+        const r = await runOcr({ repo: new PrismaOcrRepo(db, blobs), engine: new TesseractEngine(), ...o });
+        console.error(`ocr: job_run ${r.jobRunId} ok=${r.ok} to_ocr=${r.nIn} done=${r.nOut} recovered=${r.recovered} not_recovered=${r.notRecovered} deferred=${r.deferred}${r.error ? ` error=${r.error}` : ''}`);
+        return r.ok;
       },
       /** B-11b (D23): each BSE transcript link letter's one printed PDF, fetched once (own PoliteClient per company host), then extracted. */
       links: async () => {
@@ -386,14 +404,21 @@ async function main(argv: string[]): Promise<number> {
           digests = digests.map((d) => ({ ...d, digest: withScenarios(d.digest, bySymbol) }));
         }
         let ok = true;
-        const emails: TenantEmail[] = [];
+        const emails: (TenantEmail & { digest: DigestJSON })[] = [];
         const stockCount = new Map(tenants.map((t) => [t.id, t.stockIds.length]));
         for (const { tenantId, digest, out } of digests) {
           const html = await renderEmailHtml(digest);
-          emails.push({ tenantId, stockCount: tenantId ? (stockCount.get(tenantId) ?? 0) : 1, subject: `Coverage digest ${forDate}${tenantId ? ` (${tenantId})` : ''}: ${digest.cards.length} card(s)`, html });
+          emails.push({ tenantId, stockCount: tenantId ? (stockCount.get(tenantId) ?? 0) : 1, subject: `Coverage digest ${forDate}${tenantId ? ` (${tenantId})` : ''}: ${digest.cards.length} card(s)`, html, digest });
           if (steps.writeFiles) {
             mkdirSync(dirname(out), { recursive: true });
             writeFileSync(out, html);
+          }
+          if (steps.writeFiles && values.pdf) { // D111 preview: what serve would send (short email + PDF), never sent here
+            const e = await composeDigestEmail({ digest, tenantId, renderPdf: systemPdf() });
+            const base = out.replace(/\.html$/, '');
+            writeFileSync(`${base}-email.html`, e.html);
+            if (e.attachments[0]) writeFileSync(`${base}.pdf`, e.attachments[0].content);
+            console.error(`digest ${forDate}: preview -> ${base}-email.html (${Buffer.byteLength(e.html)} bytes)${e.attachments[0] ? `, ${base}.pdf (${e.attachments[0].content.length} bytes)` : ` (no PDF: ${e.fallback})`}`);
           }
           const width = widthProblems(html);
           console.error(`digest ${forDate}${tenantId ? ` tenant=${tenantId}` : ''}: cards=${digest.cards.length} checklist_updates=${digest.checklistUpdates?.length ?? 0} overflow=${digest.overflow.length} failed=${footer.failed.length} needs_ocr=${footer.needsOcr.length} backlog=${footer.backlog} width_problems=${width.length} -> ${steps.writeFiles ? out : '(not written, --routing)'}`);
@@ -425,10 +450,12 @@ async function main(argv: string[]): Promise<number> {
     }
     if (group === 'serve') {
       // D92: under the BSE budget a BSE stop ends that BSE step, not the job (NSE, analyse and signals still run)
+      let sweepSlot: string | null = null; // D112: the sweep's OCR stops at 07:15 IST of its slot date
       const soft = (what: string, run: () => Promise<boolean>) => softBse(budget !== null, `${budget?.context.job ?? 'serve'} ${what}`, run);
       return await serve(db, {
         begin: (name, slot) => {
           if (budget) budget.context = { job: name, slot };
+          sweepSlot = name === 'sweep' ? slot : null;
         },
         discover: () => soft('discover', async () => {
           const r = await stage.discoverAll(undefined);
@@ -439,6 +466,7 @@ async function main(argv: string[]): Promise<number> {
         xbrl: () => soft('xbrl', stage.xbrl),
         extract: stage.extract,
         links: stage.links,
+        ocr: () => stage.ocr(sweepSlot ? { deadline: sweepOcrDeadline(sweepSlot.slice(0, 10)) } : {}),
         analyse: () => stage.analyse(false),
         signals: stage.signals,
         prices: () => soft('prices', () => stage.prices()),
@@ -453,7 +481,12 @@ async function main(argv: string[]): Promise<number> {
             return built.ok;
           }
           // D96: shadow (all to SMTP_USER, [SHADOW <tenant>]) unless delivery.live; addresses are never logged
-          const emails = async () => routeEmails({ emails: built.emails, live: loadDeliverySettings().live, smtpUser: smtp.user });
+          // D111: short email + the full digest as a PDF; a failed or slow (> 60 s) render sends the full HTML email instead
+          const emails = async () => {
+            const composed = [];
+            for (const e of built.emails) composed.push({ ...e, ...(await composeDigestEmail({ digest: e.digest, tenantId: e.tenantId, renderPdf: systemPdf() })) });
+            return routeEmails({ emails: composed, live: loadDeliverySettings().live, smtpUser: smtp.user });
+          };
           await sendDigestOnce({ repo: new PrismaDigestSendRepo(db), forDate: date, emails, send: (subject, html, e) => sendEmail(smtp, subject, html, e) });
           return built.ok;
         },
@@ -560,6 +593,7 @@ async function main(argv: string[]): Promise<number> {
     if (group === 'run' && cmd === 'xbrl-fetch') return exit(await stage.xbrl());
     if (group === 'run' && cmd === 'extract') return exit(await stage.extract());
     if (group === 'run' && cmd === 'links') return exit(await stage.links());
+    if (group === 'run' && cmd === 'ocr') return exit(await stage.ocr({ ids: values.ids?.split(',').map((i) => positiveInt(i, '--ids', 0)) }));
     if (group === 'run' && cmd === 'analyse' && values.batch && values.collect) throw new WatchlistError('run analyse: --batch or --collect, not both');
     if (group === 'run' && cmd === 'analyse' && (values.batch || values.collect)) {
       const ids = values.ids?.split(',').map((i) => positiveInt(i, '--ids', 0));

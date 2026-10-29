@@ -32,26 +32,27 @@ describe('stock score (spec §5)', () => {
 
 describe('DigestJSON builder (B-16, D16)', () => {
   // S00..S24: a 7-day-old severity 5 (2.5, so all qualify) + a severity-2 tone_shift aged 7 − i/4 days (1.0 → 1.86): score rises with i;
-  // LOW: 3 < 4; SEV5: 2.5 < 4 but severity 5
+  // LOW: 3 < 5; NEAR: 4.8 < 5 (D110 bar; it had a card under the old bar 4); SEV5: 2.5 < 5 but severity 5
   const signals = [
     ...Array.from({ length: 25 }, (_, i) => [sig(`S${String(i).padStart(2, '0')}`, 5, { detectedAt: ago(7) }), sig(`S${String(i).padStart(2, '0')}`, 2, { ruleId: 'tone_shift', detectedAt: ago(7 - i / 4) })]).flat(),
     sig('LOW', 3),
+    sig('NEAR', 3), sig('NEAR', 2, { ruleId: 'tone_shift', detectedAt: ago(1.4) }),
     sig('SEV5', 5, { detectedAt: ago(7) }), // score 2.5 < 4, but severity 5
   ];
   const d = buildDigest({ forDate: '2026-10-24', now: NOW, signals, footer: footer(), ...settings });
 
-  it('config: max_cards 10 (D102), card_threshold 4, stale_days 100', () => {
-    expect(settings).toEqual({ maxCards: 10, cardThreshold: 4, staleDays: 100 });
+  it('config: max_cards 20 as a ceiling, card_threshold 5 (D110), stale_days 100', () => {
+    expect(settings).toEqual({ maxCards: 20, cardThreshold: 5, staleDays: 100 });
   });
-  it('≤ 10 cards, by score desc; the rest of the qualifying stocks are one-line overflow rows, by score desc', () => {
-    expect(d.cards).toHaveLength(10);
+  it('≤ 20 cards, by score desc; the rest of the qualifying stocks are one-line overflow rows, by score desc', () => {
+    expect(d.cards).toHaveLength(20);
     const scores = d.cards.map((c) => c.score);
     expect(scores).toEqual([...scores].sort((a, b) => b - a));
     expect(d.cards[0]!.stock.symbol).toBe('S24');
-    expect(d.overflow.map((o) => o.stock.symbol)).toEqual([...Array.from({ length: 15 }, (_, i) => `S${String(14 - i).padStart(2, '0')}`), 'SEV5']);
+    expect(d.overflow.map((o) => o.stock.symbol)).toEqual([...Array.from({ length: 5 }, (_, i) => `S${String(4 - i).padStart(2, '0')}`), 'SEV5']);
     const over = d.overflow.map((o) => o.score);
     expect(over).toEqual([...over].sort((a, b) => b - a));
-    expect([...d.cards, ...d.overflow].some((c) => c.stock.symbol === 'LOW')).toBe(false);
+    expect([...d.cards, ...d.overflow].some((c) => c.stock.symbol === 'LOW' || c.stock.symbol === 'NEAR')).toBe(false);
   });
   it('a card has ≤ 5 signals, strongest first, each with link and page', () => {
     for (const c of d.cards) {
@@ -86,9 +87,9 @@ describe('email HTML from DigestJSON (B-16, react-email)', () => {
     expect(widthProblems(html.replace('<body', '<body><table width="640"><tr><td>x</td></tr></table'))).toEqual(expect.arrayContaining([expect.stringMatching(/640/)]));
     expect(widthProblems(html.replace('Coverage digest', `Coverage digest ${'x'.repeat(80)}`))).toEqual(expect.arrayContaining([expect.stringMatching(/long word/)]));
   });
-  it('10 cards; every card has the disclaimer; signals link to the PDF page', () => {
-    expect(html.match(/data-card="/g)).toHaveLength(10);
-    expect(html.split(DISCLAIMER).length - 1).toBe(11); // 10 cards + footer (D9)
+  it('20 cards (D110 ceiling); every card has the disclaimer; signals link to the PDF page', () => {
+    expect(html.match(/data-card="/g)).toHaveLength(20);
+    expect(html.split(DISCLAIMER).length - 1).toBe(21); // 20 cards + footer (D9)
     expect(html).toContain(`href="${PDF}#page=3"`);
     expect(html).toContain('Rural demand improved sequentially in the quarter');
   });
