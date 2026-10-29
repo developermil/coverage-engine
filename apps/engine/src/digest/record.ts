@@ -1,0 +1,31 @@
+import type { PrismaClient } from '@ce/db';
+import type { DigestFooter, DigestJSON } from './digest-json.ts';
+
+type Db = Pick<PrismaClient, 'digest'>;
+
+/** D109: what the `digest` row of a date keeps: cards summed over tenants, per-tenant counts and the footer counts (no lists). */
+export function digestRow(digests: { tenantId: string | null; digest: DigestJSON }[], footer: DigestFooter) {
+  return {
+    nCards: digests.reduce((n, d) => n + d.digest.cards.length, 0),
+    footer: {
+      tenants: Object.fromEntries(digests.map((d) => [d.tenantId ?? '-', { cards: d.digest.cards.length, checklistUpdates: d.digest.checklistUpdates?.length ?? 0, overflow: d.digest.overflow.length }])),
+      discovered: footer.discovered,
+      analysed: footer.analysed,
+      failed: footer.failed.length,
+      needsOcr: footer.needsOcr.length,
+      linkOnly: footer.linkOnly?.length ?? 0,
+      sourcesUnreachable: footer.sourcesUnreachable.length,
+      staleStocks: footer.staleStocks.length,
+      backlog: footer.backlog,
+      spendInr: footer.spendInr,
+      capInr: footer.capInr,
+      bse: footer.bse ? { api: footer.bse.api, apiCap: footer.bse.apiCap, www: footer.bse.www, wwwCap: footer.bse.wwwCap, paused: footer.bse.paused } : null,
+    },
+  };
+}
+
+/** D109: writes the counts on the date's row (created if missing); sent_email_at is left to the send claim (B-17). */
+export async function recordDigest(db: Db, forDate: string, row: ReturnType<typeof digestRow>): Promise<void> {
+  const date = new Date(`${forDate}T00:00:00Z`);
+  await db.digest.upsert({ where: { forDate: date }, create: { forDate: date, ...row }, update: row });
+}

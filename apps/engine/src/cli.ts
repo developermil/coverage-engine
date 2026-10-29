@@ -18,6 +18,7 @@ import { renderEmailHtml, sendEmail, type SmtpEnv, smtpFromEnv, widthProblems } 
 import { digestSteps, routeEmails, type TenantEmail } from './digest/recipients.ts';
 import { PrismaDigestSendRepo, sendDigestOnce } from './digest/send-once.ts';
 import { loadDigestData } from './digest/prisma-repo.ts';
+import { digestRow, recordDigest } from './digest/record.ts';
 import type { DigestJSON } from './digest/digest-json.ts';
 import { PrismaScenarioRepo } from './digest/prisma-scenario-repo.ts';
 import { priceTargetHits, renderScenariosMarkdown, runScenarios, type ScenarioOutput, type ScenarioRunReport, scenarioTargets, withScenarios } from './digest/scenario.ts';
@@ -399,7 +400,7 @@ async function main(argv: string[]): Promise<number> {
           for (const w of width) console.error(`  WARNING width: ${w}`);
           ok &&= width.length === 0;
         }
-        return { ok, emails };
+        return { ok, emails, row: digestRow(digests, footer) };
       },
       /** D35: NSE's all-company list first, then BSE's market-wide list as a capped cross-check, from the stored marks. */
       discoverAll: async (since: string | undefined, save?: string, caps: MarketCaps = {}) => {
@@ -443,6 +444,7 @@ async function main(argv: string[]): Promise<number> {
         prices: () => soft('prices', () => stage.prices()),
         digest: async (date) => {
           const built = await stage.digestFiles(date);
+          await recordDigest(db, date, built.row); // D109: the row keeps the counts of what was built (before the send claim)
           let smtp: SmtpEnv;
           try {
             smtp = smtpFromEnv();

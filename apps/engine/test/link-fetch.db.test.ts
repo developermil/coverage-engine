@@ -64,7 +64,7 @@ describe('link-letter fetch on Postgres (B-11b)', () => {
     const r = await runLinkFetch({ repo, blobs, fetcher, readLinks });
     expect(r).toMatchObject({ ok: true, nIn: 3, nOut: 2, linkOnly: 1 });
     expect(opened).toBe(3);
-    expect(sent).toEqual([HP_URL, NSE_URL]);
+    expect(sent).toEqual([HP_URL, 'https://investors.larsentoubro.com/Transcripts-Archives.aspx', NSE_URL]); // D106: the IR page is tried once
 
     const sha = createHash('sha256').update(PDF).digest('hex');
     const linked = await db.document.findMany({ where: { source: 'link' }, orderBy: { id: 'asc' } });
@@ -82,11 +82,11 @@ describe('link-letter fetch on Postgres (B-11b)', () => {
     expect(toAnalyse.map((d) => d.id)).toContain(lt.id);
 
     const { footer } = await loadDigestData(db, { forDate: '2026-07-30', now: new Date('2026-07-30T07:30:00+05:30'), capInr: 100, skippedPrompts: [], staleDays: 120 });
-    expect(footer.linkOnly).toEqual([{ label: expect.stringContaining('HINDPETRO'), url: lt.url, reason: 'no PDF URL on the company domain: https://investors.larsentoubro.com/Transcripts-Archives.aspx' }]);
+    expect(footer.linkOnly).toEqual([{ label: expect.stringContaining('HINDPETRO'), url: lt.url, reason: 'IR page: HTTP 404 from https://investors.larsentoubro.com/Transcripts-Archives.aspx' }]);
 
     const again = await runLinkFetch({ repo, blobs, fetcher });
     expect(again).toMatchObject({ nIn: 0, nOut: 0 });
-    expect(sent).toHaveLength(2);
+    expect(sent).toHaveLength(3); // nothing new: the IR page is not tried again
     expect(await db.document.count({ where: { source: 'link' } })).toBe(2);
   });
 });
