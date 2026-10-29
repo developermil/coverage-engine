@@ -17,8 +17,8 @@ llm:
   budget_inr_daily: 200 # hard cap: no call whose worst-case cost would take today's (IST) spend past it (I4)
   budget_inr_backfill: 200 # the cap for `ce run analyse --backfill`; raise it for the B-20/B-26 backfill run
 digest: # spec §5–§6
-  max_cards: 10 # cards by score desc; the rest are one-line rows (D102: 20 → 10)
-  card_threshold: 4 # stock score (top 3 signals by severity × recency weight, one per type, D102) for a card; any severity-5 signal also gets one
+  max_cards: 20 # safety ceiling only (D110: 10 → 20); cards by score desc, the rest are one-line rows
+  card_threshold: 5 # D110 quality bar (was 4): stock score (top 3 signals by severity × recency weight, one per type, D102) for a card; any severity-5 signal also gets one
   stale_days: 100 # footer lists stocks whose latest XBRL quarter ended longer ago than this
 delivery: # D96 (refines D8); recipients live only in .env as DIGEST_TO_<TENANT_ID_UPPER_SNAKE>
   live: false # false: every tenant's digest to SMTP_USER only, subject [SHADOW <tenant id>]; Milind flips it after the shadow review
