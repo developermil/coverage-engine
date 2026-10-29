@@ -17,7 +17,7 @@ const docLabel = (d: { docType: string; filedAt: Date; stock: { nseSymbol: strin
  */
 export async function loadDigestData(
   db: Db,
-  o: { forDate: string; now: Date; capInr: number; skippedPrompts: string[]; staleDays: number; bseCaps?: { api: number; www: number } | null },
+  o: { forDate: string; now: Date; capInr: number; skippedPrompts: string[]; staleDays: number; bseCaps?: { api: number; www: number } | null; log?: (line: string) => void },
 ): Promise<{ signals: SignalRow[]; footer: DigestFooter }> {
   const dayAgo = new Date(o.now.getTime() - DAY);
   const rows = await db.signal.findMany({
@@ -26,6 +26,11 @@ export async function loadDigestData(
     orderBy: { id: 'asc' },
   });
   const docOf = (e: unknown) => ((e ?? {}) as { doc_id?: unknown }).doc_id ?? null;
+  // D104: recency is weighed from the signal's document filing time; a signal without one falls back to detected_at
+  const docIds = [...new Set(rows.map((s) => docOf(s.evidence)).filter((d): d is number => typeof d === 'number'))];
+  const filedAt = new Map((await db.document.findMany({ where: { id: { in: docIds } }, select: { id: true, filedAt: true } })).map((d) => [d.id, d.filedAt]));
+  const noFiled = rows.filter((s) => !filedAt.has(docOf(s.evidence) as number)).length;
+  if (noFiled) (o.log ?? console.log)(`digest: ${noFiled} of ${rows.length} signal(s) have no document filed_at; recency uses detected_at (D104)`);
   const signals = rows.map((s): SignalRow => {
     const payload = (s.payload ?? {}) as Record<string, unknown>;
     const ev = (s.evidence ?? {}) as Record<string, unknown>; // evidence.model_quote is never read (D38)
@@ -40,6 +45,7 @@ export async function loadDigestData(
       page: typeof ev.page === 'number' ? ev.page : null,
       quote: typeof ev.quote === 'string' ? ev.quote : null,
       detectedAt: s.detectedAt,
+      filedAt: filedAt.get(docOf(s.evidence) as number) ?? null,
       ...(s.dups.length && { filings: new Set([s.evidence, ...s.dups.map((d) => d.evidence)].map(docOf)).size }),
     };
   });

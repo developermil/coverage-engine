@@ -14,6 +14,7 @@ export interface SignalRow {
   page: number | null;
   quote: string | null; // filing text (D37/D38)
   detectedAt: Date;
+  filedAt?: Date | null; // D104: the document's exchange filing time; recency is weighed from it
   filings?: number; // D91: the filings this fact was merged from, when more than one
 }
 
@@ -32,6 +33,7 @@ export function buildDigest(o: { forDate: string; now: Date; signals: SignalRow[
       signals: sigs.slice(0, SIGNALS_PER_CARD).map((s) => ({
         ...(s.id === undefined ? {} : { id: s.id }),
         ruleId: s.ruleId, kind: s.kind, severity: s.severity, text: s.text, link: s.link, page: s.page, quote: s.quote, detectedAt: s.detectedAt.toISOString(),
+        ...(s.filedAt ? { filedAt: s.filedAt.toISOString() } : {}),
         ...(s.filings && s.filings > 1 ? { filings: s.filings } : {}),
       })),
       why: null,

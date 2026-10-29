@@ -7,8 +7,11 @@ export const SCORE_TOP_TYPES = 3;
 /** spec §5: 1.0 today → 0.5 at 7 days, linear; 0 outside the window (and for a signal from the future). */
 export const recencyWeight = (ageDays: number) => (ageDays < 0 || ageDays > SCORE_WINDOW_DAYS ? 0 : 1 - ageDays / (2 * SCORE_WINDOW_DAYS));
 
-type Scored = { ruleId: string; severity: number; detectedAt: Date };
-const ageDays = (s: Scored, now: Date) => (now.getTime() - s.detectedAt.getTime()) / DAY;
+/** `filedAt`: the exchange filing time of the signal's document (D104); null or absent → `detectedAt`. */
+type Scored = { ruleId: string; severity: number; detectedAt: Date; filedAt?: Date | null };
+/** D104: a signal is as old as its filing, so a July deck detected by yesterday's backfill is outside the window. */
+export const signalTime = (s: Scored) => s.filedAt ?? s.detectedAt;
+const ageDays = (s: Scored, now: Date) => (now.getTime() - signalTime(s).getTime()) / DAY;
 const weighted = (s: Scored, now: Date) => s.severity * recencyWeight(ageDays(s, now));
 
 /**
@@ -47,7 +50,7 @@ export function rankForCards<T extends Scored & { stock: { symbol: string } }>(s
   for (const s of signals) if (recencyWeight(ageDays(s, now)) > 0) byStock.set(s.stock.symbol, [...(byStock.get(s.stock.symbol) ?? []), s]);
   return [...byStock.values()]
     .filter((sigs) => getsCard(sigs, now, cardThreshold))
-    .map((sigs) => ({ sigs: cardOrder(sigs, now), score: round(stockScore(sigs, now)), evidence: round(totalEvidence(sigs, now)), newest: Math.max(...sigs.map((s) => s.detectedAt.getTime())) }))
+    .map((sigs) => ({ sigs: cardOrder(sigs, now), score: round(stockScore(sigs, now)), evidence: round(totalEvidence(sigs, now)), newest: Math.max(...sigs.map((s) => signalTime(s).getTime())) }))
     .sort((a, b) => b.score - a.score || b.evidence - a.evidence || b.newest - a.newest || a.sigs[0]!.stock.symbol.localeCompare(b.sigs[0]!.stock.symbol))
     .map(({ sigs, score }) => ({ sigs, score }));
 }

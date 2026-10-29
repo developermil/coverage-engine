@@ -131,7 +131,7 @@ D68: `rev_accel` compares this quarter's YoY growth with the average of the prev
 
 Qualitative signals come from prompt `qual_signals[]`; types: `guidance_up/down`, `tone_shift`, `capex_cycle`, `new_segment`, `auditor_flag`, `rpt_flag`, `mgmt_change`, `demand_inflection`. Every qual signal must cite `evidence_page` + `evidence_quote` that is **string-matched** against the extracted text; unmatched ⇒ signal dropped and logged.
 
-**Stock score** (D102) = Σ severity × recency weight (1.0 today → 0.5 at 7 days) over the stock's **top 3 signals, at most one per signal type** (strongest of each type by severity × weight). A stock gets a digest card if score ≥ `card_threshold` (default 4) **or** any severity-5 signal.
+**Stock score** (D102, D104) = Σ severity × recency weight (1.0 today → 0.5 at 7 days, age from the signal's document `filed_at`, else `detected_at`; 0 for a filing older than 7 days) over the stock's **top 3 signals, at most one per signal type** (strongest of each type by severity × weight). A stock gets a digest card if score ≥ `card_threshold` (default 4) **or** any severity-5 signal.
 
 ## §6 Digest (R8, R11, R12)
 
