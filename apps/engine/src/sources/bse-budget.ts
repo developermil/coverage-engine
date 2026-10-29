@@ -20,11 +20,11 @@ export interface BseContext {
 /**
  * Per serve job: the 05:30 sweep may run the D35 cross-check, XBRL of new results filings and BSE document fetches; the
  * 07:30 bhavcopy the BSE price file; the 12:30 / 18:30 discovers are NSE only. Manual commands are not restricted here
- * (they still count against the daily caps).
+ * (they still count against the daily caps). D107 minimal mode (`crosscheck: false`): the sweep runs no cross-check.
  */
-export function bseUseAllowed(job: string | null, use: BseUse): boolean {
+export function bseUseAllowed(job: string | null, use: BseUse, o: { crosscheck?: boolean } = {}): boolean {
   if (job === null) return true;
-  if (job === 'sweep') return use === 'crosscheck' || use === 'xbrl' || use === 'fetch';
+  if (job === 'sweep') return (use === 'crosscheck' && o.crosscheck !== false) || use === 'xbrl' || use === 'fetch';
   if (job === 'bhavcopy') return use === 'prices';
   return false;
 }

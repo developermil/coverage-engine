@@ -251,7 +251,7 @@ async function main(argv: string[]): Promise<number> {
     setBseBudget(budget);
     // true = run this BSE use now; false = BSE off; a string = why not in the running serve job (D92: 12:30 / 18:30 are NSE only)
     const bseFor = (use: BseUse): boolean | string =>
-      !bseOn ? false : bseUseAllowed(budget?.context.job ?? null, use) ? true : `BSE not used in the serve ${budget!.context.job} job (D92)`;
+      !bseOn ? false : bseUseAllowed(budget?.context.job ?? null, use, { crosscheck: bseCfg.sweep_crosscheck_max_api > 0 }) ? true : `BSE not used in the serve ${budget!.context.job} job (D92)`;
     const inSweep = () => budget?.context.job === 'sweep';
     // One function per stage, shared by `ce run <stage>`, `ce digest` and `ce backfill`; each returns ok.
     const stage = {
