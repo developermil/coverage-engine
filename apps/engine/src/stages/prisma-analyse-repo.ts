@@ -1,5 +1,6 @@
 import type { PrismaClient } from '@ce/db';
 import type { BlobStore } from '../blob/types.ts';
+import { notOcrWaiting } from '../analyse/ocr-wait.ts';
 import type { DocType } from '../sources/types.ts';
 import type { AnalyseDoc, AnalyseStageRepo } from './analyse.ts';
 import { PrismaJobLog } from './prisma-job-log.ts';
@@ -21,7 +22,7 @@ export class PrismaAnalyseStageRepo extends PrismaJobLog implements AnalyseStage
 
   async listToAnalyse(docTypes: DocType[]): Promise<AnalyseDoc[]> {
     const rows = await this.db.document.findMany({
-      where: { status: { in: ['extracted', 'analysed'] }, sha256: { not: null }, docType: { in: docTypes }, extraction: { needsOcr: false }, dupOfId: null, // D91
+      where: { status: { in: ['extracted', 'analysed'] }, sha256: { not: null }, docType: { in: docTypes }, extraction: { needsOcr: false }, dupOfId: null, ...notOcrWaiting(new Date()), // D91; D112
         // B-11b: a link letter whose transcript was fetched is not analysed; its transcript is (D23)
         OR: [{ linkStatus: null }, { linkStatus: { not: 'fetched' } }] },
       include: { stock: true, extraction: true },

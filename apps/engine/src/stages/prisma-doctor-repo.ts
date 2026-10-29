@@ -1,4 +1,5 @@
 import type { PrismaClient } from '@ce/db';
+import { ocrWaiting } from '../analyse/ocr-wait.ts';
 import type { BlobStore } from '../blob/types.ts';
 import type { DoctorData, DoctorRepo } from './doctor.ts';
 
@@ -16,7 +17,7 @@ export class PrismaDoctorRepo implements DoctorRepo {
 
   async load(): Promise<DoctorData> {
     const [documents, analyses, signals, metrics, spend, digests] = await Promise.all([
-      this.db.document.findMany({ select: { id: true, docType: true, status: true, discoveredAt: true, dupOfId: true, linkStatus: true, extraction: { select: { needsOcr: true } } } }),
+      this.db.document.findMany({ select: { id: true, docType: true, status: true, discoveredAt: true, dupOfId: true, linkStatus: true, filedAt: true, extraction: { select: { needsOcr: true, ocrUsed: true } } } }),
       this.db.analysis.findMany({ select: { id: true, docSha256: true, promptId: true, promptVersion: true, model: true, scope: true } }),
       this.db.signal.findMany({ select: { id: true, stockId: true, kind: true, severity: true, payload: true, evidence: true } }),
       this.db.metric.findMany({ select: { stockId: true, periodEnd: true, method: true } }),
@@ -24,7 +25,7 @@ export class PrismaDoctorRepo implements DoctorRepo {
       this.db.digest.findMany({ select: { forDate: true, sentEmailAt: true } }),
     ]);
     return {
-      documents: documents.map(({ extraction, ...d }) => ({ ...d, needsOcr: extraction?.needsOcr ?? false })),
+      documents: documents.map(({ extraction, filedAt, ...d }) => ({ ...d, needsOcr: extraction?.needsOcr ?? false, ocrWaiting: ocrWaiting({ ocrUsed: extraction?.ocrUsed ?? false, filedAt }, new Date()) })),
       analyses,
       signals,
       metrics,

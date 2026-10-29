@@ -1,4 +1,5 @@
 import type { PrismaClient } from '@ce/db';
+import { notOcrWaiting } from '../analyse/ocr-wait.ts';
 import { SCORE_WINDOW_DAYS } from '../signals/score.ts';
 import { PrismaBseRequestStore } from '../sources/prisma-bse-request-store.ts';
 import { linkOnlyReason } from '../stages/link-fetch.ts';
@@ -60,7 +61,7 @@ export async function loadDigestData(
   const ocr = await db.document.findMany({ where: { extraction: { needsOcr: true } }, include: docInclude, orderBy: { id: 'asc' } });
   const discovered = await db.document.count({ where: { discoveredAt: { gte: dayAgo, lte: o.now } } });
   const analysed = (await db.analysis.findMany({ where: { createdAt: { gte: dayAgo, lte: o.now } }, distinct: ['documentId'], select: { documentId: true } })).length;
-  const backlog = await db.document.count({ where: { status: 'extracted', extraction: { needsOcr: false }, OR: [{ linkStatus: null }, { linkStatus: { not: 'fetched' } }] } });
+  const backlog = await db.document.count({ where: { status: 'extracted', extraction: { needsOcr: false }, ...notOcrWaiting(o.now), OR: [{ linkStatus: null }, { linkStatus: { not: 'fetched' } }] } });
   const jobs = await db.jobRun.findMany({ where: { ok: false, startedAt: { gte: dayAgo, lte: o.now } }, orderBy: { id: 'asc' } });
   const spend = await db.llmSpendDaily.findUnique({ where: { date: new Date(`${o.forDate}T00:00:00Z`) } });
   const bse = o.bseCaps ? await new PrismaBseRequestStore(db).usage(o.forDate) : null;

@@ -6,7 +6,7 @@ import { MemoryLockRepo } from '../src/stages/run-lock.ts';
 
 const H = 3600_000;
 const DAY_START = new Date('2026-10-26T00:00:00+05:30');
-const EXCHANGE_STAGES = ['discover', 'fetch', 'xbrl', 'extract', 'links', 'analyse', 'signals', 'prices'] as const;
+const EXCHANGE_STAGES = ['discover', 'fetch', 'xbrl', 'extract', 'links', 'ocr', 'analyse', 'signals', 'prices'] as const;
 
 /** pg-boss stand-in: a key sent once is refused for the rest of the test (pg-boss: same job id); jobs start at once. */
 class MemoryQueue implements JobQueue {
@@ -91,7 +91,7 @@ describe('B-17 scheduler: one simulated IST day (fake clock, real node-cron)', (
     });
     expect(h.queue.sent).toHaveLength(5);
     // stage runs: discover = 1 in the sweep + 2 daytime; the LLM stages only in the nightly sweep
-    expect((['discover', 'fetch', 'xbrl', 'extract', 'links', 'analyse', 'signals', 'prices', 'digest'] as const).map((s) => h.count(s))).toEqual([3, 3, 3, 3, 3, 1, 1, 1, 1]);
+    expect((['discover', 'fetch', 'xbrl', 'extract', 'links', 'ocr', 'analyse', 'signals', 'prices', 'digest'] as const).map((s) => h.count(s))).toEqual([3, 3, 3, 3, 3, 1, 1, 1, 1, 1]);
     expect(h.at('discover')).toEqual(['05:30', '12:30', '18:30']);
     expect(h.emails).toEqual(['digest 2026-10-26']);
     expect(h.lockRepo.rows.size).toBe(0); // every lock released

@@ -109,6 +109,7 @@ model Extraction {
   needsOcr   Boolean @default(false) @map("needs_ocr")
   ocrUsed    Boolean @default(false) @map("ocr_used")
   confidence Float?
+  ocr        Json? // D112: { method: "ocr", recovered, reason, pages: [{ page, source, conf, chars }], meanConf, ms }; null = not OCR-tried
 
   document Document @relation(fields: [documentId], references: [id])
 

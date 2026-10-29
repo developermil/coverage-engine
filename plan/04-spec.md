@@ -69,7 +69,7 @@ Defined in `packages/db/prisma/schema.prisma`; window and time-series queries us
 |---|---|
 | `stock` | id, nse_symbol, bse_code, isin, name, sector, active |
 | `document` | id, stock_id, source, source_id, doc_type, url, filed_at, sha256 (indexed; one blob per sha256, D21), blob_path, pages, status (`discovered/fetched/extracted/analysed/failed`), error, dup_of_id (→ document; the copy that is analysed, D33) |
-| `extraction` | document_id, text_ref, sections JSONB, xbrl_facts JSONB, needs_ocr, ocr_used, confidence |
+| `extraction` | document_id, text_ref, sections JSONB, xbrl_facts JSONB, needs_ocr, ocr_used, confidence, ocr JSONB (D112: method, recovered, reason, per-page source + confidence; null = not OCR-tried) |
 | `metric` | stock_id, period_end, metric_name, value, unit, source_doc_id, method (`xbrl/llm/computed`) — UNIQUE(stock_id, period_end, metric_name) |
 | `price_daily` | stock_id, date, close, volume |
 | `analysis` | id, document_id, doc_sha256, prompt_id, prompt_version, model, layer (`core/client`), scope (`'core'` or tenant id, NOT NULL), output JSONB, tokens_in, tokens_out, cost_inr — UNIQUE(doc_sha256, prompt_id, prompt_version, model, scope) |
@@ -138,7 +138,7 @@ Qualitative signals come from prompt `qual_signals[]`; types: `guidance_up/down`
 - Sorted by score desc; max `max_cards` (default 20, D110: a safety ceiling only); overflow listed as one-line rows, by score desc.
 - Card: stock, score, top ≤ 5 signals in card order (D102: strongest of each type first, then the rest, by severity × weight; each with source link + page), 3-line "why it might be happening", bull/base/bear table, "what to check next" (≤ 3 items), disclaimer.
 - D67: for a tenant with client prompts, every filing in the window with checklist output shows it: on the stock's card, else as a compact block in "Checklist updates" below the cards (watchlist order, one line per answer + page link, not addressed in one line). Rendered from stored client output only.
-- Footer (always present, R12): documents discovered / analysed / **failed (with links)**, documents with `needs_ocr=true` (scanned, not analysed in MVP), sources unreachable, LLM spend vs. cap, stocks with stale data > 100 days.
+- Footer (always present, R12): documents discovered / analysed / **failed (with links)**, documents with `needs_ocr=true` (scanned and not recovered by OCR, D112), sources unreachable, LLM spend vs. cap, stocks with stale data > 100 days.
 - Rendered once from DigestJSON to HTML with react-email (D14); email = same HTML, sent via SMTP (nodemailer); Slack = Block Kit summary + link to HTML.
 - D111: the sent email is short (date, card count, each card stock with score + top signal type + page link, checklist-update count, footer counts in one line, disclaimer; no quotes) and carries `prebell-digest-<date>-<tenant>.pdf`: the full HTML printed with print CSS (A4, a page break between cards, clickable links) by headless Chromium. A render that fails or takes > 60 s sends the full HTML email instead (logged).
 

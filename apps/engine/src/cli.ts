@@ -17,6 +17,9 @@ import { buildDigest, type SignalRow } from './digest/build.ts';
 import { renderEmailHtml, sendEmail, type SmtpEnv, smtpFromEnv, widthProblems } from './digest/email.ts';
 import { digestSteps, routeEmails, type TenantEmail } from './digest/recipients.ts';
 import { composeDigestEmail, systemPdf } from './digest/pdf.ts';
+import { ocrAvailable, sweepOcrDeadline, TesseractEngine } from './extract/ocr.ts';
+import { runOcr } from './stages/ocr.ts';
+import { PrismaOcrRepo } from './stages/prisma-ocr-repo.ts';
 import { PrismaDigestSendRepo, sendDigestOnce } from './digest/send-once.ts';
 import { loadDigestData } from './digest/prisma-repo.ts';
 import { digestRow, recordDigest } from './digest/record.ts';
@@ -119,6 +122,9 @@ const USAGE = `usage (any command takes --db <name>: the same server as DATABASE
   --no-cooldown (discover, run fetch, run xbrl-fetch)  (D66, capped live checks: no D25 cool-down; the first 403 on any exchange
                                                        host stops the run, 0 retries, nothing more sent)
   ce run extract                                      (fetched docs → text pages + needs_ocr; each sha256 parsed once)
+  ce run ocr [--ids <id,..>]                          (D112: local OCR (pdftoppm 300 dpi + tesseract eng) of needs_ocr docs not tried
+                                                       yet, newest filing first, ≤ 80 pages / 10 min each; ≥ 50 % pages with text →
+                                                       the OCR text becomes the extraction, needs_ocr false; --ids: exactly those)
   ce run links                                        (B-11b, D23/D79: each extracted BSE or NSE TRANSCRIPT link letter → the one PDF URL
                                                        it prints, fetched once (0.5 req/s per company host, no other link followed),
                                                        stored and extracted; no/several URLs or a dead link: footer 'link only')
@@ -297,6 +303,16 @@ async function main(argv: string[]): Promise<number> {
         console.error(`extract: job_run ${r.jobRunId} ok=${r.ok} to_extract=${r.nIn} extracted=${r.nOut} failed=${r.failed} needs_ocr=${r.needsOcr}`);
         return (r.nOut ? await dedupe(db) : true) && r.ok; // D91: text links need the extracted text
       },
+      /** D112: local OCR of needs_ocr documents; in the sweep it stops at `deadline` (07:15 IST) and the rest waits. */
+      ocr: async (o: { ids?: number[]; deadline?: Date } = {}) => {
+        if (!ocrAvailable()) {
+          console.error('ocr: pdftoppm/tesseract (eng) not found; skipped (the image installs them)');
+          return true;
+        }
+        const r = await runOcr({ repo: new PrismaOcrRepo(db, blobs), engine: new TesseractEngine(), ...o });
+        console.error(`ocr: job_run ${r.jobRunId} ok=${r.ok} to_ocr=${r.nIn} done=${r.nOut} recovered=${r.recovered} not_recovered=${r.notRecovered} deferred=${r.deferred}${r.error ? ` error=${r.error}` : ''}`);
+        return r.ok;
+      },
       /** B-11b (D23): each BSE transcript link letter's one printed PDF, fetched once (own PoliteClient per company host), then extracted. */
       links: async () => {
         const cfg = loadSourcesConfig().bse;
@@ -434,10 +450,12 @@ async function main(argv: string[]): Promise<number> {
     }
     if (group === 'serve') {
       // D92: under the BSE budget a BSE stop ends that BSE step, not the job (NSE, analyse and signals still run)
+      let sweepSlot: string | null = null; // D112: the sweep's OCR stops at 07:15 IST of its slot date
       const soft = (what: string, run: () => Promise<boolean>) => softBse(budget !== null, `${budget?.context.job ?? 'serve'} ${what}`, run);
       return await serve(db, {
         begin: (name, slot) => {
           if (budget) budget.context = { job: name, slot };
+          sweepSlot = name === 'sweep' ? slot : null;
         },
         discover: () => soft('discover', async () => {
           const r = await stage.discoverAll(undefined);
@@ -448,6 +466,7 @@ async function main(argv: string[]): Promise<number> {
         xbrl: () => soft('xbrl', stage.xbrl),
         extract: stage.extract,
         links: stage.links,
+        ocr: () => stage.ocr(sweepSlot ? { deadline: sweepOcrDeadline(sweepSlot.slice(0, 10)) } : {}),
         analyse: () => stage.analyse(false),
         signals: stage.signals,
         prices: () => soft('prices', () => stage.prices()),
@@ -574,6 +593,7 @@ async function main(argv: string[]): Promise<number> {
     if (group === 'run' && cmd === 'xbrl-fetch') return exit(await stage.xbrl());
     if (group === 'run' && cmd === 'extract') return exit(await stage.extract());
     if (group === 'run' && cmd === 'links') return exit(await stage.links());
+    if (group === 'run' && cmd === 'ocr') return exit(await stage.ocr({ ids: values.ids?.split(',').map((i) => positiveInt(i, '--ids', 0)) }));
     if (group === 'run' && cmd === 'analyse' && values.batch && values.collect) throw new WatchlistError('run analyse: --batch or --collect, not both');
     if (group === 'run' && cmd === 'analyse' && (values.batch || values.collect)) {
       const ids = values.ids?.split(',').map((i) => positiveInt(i, '--ids', 0));
