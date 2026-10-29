@@ -4,9 +4,10 @@ bse:
   # D92 budgeted mode: hard caps per IST day shared by every job and command (counted in Postgres, bse_request); a request over
   # a cap is not sent; the first 403 pauses BSE for the rest of the IST day. 05:30 sweep: cross-check + XBRL of new results
   # filings + BSE document fetches; 07:30 bhavcopy: the price file; 12:30 / 18:30 discovers: NSE only
-  daily_api_cap: 12
+  # D107 minimal mode (VM blocked 29 Oct 05:31 IST on the 9th api request): XBRL of new results only, no cross-check
+  daily_api_cap: 4
   daily_www_cap: 40
-  sweep_crosscheck_max_api: 5
+  sweep_crosscheck_max_api: 0 # 0 = no D35 cross-check in the sweep (NSE discovery covers it; S37 "only on BSE" = 0)
   rps: 0.5 # default for any BSE host not listed below
   user_agent: "coverage-engine/0.1 (equity research filings monitor; <=0.5 req/s)"
   hosts:

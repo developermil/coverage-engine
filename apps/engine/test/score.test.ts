@@ -95,3 +95,29 @@ describe('D102 tie-break: equal score → total evidence (Σ over all live signa
     expect(ranked.map((r) => r.sigs[0]!.stock.symbol)).toEqual(['AAA', 'ZZZ']);
   });
 });
+
+describe('D104 recency by filing date: age = now − the document\'s filed_at, else detected_at', () => {
+  const f = (symbol: string, type: string, severity: number, detectedDays: number, filedDays: number | null) =>
+    ({ stock: { symbol }, ruleId: type, severity, detectedAt: ago(detectedDays), filedAt: filedDays === null ? null : ago(filedDays) });
+
+  it('a July deck detected yesterday scores 0, is never a card, and is not ranked at all', () => {
+    const july = f('OLD', 'mgmt_change', 5, 1, 95);
+    expect(stockScore([july], NOW)).toBe(0);
+    expect(getsCard([july], NOW, 4)).toBe(false); // the severity-5 override needs a filing inside the window too
+    expect(rankForCards([july], NOW, 0)).toEqual([]);
+  });
+
+  it('a filing from 2 days ago scores as now (weight by its filed date, detected today)', () => {
+    expect(stockScore([f('NEW', 'tone_shift', 4, 0, 2)], NOW)).toBe(4 * (1 - 2 / 14));
+  });
+
+  it('no filed_at: falls back to detected_at', () => {
+    expect(stockScore([f('X', 'tone_shift', 4, 0, null)], NOW)).toBe(4);
+  });
+
+  it('top-3, tie-break evidence and card order ignore old filings of a mixed stock', () => {
+    const [r] = rankForCards([f('MIX', 'a', 5, 1, 90), f('MIX', 'b', 3, 1, 1), f('MIX', 'c', 2, 1, 30)], NOW, 0);
+    expect(r!.sigs.map((x) => x.ruleId)).toEqual(['b']);
+    expect(r!.score).toBe(Math.round(3 * (1 - 1 / 14) * 100) / 100);
+  });
+});

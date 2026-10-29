@@ -1,5 +1,5 @@
 import type { PrismaClient } from '@ce/db';
-import type { LinkFetchRepo, LinkLetterDoc, LinkStatus } from './link-fetch.ts';
+import { type LinkFetchRepo, type LinkLetterDoc, type LinkStatus, NO_PDF_URL } from './link-fetch.ts';
 import { PrismaJobLog } from './prisma-job-log.ts';
 
 type Db = Pick<PrismaClient, 'document' | 'jobRun'>;
@@ -19,7 +19,7 @@ export class PrismaLinkFetchRepo extends PrismaJobLog implements LinkFetchRepo {
         source: { in: ['bse', 'nse'] }, // D23 + D79: the exchanges' letters (BSE and NSE)
         status: { in: ['extracted', 'analysed'] },
         extraction: { needsOcr: false },
-        OR: [{ linkStatus: null }, { linkStatus: 'failed' }],
+        OR: [{ linkStatus: null }, { linkStatus: 'failed' }, { linkStatus: 'link_only', linkError: { startsWith: `${NO_PDF_URL}:` } }], // D106
       },
       orderBy: { id: 'asc' },
       select: { id: true, stockId: true, source: true, sourceId: true, filedAt: true, blobPath: true, extraction: { select: { textRef: true } } },

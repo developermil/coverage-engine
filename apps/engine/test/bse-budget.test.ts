@@ -101,12 +101,17 @@ describe('budgeted BSE mode (D92): one daily cap per host shared by every job, i
     expect(table).toEqual({ sweep: ['crosscheck', 'xbrl', 'fetch'], bhavcopy: ['prices'], discover: [] });
     expect(uses.every((u) => bseUseAllowed(null, u))).toBe(true); // manual commands: only the daily caps apply
   });
+
+  it('D107 BSE minimal mode: sweep_crosscheck_max_api 0 drops the cross-check from the sweep; XBRL and fetches stay', () => {
+    expect(['crosscheck', 'xbrl', 'fetch'].filter((u) => bseUseAllowed('sweep', u as 'xbrl', { crosscheck: false }))).toEqual(['xbrl', 'fetch']);
+    expect(bseUseAllowed(null, 'crosscheck', { crosscheck: false })).toBe(true); // a manual ce discover may still page it, under the cap
+  });
 });
 
 describe('budgeted BSE mode (D92): wiring', () => {
-  it('config: on with daily caps 12 api / 40 www and a 5-request cross-check in the sweep', () => {
+  it('config (D107 minimal mode): on with daily caps 4 api / 40 www and no cross-check in the sweep', () => {
     const c = loadSourcesConfig().bse;
-    expect([c.enabled, c.daily_api_cap, c.daily_www_cap, c.sweep_crosscheck_max_api]).toEqual([true, 12, 40, 5]);
+    expect([c.enabled, c.daily_api_cap, c.daily_www_cap, c.sweep_crosscheck_max_api]).toEqual([true, 4, 40, 0]);
   });
 
   it('every bseClient built while a budget is set uses it, with no cool-down (the first 403 pauses the day)', async () => {

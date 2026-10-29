@@ -16,6 +16,7 @@ const Signal = z.strictObject({
   page: z.number().int().positive().nullable(),
   quote: z.string().nullable(),
   detectedAt: z.string(), // ISO
+  filedAt: z.string().optional(), // ISO, the document's exchange filing time (D104)
   filings: z.number().int().min(2).optional(), // D91: the same fact merged from this many filings
 });
 

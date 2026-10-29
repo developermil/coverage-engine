@@ -101,3 +101,22 @@ describe('ce digest --routing is a dry check (session-31 step 2)', () => {
     expect(digestSteps({ routing: false, noScenarios: false, cards: 3, hasKey: false })).toEqual({ scenarios: false, note: 'skipped (no ANTHROPIC_API_KEY in .env); cards say "not generated"', writeFiles: true });
   });
 });
+
+describe('D108: DELIVERY_LIVE in .env overrides delivery.live (no rebuild to go live)', async () => {
+  const { loadDeliverySettings } = await import('../src/config/settings.ts');
+  it('unset: the settings.yaml value (false, shadow)', () => {
+    expect(loadDeliverySettings(undefined, {})).toEqual({ live: false, from: 'settings.yaml' });
+  });
+  it('true / false (any case, spaces trimmed) win over the yaml', () => {
+    expect(loadDeliverySettings(undefined, { DELIVERY_LIVE: ' TRUE ' })).toEqual({ live: true, from: 'DELIVERY_LIVE' });
+    expect(loadDeliverySettings(undefined, { DELIVERY_LIVE: 'false' })).toEqual({ live: false, from: 'DELIVERY_LIVE' });
+  });
+  it('anything else is refused (a typo never sends live by accident, nor silently stays shadow)', () => {
+    expect(() => loadDeliverySettings(undefined, { DELIVERY_LIVE: 'yes' })).toThrow(/DELIVERY_LIVE must be true or false/);
+  });
+  it('doctor names where the mode came from', async () => {
+    const repo = new MemoryDoctorRepo({ documents: [], analyses: [], signals: [], metrics: [], spend: [], digests: [] });
+    const r = await runDoctor({ repo, now: new Date('2026-10-28T02:00:00Z'), caps: { budget_inr_daily: 200, budget_inr_backfill: 200 }, env: {}, delivery: { live: true, from: 'DELIVERY_LIVE', tenants: [{ id: 'milind', stockCount: 0 }] } });
+    expect(r.lines).toContain('delivery: live (DELIVERY_LIVE in .env); milind 0 stocks (nothing sent)');
+  });
+});

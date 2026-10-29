@@ -28,7 +28,7 @@ const SourcesConfig = z.object({
     // D92: budgeted mode (both caps set): hard caps per host and IST day shared by every job, counted in bse_request
     daily_api_cap: z.number().int().nonnegative().optional(),
     daily_www_cap: z.number().int().nonnegative().optional(),
-    sweep_crosscheck_max_api: z.number().int().positive().default(5), // the D35 cross-check's share of the api cap, 05:30 sweep only
+    sweep_crosscheck_max_api: z.number().int().nonnegative().default(5), // the D35 cross-check's share of the api cap, 05:30 sweep only; 0 = none (D107)
   }),
   // B-19 (D25): NSE, same polite rules; warm-up cookies only from the public homepage.
   nse: z.object({

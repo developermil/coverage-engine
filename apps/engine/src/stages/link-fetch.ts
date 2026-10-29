@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto';
 import type { BlobStore } from '../blob/types.ts';
+import { irPageUrl, irTranscriptPdf } from '../extract/ir-page.ts';
 import { linkLetter } from '../extract/link-letter.ts';
 import { pdfLinkUrls } from '../extract/pdf-links.ts';
 import { HttpError, PoliteClient, RedirectError, SourceBlockedError, SourceCoolingError, type PoliteClientOptions } from '../sources/http.ts';
@@ -20,7 +21,10 @@ export interface LinkLetterDoc {
 export type LinkStatus = 'transcript' | 'fetched' | 'link_only' | 'failed';
 
 export interface LinkFetchRepo extends JobLog {
-  /** `extracted`/`analysed` BSE and NSE (D79) TRANSCRIPT documents (not needs_ocr) whose link_status is null or failed, by id. */
+  /**
+   * `extracted`/`analysed` BSE and NSE (D79) TRANSCRIPT documents (not needs_ocr) whose link_status is null or failed, or
+   * link_only with the reason `NO_PDF_URL: <urls>` (D106: not tried on the IR page yet), by id.
+   */
   listLinkPending(): Promise<LinkLetterDoc[]>;
   markLink(id: number, status: LinkStatus, error: string | null): Promise<void>;
   /**
@@ -32,7 +36,7 @@ export interface LinkFetchRepo extends JobLog {
 
 /** GETs a company's URL. One PoliteClient per host (D23); `requests` counts sends by host. `finalUrl` = after redirects. */
 export interface LinkFetcher {
-  get(url: string): Promise<{ body: Uint8Array; finalUrl: string }>;
+  get(url: string, accept?: string, maxRedirects?: number): Promise<{ body: Uint8Array; finalUrl: string }>;
   requests(): Record<string, number>;
 }
 
@@ -43,6 +47,11 @@ export class LinkRefusedError extends Error {}
 
 /** D61 (session-11 Q3): HTTP redirects followed per fetch, each hop its own paced request. */
 export const MAX_REDIRECTS = 3;
+/** linkLetter's reason when a letter prints only company pages; D106 tries the IR page once for exactly this reason. */
+export const NO_PDF_URL = 'no PDF URL on the company domain';
+/** D106: redirects allowed for the IR page fetch (indusind.com → indusind.bank.in) and for the PDF taken from it. */
+const IR_PAGE_REDIRECTS = 1;
+const IR_PDF_REDIRECTS = 0;
 const EXCHANGE = /(^|\.)(bseindia\.com|nseindia\.com)$/i;
 
 /** The digest footer's reason for a letter whose transcript is not stored ("link only", D23); null = nothing to list. */
@@ -67,19 +76,19 @@ export class PoliteLinkFetcher implements LinkFetcher {
    * Up to MAX_REDIRECTS hops (relative Locations resolved), each through the PoliteClient of its own host; a hop past the
    * limit, to an exchange host or off http(s) is refused unsent. No link inside a fetched body is ever followed.
    */
-  async get(url: string): Promise<{ body: Uint8Array; finalUrl: string }> {
+  async get(url: string, accept = 'application/pdf', maxRedirects = MAX_REDIRECTS): Promise<{ body: Uint8Array; finalUrl: string }> {
     let current = url;
     for (let hop = 0; ; hop++) {
       const host = companyHost(current);
       const client = this.clients.get(host) ?? new PoliteClient(this.opts);
       this.clients.set(host, client);
       try {
-        const body = await client.get(current, { Accept: 'application/pdf' });
+        const body = await client.get(current, { Accept: accept });
         if (hop) this.log(`links: ${url} → final host ${host} after ${hop} redirect${hop === 1 ? '' : 's'}`);
         return { body, finalUrl: current };
       } catch (err) {
         if (!(err instanceof RedirectError)) throw err;
-        if (hop >= MAX_REDIRECTS) throw new LinkRefusedError(`more than ${MAX_REDIRECTS} redirects from ${url}`);
+        if (hop >= maxRedirects) throw new LinkRefusedError(`more than ${maxRedirects} redirect${maxRedirects === 1 ? '' : 's'} from ${url}`);
         const next = new URL(err.location, current);
         if (!/^https?:$/.test(next.protocol)) throw new LinkRefusedError(`redirect to a non-http URL refused: ${next.protocol} from ${url}`);
         if (EXCHANGE.test(next.hostname)) throw new LinkRefusedError(`redirect to exchange host ${next.host} refused: ${url}`);
@@ -145,29 +154,54 @@ export async function runLinkFetch(opts: {
       }
       const ll = linkLetter(pages, annotated);
       if (ll.kind === 'transcript') continue; // not reached: the pages alone decided that above
-      if (ll.kind === 'link_only') {
-        await repo.markLink(doc.id, 'link_only', ll.urls.length ? `${ll.reason}: ${ll.urls.join(', ')}` : ll.reason);
+      const page = ll.kind === 'link_only' && ll.reason === NO_PDF_URL ? irPageUrl(ll.urls) : null;
+      if (ll.kind === 'link_only' && !page) {
+        const reason = ll.reason === NO_PDF_URL && ll.urls.length ? `${NO_PDF_URL} (no IR page to fetch)` : ll.reason; // D106: not relisted
+        await repo.markLink(doc.id, 'link_only', ll.urls.length ? `${reason}: ${ll.urls.join(', ')}` : reason);
         linkOnly++;
         continue;
       }
+      // D106: a letter that prints only a company IR page: that page once, then at most the one transcript PDF it links to
+      let pdfUrl: string;
+      if (ll.kind === 'link') pdfUrl = ll.url;
+      else {
+        let html: Uint8Array;
+        let finalUrl: string;
+        try {
+          ({ body: html, finalUrl } = await fetcher.get(page!, 'text/html', IR_PAGE_REDIRECTS));
+        } catch (err) {
+          if (!isDeadLink(err) || isStop(err)) throw err;
+          await repo.markLink(doc.id, 'link_only', `IR page: ${message(err)}`);
+          linkOnly++;
+          continue;
+        }
+        const found = irTranscriptPdf(Buffer.from(html).toString('utf8'), finalUrl, doc.filedAt);
+        if (found.kind === 'none') {
+          await repo.markLink(doc.id, 'link_only', `${found.reason} (page ${page})`);
+          linkOnly++;
+          continue;
+        }
+        pdfUrl = found.url;
+      }
+      const ir = ll.kind !== 'link';
       let bytes: Uint8Array;
       try {
-        ({ body: bytes } = await fetcher.get(ll.url));
+        ({ body: bytes } = await fetcher.get(pdfUrl, 'application/pdf', ir ? IR_PDF_REDIRECTS : MAX_REDIRECTS));
       } catch (err) {
         if (!isDeadLink(err) || isStop(err)) throw err;
-        await repo.markLink(doc.id, 'link_only', message(err));
+        await repo.markLink(doc.id, 'link_only', `${ir ? 'IR page PDF: ' : ''}${message(err)}`);
         linkOnly++;
         continue;
       }
       const head = Buffer.from(bytes.subarray(0, 12)).toString('latin1');
       if (!head.startsWith('%PDF-')) {
-        await repo.markLink(doc.id, 'link_only', `not a PDF (starts ${JSON.stringify(head)}): ${ll.url}`);
+        await repo.markLink(doc.id, 'link_only', `${ir ? 'IR page PDF: ' : ''}not a PDF (starts ${JSON.stringify(head)}): ${pdfUrl}`);
         linkOnly++;
         continue;
       }
       const sha256 = createHash('sha256').update(bytes).digest('hex');
       const { path } = await blobs.put(sha256, bytes);
-      await repo.addLinked(doc, { url: ll.url, sha256, blobPath: path });
+      await repo.addLinked(doc, { url: pdfUrl, sha256, blobPath: path });
       await repo.markLink(doc.id, 'fetched', null);
       nOut++;
     } catch (err) {

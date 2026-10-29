@@ -12,6 +12,8 @@ export interface DedupeDoc {
   dupOfId: number | null;
   /** The extracted text's blob (null/absent before extraction); the same text under other bytes is one filing (D91). */
   textRef?: string | null;
+  /** B-11b: on a source 'link' document, the link letter that printed its URL; that letter is never its canonical copy. */
+  linkOfId?: number | null;
 }
 
 export interface DedupeRepo extends JobLog {
@@ -37,6 +39,9 @@ const ANALYSABLE: DocStatus[] = ['fetched', 'extracted', 'analysed'];
  * type) with the kept copy's exact bytes, or filed within 1 h of it and nearer in time. Otherwise both are analysed.
  * D91: a document whose extracted text is the same as a kept copy's (same stock and type, any source) is linked to it
  * (reason text): a company that refiles a transcript under new PDF bytes is one filing, analysed once.
+ * D105: a transcript fetched from a link letter (source 'link') takes no near link (its letter, or another exchange's copy
+ * of the letter, is not the same document) and is never linked to its own letter; same bytes or text as another fetched
+ * transcript still make it one filing.
  */
 export function linkDuplicates(docs: DedupeDoc[], windowMs = DAY_MS): Map<number, { canonical: number; reason: LinkReason }> {
   const live = docs
@@ -48,19 +53,19 @@ export function linkDuplicates(docs: DedupeDoc[], windowMs = DAY_MS): Map<number
   const byText = new Map<string, number>(); // stock|type|text_ref → kept copy
   for (const d of live) {
     const same = d.sha256 ? bySha.get(d.sha256) : undefined;
-    if (same !== undefined) {
+    if (same !== undefined && same !== d.linkOfId) {
       links.set(d.id, { canonical: same, reason: 'sha256' });
       continue;
     }
     const key = `${d.stockId}|${d.docType}`;
     const sameText = d.textRef ? byText.get(`${key}|${d.textRef}`) : undefined;
-    if (sameText !== undefined) {
+    if (sameText !== undefined && sameText !== d.linkOfId) {
       links.set(d.id, { canonical: sameText, reason: 'text' });
       if (d.sha256) bySha.set(d.sha256, sameText);
       continue;
     }
     let best: DedupeDoc | undefined;
-    for (const k of kept.get(key) ?? []) {
+    for (const k of d.source === 'link' ? [] : (kept.get(key) ?? [])) {
       const dt = Math.abs(k.filedAt.getTime() - d.filedAt.getTime());
       if (k.source !== d.source && dt <= windowMs && (!best || dt < Math.abs(best.filedAt.getTime() - d.filedAt.getTime()))) best = k;
     }
@@ -110,7 +115,7 @@ export function duplicateAnalyses(docs: DedupeDoc[], analyses: { documentId: num
       if (x.docSha256 === y.docSha256) out.push({ a: x.documentId, b: y.documentId, reason: 'sha256' });
       else if (a && b && a.textRef && a.textRef === b.textRef && a.stockId === b.stockId && a.docType === b.docType) out.push({ a: a.id, b: b.id, reason: 'text' });
       else if (
-        a && b && a.source !== b.source && a.stockId === b.stockId && a.docType === b.docType &&
+        a && b && a.source !== b.source && a.source !== 'link' && b.source !== 'link' && a.stockId === b.stockId && a.docType === b.docType &&
         Math.abs(a.filedAt.getTime() - b.filedAt.getTime()) <= windowMs && !betterRival(a, b, docs) && !betterRival(b, a, docs)
       ) {
         out.push({ a: a.id, b: b.id, reason: 'near' });

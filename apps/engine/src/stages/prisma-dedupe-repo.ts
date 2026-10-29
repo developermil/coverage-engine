@@ -14,7 +14,7 @@ export class PrismaDedupeRepo extends PrismaJobLog implements DedupeRepo {
 
   async listForDedupe(): Promise<DedupeDoc[]> {
     const rows = await this.store.document.findMany({
-      select: { id: true, stockId: true, source: true, docType: true, filedAt: true, sha256: true, status: true, dupOfId: true, extraction: { select: { textRef: true } } },
+      select: { id: true, stockId: true, source: true, docType: true, filedAt: true, sha256: true, status: true, dupOfId: true, linkOfId: true, extraction: { select: { textRef: true } } },
       orderBy: { id: 'asc' },
     });
     return rows.map(({ extraction, ...d }) => ({ ...d, textRef: extraction?.textRef ?? null }));

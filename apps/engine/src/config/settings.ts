@@ -48,9 +48,17 @@ export function loadDigestSettings(path: URL | string = DEFAULT_PATH): { maxCard
   return { maxCards: d.max_cards, cardThreshold: d.card_threshold, staleDays: d.stale_days };
 }
 
-/** D96: `delivery.live` (default false): false sends every tenant's digest to SMTP_USER only, marked [SHADOW <tenant id>]. */
-export function loadDeliverySettings(path: URL | string = DEFAULT_PATH): { live: boolean } {
+/**
+ * D96: `delivery.live` (default false): false sends every tenant's digest to SMTP_USER only, marked [SHADOW <tenant id>].
+ * D108: `DELIVERY_LIVE=true|false` in the environment (.env, read when the container is created) wins over the yaml.
+ */
+export function loadDeliverySettings(path: URL | string = DEFAULT_PATH, env: Record<string, string | undefined> = process.env): { live: boolean; from: 'DELIVERY_LIVE' | 'settings.yaml' } {
+  const over = env.DELIVERY_LIVE?.trim().toLowerCase();
+  if (over !== undefined && over !== '') {
+    if (over !== 'true' && over !== 'false') throw new Error(`DELIVERY_LIVE must be true or false, got "${env.DELIVERY_LIVE}"`);
+    return { live: over === 'true', from: 'DELIVERY_LIVE' };
+  }
   const r = z.object({ delivery: z.object({ live: z.boolean().default(false) }).default({ live: false }) }).safeParse(parse(readFileSync(path, 'utf8')));
   if (!r.success) throw new Error(`config/settings.yaml: ${z.prettifyError(r.error)}`);
-  return { live: r.data.delivery.live };
+  return { live: r.data.delivery.live, from: 'settings.yaml' };
 }

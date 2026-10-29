@@ -4,6 +4,8 @@ import { loadDigestSettings } from '../src/config/settings.ts';
 import { buildDigest } from '../src/digest/build.ts';
 import { renderEmailHtml, widthProblems } from '../src/digest/email.ts';
 import { loadDigestData } from '../src/digest/prisma-repo.ts';
+import { digestRow, recordDigest } from '../src/digest/record.ts';
+import { PrismaDigestSendRepo } from '../src/digest/send-once.ts';
 
 // `pnpm test:db` only (B-16): the digest footer is checked against SQL counts on a seeded ce_test.
 let db: PrismaClient;
@@ -72,5 +74,22 @@ describe('digest from Postgres (B-16 done_when, offline part)', () => {
     expect(html).not.toContain('MODEL WORDS'); // D38
     expect(footer.staleStocks.map((s) => s.symbol)).toEqual(['STK20', 'STK21', 'STK22', 'STK23']);
     expect(html).toMatch(/₹46\.52 of ₹200\.00/);
+  });
+});
+
+describe('D109: the digest row keeps the counts', () => {
+  it('n_cards and footer counts are written, the send claim keeps them, a rerun overwrites them', async () => {
+    const settings = loadDigestSettings();
+    const { signals, footer } = await loadDigestData(db, { forDate: '2026-10-24', now: NOW, capInr: 200, skippedPrompts: [], staleDays: settings.staleDays });
+    const digest = buildDigest({ forDate: '2026-10-24', now: NOW, signals, footer, ...settings });
+    await recordDigest(db, '2026-10-24', digestRow([{ tenantId: null, digest }], footer));
+    expect(await new PrismaDigestSendRepo(db).claim('2026-10-24', new Date())).toBe(true);
+    const row = await db.digest.findUniqueOrThrow({ where: { forDate: new Date('2026-10-24T00:00:00Z') } });
+    console.log(`D109: n_cards=${row.nCards} footer=${JSON.stringify(row.footer)}`);
+    expect(row.nCards).toBe(digest.cards.length);
+    expect(row.sentEmailAt).not.toBeNull();
+    expect(row.footer).toMatchObject({ tenants: { '-': { cards: digest.cards.length, overflow: digest.overflow.length } }, failed: footer.failed.length, needsOcr: footer.needsOcr.length });
+    await recordDigest(db, '2026-10-24', digestRow([{ tenantId: null, digest: { ...digest, cards: [] } }], footer));
+    expect((await db.digest.findUniqueOrThrow({ where: { forDate: new Date('2026-10-24T00:00:00Z') } })).nCards).toBe(0);
   });
 });
