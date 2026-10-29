@@ -131,3 +131,29 @@ describe('same text, other bytes (session 28: IDFCFIRSTB Q1FY27 transcript filed
     expect(linkDuplicates([a, b, c, d])).toEqual(new Map());
   });
 });
+
+describe('a transcript fetched from a link letter is never a copy of its letter (S37: AXISBANK #2735 → #2623)', () => {
+  it('the fetched transcript stays canonical and is analysed; the letter keeps its own row', () => {
+    const letter = doc({ id: 2623, source: 'nse', docType: 'TRANSCRIPT', filedAt: ist('2026-10-26T20:32:00'), sha256: 'l'.repeat(64), status: 'extracted', textRef: 'letter' });
+    const call = doc({ id: 2735, source: 'link', docType: 'TRANSCRIPT', filedAt: ist('2026-10-26T20:32:00'), sha256: 't'.repeat(64), status: 'extracted', textRef: 'call', linkOfId: 2623 });
+    const links = linkDuplicates([letter, call]);
+    expect(links.get(2735)).toBeUndefined();
+    expect(links.get(2623)).toBeUndefined();
+    expect(toAnalyse([letter, call].map((d) => ({ ...d, dupOfId: links.get(d.id)?.canonical ?? null }))).map((d) => d.id)).toContain(2735);
+  });
+
+  it('nor of another exchange\'s copy of the letter (the BSE copy is kept, the NSE letter near-links to it)', () => {
+    const bse = doc({ source: 'bse', docType: 'TRANSCRIPT', filedAt: ist('2026-10-26T20:30:00'), sha256: 'b'.repeat(64), status: 'extracted' });
+    const nse = doc({ source: 'nse', docType: 'TRANSCRIPT', filedAt: ist('2026-10-26T20:32:00'), sha256: 'n'.repeat(64), status: 'extracted' });
+    const call = doc({ source: 'link', docType: 'TRANSCRIPT', filedAt: ist('2026-10-26T20:32:00'), sha256: 'c'.repeat(64), status: 'extracted', linkOfId: nse.id });
+    const links = linkDuplicates([bse, nse, call]);
+    expect(links.get(nse.id)).toEqual({ canonical: bse.id, reason: 'near' });
+    expect(links.get(call.id)).toBeUndefined();
+  });
+
+  it('the same transcript bytes fetched via two letters are still one filing (sha256)', () => {
+    const a = doc({ source: 'link', docType: 'TRANSCRIPT', filedAt: ist('2026-10-26T20:32:00'), sha256: 'x'.repeat(64), status: 'extracted', linkOfId: 1 });
+    const b = doc({ source: 'link', docType: 'TRANSCRIPT', filedAt: ist('2026-10-26T20:40:00'), sha256: 'x'.repeat(64), status: 'extracted', linkOfId: 2 });
+    expect(linkDuplicates([a, b]).get(b.id)).toEqual({ canonical: a.id, reason: 'sha256' });
+  });
+});
