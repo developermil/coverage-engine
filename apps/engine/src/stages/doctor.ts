@@ -47,7 +47,7 @@ export async function runDoctor(opts: {
   /** Doc types some shipped prompt applies to (D48). When given, I1 counts only these; others are never analysed. */
   analysedDocTypes?: ReadonlySet<string>;
   /** D96: delivery.live and the synced tenants; with live=true every tenant with stocks needs a DIGEST_TO_* in .env. */
-  delivery?: { live: boolean; tenants: { id: string; stockCount: number }[] };
+  delivery?: { live: boolean; from?: string; tenants: { id: string; stockCount: number }[] };
 }): Promise<DoctorReport> {
   const { repo, now, caps, env = process.env, analysedDocTypes, delivery } = opts;
   const d = await repo.load();
@@ -115,7 +115,8 @@ export async function runDoctor(opts: {
       ...withStocks.map((t) => `${recipientEnvKey(t.id)} ${recipientsOf(t.id, env).length ? 'set' : 'not set'}`),
       ...delivery.tenants.filter((t) => t.stockCount === 0).map((t) => `${t.id} 0 stocks (nothing sent)`),
     ];
-    lines.push(`delivery: ${delivery.live ? 'live' : 'shadow (all to SMTP_USER)'}; ${parts.join('; ')}`);
+    const from = delivery.from === 'DELIVERY_LIVE' ? ' (DELIVERY_LIVE in .env)' : ''; // D108
+    lines.push(`delivery: ${delivery.live ? 'live' : 'shadow (all to SMTP_USER)'}${from}; ${parts.join('; ')}`);
   }
   const today = istDate(now);
   lines.push(`budget: ${today} IST spend ₹${(d.spend.find((x) => x.date === today)?.costInr ?? 0).toFixed(2)} of ₹${caps.budget_inr_daily}`);
