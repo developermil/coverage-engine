@@ -105,4 +105,12 @@ describe('fetch stage (B-05)', () => {
     expect(s.downloads).toEqual(['b', 'c']);
     expect(s.repo.rows.map((d) => d.status)).toEqual(['discovered', 'discovered', 'fetched', 'fetched']);
   });
+
+  it('--ids with --include-other also fetches a named OTHER document (S41: #2783 dup check); never CONCALL_AUDIO; never without --ids', async () => {
+    const s = setup({ x: pdf('x'), y: pdf('y') }, [['x', 'OTHER'], ['y', 'OTHER'], ['z', 'CONCALL_AUDIO']]);
+    expect(await runFetch({ ...s, includeOther: true })).toMatchObject({ nIn: 0 });
+    expect(await runFetch({ ...s, ids: [1, 3], includeOther: true })).toMatchObject({ ok: true, nIn: 1, nOut: 1 });
+    expect(s.downloads).toEqual(['x']);
+    expect(s.repo.rows.map((d) => d.status)).toEqual(['fetched', 'discovered', 'discovered']);
+  });
 });

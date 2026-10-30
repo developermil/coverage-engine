@@ -117,8 +117,9 @@ const USAGE = `usage (any command takes --db <name>: the same server as DATABASE
   ce dedupe                                           (B-19: link copies of one filing across BSE/NSE; prints the analysis
                                                        set and its duplicate count)
   ce run fetch [--first <N>] [--include-linked]       (non-OTHER docs not linked to another copy; --first: only the first
-         [--ids <id,..>]                              N by id; --include-linked: linked copies too, to verify links;
-                                                       --ids: only those discovered docs, linked or not)
+         [--ids <id,..> [--include-other]]            N by id; --include-linked: linked copies too, to verify links;
+                                                       --ids: only those discovered docs, linked or not;
+                                                       --include-other: named OTHER docs too, S41)
   --no-cooldown (discover, run fetch, run xbrl-fetch)  (D66, capped live checks: no D25 cool-down; the first 403 on any exchange
                                                        host stops the run, 0 retries, nothing more sent)
   ce run extract                                      (fetched docs → text pages + needs_ocr; each sha256 parsed once)
@@ -224,7 +225,7 @@ const G0_HEADER = `# G0 source gate runs (05-plan: >= 95 % of 20 seed stocks lis
 const OPTIONS = {
   nse: { type: 'string' }, bse: { type: 'string' }, isin: { type: 'string' }, name: { type: 'string' },
   since: { type: 'string' }, compare: { type: 'string' }, 'compare-day': { type: 'string' }, run: { type: 'string' }, first: { type: 'string' }, date: { type: 'string' },
-  until: { type: 'string' }, save: { type: 'string' }, from: { type: 'string' }, source: { type: 'string' }, 'include-linked': { type: 'boolean' },
+  until: { type: 'string' }, save: { type: 'string' }, from: { type: 'string' }, source: { type: 'string' }, 'include-linked': { type: 'boolean' }, 'include-other': { type: 'boolean' },
   backfill: { type: 'boolean' }, out: { type: 'string' }, quarters: { type: 'string' },
   tenant: { type: 'string' }, prompt: { type: 'string' }, 'last-quarter': { type: 'boolean' }, docs: { type: 'string' }, ids: { type: 'string' }, stocks: { type: 'string' }, quarter: { type: 'string' }, 'max-requests': { type: 'string' }, 'budget-inr': { type: 'string' },
   'no-cooldown': { type: 'boolean' }, db: { type: 'string' }, 'dry-run': { type: 'boolean' }, 'no-scenarios': { type: 'boolean' }, routing: { type: 'boolean' }, pdf: { type: 'boolean' },
@@ -271,12 +272,12 @@ async function main(argv: string[]): Promise<number> {
         trap.rethrow(); // D44: a block is stage-level (STOPPED), other per-stock errors are not
         return r.ok;
       }, true),
-      fetch: async (first?: number, includeLinked?: boolean, ids?: number[]) => {
+      fetch: async (first?: number, includeLinked?: boolean, ids?: number[], includeOther?: boolean) => {
         const bseHttp = bseClient(undefined, {}, over);
         const nseHttp = loadSourcesConfig().nse?.enabled ? nseClient(undefined, over) : null;
         const traps = [trapBlocks(new BseSource(bseHttp)), ...(nseHttp ? [trapBlocks(new NseSource(nseHttp, undefined, { session: nseSession() }))] : [])];
         const sources: Record<string, FilingSource> = { bse: traps[0]!.source, ...(traps[1] ? { nse: traps[1].source } : {}) };
-        const r = await runFetch({ repo: new PrismaFetchRepo(db), sources, blobs, first, includeLinked, ids, skipSources: bseFor('fetch') === true ? [] : ['bse'] });
+        const r = await runFetch({ repo: new PrismaFetchRepo(db), sources, blobs, first, includeLinked, ids, includeOther, skipSources: bseFor('fetch') === true ? [] : ['bse'] });
         console.error(
           `fetch: job_run ${r.jobRunId} ok=${r.ok} to_fetch=${r.nIn} fetched=${r.nOut} failed=${r.failed} ` +
             `bytes_downloaded=${r.bytesDownloaded} bytes_written=${r.bytesWritten}${r.error ? ` error=${r.error}` : ''}`,
@@ -588,7 +589,8 @@ async function main(argv: string[]): Promise<number> {
       if (first !== undefined && !(Number.isInteger(first) && first > 0)) throw new WatchlistError('--first must be a positive integer');
       const ids = values.ids?.split(',').map(Number);
       if (ids?.some((n) => !(Number.isInteger(n) && n > 0))) throw new WatchlistError('--ids: comma-separated document ids');
-      return exit(await stage.fetch(first, values['include-linked'], ids));
+      if (values['include-other'] && !ids) throw new WatchlistError('--include-other needs --ids');
+      return exit(await stage.fetch(first, values['include-linked'], ids, values['include-other']));
     }
     if (group === 'run' && cmd === 'xbrl-fetch' && values.stocks) return await xbrlQuarter(db, values, over);
     if (group === 'run' && cmd === 'xbrl-fetch') return exit(await stage.xbrl());
