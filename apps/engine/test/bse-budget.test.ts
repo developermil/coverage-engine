@@ -9,7 +9,8 @@ import { setBseBudget } from '../src/sources/bse-budget.ts';
 import type { FilingRef, FilingSource } from '../src/sources/types.ts';
 import { runFetch } from '../src/stages/fetch.ts';
 import { MemoryFetchRepo } from '../src/stages/memory-fetch-repo.ts';
-import { API_HOST, BseBudget, BseBudgetError, bseUseAllowed, MemoryBseRequestStore, softBse, WWW_HOST } from '../src/sources/bse-budget.ts';
+import { API_HOST, BseBudget, BseBudgetError, bseUseAllowed, istDate, MemoryBseRequestStore, pauseLine, pauseSince, softBse, WWW_HOST } from '../src/sources/bse-budget.ts';
+import { nseClient } from '../src/sources/nse.ts';
 import { PoliteClient, RequestCapError, SourceBlockedError } from '../src/sources/http.ts';
 
 const API = `https://${API_HOST}/BseIndiaAPI/api/AnnSubCategoryGetData/w`;
@@ -85,7 +86,7 @@ describe('budgeted BSE mode (D92): one daily cap per host shared by every job, i
     await c.get(API);
     await c.get(API);
     await expect(c.get(API)).rejects.toBeInstanceOf(SourceBlockedError);
-    await expect(c.get(WWW)).rejects.toThrow(/BSE paused today \(2026-10-28 IST, blocked\); not sent/);
+    await expect(c.get(WWW)).rejects.toThrow(/BSE paused until 2026-10-29 00:00 IST: 403 at 05:30:00 IST \(sweep 05:30\); not sent/);
     const restarted = new BseBudget(db, CAPS, now, () => {});
     await expect(client(restarted, bse.fetch).get(WWW)).rejects.toMatchObject({ reason: 'paused' });
     expect(bse.sent).toHaveLength(3);
@@ -166,5 +167,119 @@ describe('budgeted BSE mode (D92): a BSE stop ends the BSE step, not the serve j
     await expect(softBse(true, 'x', async () => { throw new Error('db down'); }, log)).rejects.toThrow('db down');
     await expect(softBse(false, 'x', async () => { throw blocked; }, log)).rejects.toBe(blocked); // no budget: D44 stage-level stop as before
     expect(await softBse(true, 'x', async () => true, log)).toBe(true);
+  });
+});
+
+describe('D113: BSE no-retry after a no-response; a 403 or a no-response pauses BSE until 00:00 IST', () => {
+  /** A BSE that does not answer request n (fetch rejects, like a reset or a timeout); 200 otherwise. */
+  function silentBse(silent: (n: number) => boolean, status: (n: number) => number = () => 200) {
+    const sent: string[] = [];
+    const fetch = (async (input: string | URL | Request) => {
+      sent.push(String(input));
+      if (silent(sent.length)) throw new TypeError('fetch failed', { cause: new Error('read ECONNRESET') });
+      return new Response('{}', { status: status(sent.length) });
+    }) as typeof globalThis.fetch;
+    return { sent, fetch };
+  }
+  const bseHttp = (budget: BseBudget, fetch: typeof globalThis.fetch) => {
+    setBseBudget(budget);
+    try {
+      return bseClient(loadSourcesConfig().bse, {}, { fetch, sleep: async () => {}, log: () => {} });
+    } finally {
+      setBseBudget(null);
+    }
+  };
+
+  it('a no-response from a BSE host is not retried and pauses BSE (both hosts) for the IST day', async () => {
+    const t = new Date('2026-10-30T00:00:19Z'); // 05:30:19 IST, as on the VM on 28 and 30 Oct
+    const now = () => t;
+    const db = new MemoryBseRequestStore(now);
+    const logs: string[] = [];
+    const b = new BseBudget(db, { api: 4, www: 40 }, now, (m) => logs.push(m));
+    b.context = { job: 'sweep', slot: '2026-10-30T05:30' };
+    const bse = silentBse((n) => n === 1);
+    const http = bseHttp(b, bse.fetch);
+    await expect(http.get(API)).rejects.toThrow('fetch failed');
+    expect(bse.sent).toHaveLength(1); // no second request (the S40 403 came on the retry)
+    await expect(http.get(WWW)).rejects.toMatchObject({ reason: 'paused' });
+    expect(bse.sent).toHaveLength(1);
+    expect(await b.usage('2026-10-30')).toMatchObject({ api: 1, www: 0, pauseReason: 'no response', blockedBy: 'sweep 05:30' });
+    expect(logs).toContain('BSE paused until 2026-10-31 00:00 IST: no response at 05:30:19 IST (sweep 05:30)');
+  });
+
+  it('a 403 pauses BSE the same way (no 15-min cool-down, no retry)', async () => {
+    const t = new Date('2026-10-30T00:00:24Z');
+    const db = new MemoryBseRequestStore(() => t);
+    const logs: string[] = [];
+    const b = new BseBudget(db, { api: 4, www: 40 }, () => t, (m) => logs.push(m));
+    b.context = { job: 'sweep', slot: '2026-10-30T05:30' };
+    const bse = silentBse(() => false, () => 403);
+    const http = bseHttp(b, bse.fetch);
+    await expect(http.get(API)).rejects.toBeInstanceOf(SourceBlockedError);
+    await expect(http.get(API)).rejects.toMatchObject({ reason: 'paused' });
+    expect(bse.sent).toHaveLength(1);
+    expect(await b.usage('2026-10-30')).toMatchObject({ pauseReason: '403' });
+    expect(logs).toContain('BSE paused until 2026-10-31 00:00 IST: 403 at 05:30:24 IST (sweep 05:30)');
+  });
+
+  it('while paused: 0 network calls, one log line per run; the pause survives a restart and ends at 00:00 IST', async () => {
+    let t = new Date('2026-10-30T00:00:19Z');
+    const now = () => t;
+    const db = new MemoryBseRequestStore(now);
+    const bse = silentBse((n) => n === 1);
+    const first = new BseBudget(db, { api: 4, www: 40 }, now, () => {});
+    first.context = { job: 'sweep', slot: '2026-10-30T05:30' };
+    await expect(bseHttp(first, bse.fetch).get(API)).rejects.toThrow('fetch failed');
+
+    t = new Date('2026-10-30T02:00:00Z'); // 07:30 IST, a new process
+    const logs: string[] = [];
+    const restarted = new BseBudget(db, { api: 4, www: 40 }, now, (m) => logs.push(m));
+    restarted.context = { job: 'bhavcopy', slot: '2026-10-30T07:30' };
+    const http = bseHttp(restarted, bse.fetch);
+    for (let i = 0; i < 3; i++) await expect(http.get(WWW)).rejects.toMatchObject({ reason: 'paused' });
+    expect(bse.sent).toHaveLength(1);
+    expect(logs).toEqual(['BSE paused until 2026-10-31 00:00 IST: no response at 05:30:19 IST (sweep 05:30)']);
+
+    t = new Date('2026-10-30T18:29:59Z'); // 23:59:59 IST: still paused
+    await expect(http.get(WWW)).rejects.toMatchObject({ reason: 'paused' });
+    t = new Date('2026-10-30T18:30:00Z'); // 00:00 IST 31 Oct: open again
+    await http.get(WWW);
+    expect(bse.sent).toHaveLength(2);
+  });
+
+  it('a folded-header answer is still re-sent leniently once and does not pause BSE', async () => {
+    const db = new MemoryBseRequestStore();
+    const b = new BseBudget(db, { api: 4, www: 40 }, () => new Date(), () => {});
+    const folded = (async () => {
+      throw new TypeError('fetch failed', { cause: new Error('Unexpected whitespace after header value') });
+    }) as unknown as typeof globalThis.fetch;
+    let lenient = 0;
+    setBseBudget(b);
+    try {
+      const http = bseClient(loadSourcesConfig().bse, {}, { fetch: folded, lenientFetch: async () => (lenient++, new Response('{}')), sleep: async () => {}, log: () => {} });
+      await http.get(API);
+      await http.get(API);
+    } finally {
+      setBseBudget(null);
+    }
+    expect(lenient).toBe(2);
+    expect((await b.usage(istDate(new Date()))).pauseReason).toBeNull();
+  });
+
+  it('NSE: a no-response is still retried as before (D25 unchanged)', async () => {
+    let n = 0;
+    const fetch = (async () => {
+      if (++n === 1) throw new TypeError('fetch failed', { cause: new Error('read ECONNRESET') });
+      return new Response('{}');
+    }) as unknown as typeof globalThis.fetch;
+    await nseClient(loadSourcesConfig().nse, { fetch, sleep: async () => {}, log: () => {} }).get('https://www.nseindia.com/api/x');
+    expect(n).toBe(2);
+  });
+
+  it('pauseLine / pauseSince: the doctor INFO line and the digest text', () => {
+    const u = { date: '2026-10-30', api: 3, www: 2, blockedAt: new Date('2026-10-30T00:00:24Z'), blockedBy: 'sweep 05:30', pauseReason: '403' as const };
+    expect(pauseLine(u)).toBe('BSE paused until 2026-10-31 00:00 IST: 403 at 05:30:24 IST (sweep 05:30)');
+    expect(pauseSince(u)).toBe('2026-10-30 05:30 IST (403)');
+    expect(pauseSince({ ...u, blockedAt: null, blockedBy: null, pauseReason: null })).toBeNull();
   });
 });

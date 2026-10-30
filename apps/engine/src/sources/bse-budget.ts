@@ -1,7 +1,7 @@
 /**
  * D92: budgeted BSE mode for the shadow run. Every BSE request of every job counts against a hard cap per host and IST day,
  * kept in the database (`bse_request`), so it holds across jobs and restarts. A request over the cap is not sent. The first
- * 403 pauses BSE for the rest of the IST day (D66 semantics, day-long). Each request is logged with the slot that sent it.
+ * 403 or no-response (D113) pauses BSE until 00:00 IST (D66 semantics, day-long). Each request is logged with the slot that sent it.
  */
 import { RequestCapError, type RequestLedger, SourceBlockedError, SourceCoolingError } from './http.ts';
 
@@ -44,11 +44,28 @@ export interface BseDayUsage {
   date: string; // IST YYYY-MM-DD
   api: number;
   www: number;
-  /** The first 403 of the day, if any: BSE is paused for the rest of it. */
+  /** The first 403 or no-response of the day (D113), if any: BSE is paused for the rest of it. */
   blockedAt: Date | null;
   /** The job and slot that got it ("sweep 05:30"; "manual" = a `ce` command). */
   blockedBy: string | null;
+  pauseReason: PauseReason | null;
 }
+
+/** D113: what paused BSE for the day; `bse_request.status` 403 or 0 (no response). */
+export type PauseReason = '403' | 'no response';
+/** Statuses that pause BSE for the IST day (D92: 403; D113: 0 = no response). */
+export const PAUSE_STATUSES = [403, 0];
+export const pauseReasonOf = (status: number | null | undefined): PauseReason | null => (status === 403 ? '403' : status === 0 ? 'no response' : null);
+
+const istClock = (d: Date) => new Date(d.getTime() + 330 * 60_000).toISOString().slice(11, 19);
+const nextIstDate = (date: string) => new Date(new Date(`${date}T00:00:00Z`).getTime() + 86_400_000).toISOString().slice(0, 10);
+
+/** D113: the one line a paused run logs, e.g. "BSE paused until 2026-10-31 00:00 IST: 403 at 05:30:24 IST (sweep 05:30)". */
+export const pauseLine = (u: BseDayUsage) =>
+  `BSE paused until ${nextIstDate(u.date)} 00:00 IST: ${u.pauseReason ?? 'paused'}${u.blockedAt ? ` at ${istClock(u.blockedAt)} IST` : ''}${u.blockedBy ? ` (${u.blockedBy})` : ''}`;
+
+/** D113: "2026-10-30 05:30 IST (403)" for doctor and the digest; null when BSE is not paused. */
+export const pauseSince = (u: BseDayUsage) => (u.blockedAt ? `${u.date} ${istClock(u.blockedAt).slice(0, 5)} IST (${u.pauseReason ?? 'paused'})` : null);
 
 /** The DB side (Postgres in the app, memory in tests). `reserve` counts and inserts in one serialised step. */
 export interface BseRequestStore {
@@ -113,9 +130,16 @@ export class BseBudget implements RequestLedger {
     const cap = this.capFor(host);
     const r = await this.store.reserve({ date, host, cap, url, ...this.context });
     if ('id' in r) return r.id;
-    const msg = r.refused === 'paused' ? `BSE paused today (${date} IST, blocked); not sent` : `BSE daily cap reached: ${host} ${cap}/${cap} on ${date} IST; not sent`;
-    const key = `${date}|${r.refused}|${r.refused === 'paused' ? '' : host}`;
-    if (!this.logged.has(key)) this.log(msg); // once per day, reason and host
+    if (r.refused === 'paused') {
+      const line = pauseLine(await this.store.usage(date));
+      const key = `${date}|paused|${this.context.job}|${this.context.slot}`;
+      if (!this.logged.has(key)) this.log(line); // D113: once per run (job and slot) and day
+      this.logged.add(key);
+      throw new BseBudgetError(host, 'paused', `${line}; not sent`);
+    }
+    const msg = `BSE daily cap reached: ${host} ${cap}/${cap} on ${date} IST; not sent`;
+    const key = `${date}|cap|${host}`;
+    if (!this.logged.has(key)) this.log(msg); // once per day and host
     this.logged.add(key);
     throw new BseBudgetError(host, r.refused, msg);
   }
@@ -123,6 +147,7 @@ export class BseBudget implements RequestLedger {
   async settle(id: number, status: number): Promise<void> {
     await this.store.settle(id, status);
     if (status === 403) this.log(`BSE blocked (403): paused for the rest of ${istDate(this.now())} IST`);
+    if (status === 0) this.log(`BSE no response: paused for the rest of ${istDate(this.now())} IST (D113, not retried)`);
   }
 
   usage(date = istDate(this.now())) {
@@ -140,7 +165,7 @@ export class MemoryBseRequestStore implements BseRequestStore {
 
   async reserve(r: { date: string; host: string; cap: number; url: string; job: string | null; slot: string | null }) {
     const today = this.rows.filter((x) => x.date === r.date);
-    if (today.some((x) => x.status === 403)) return { refused: 'paused' as const };
+    if (today.some((x) => x.status !== null && PAUSE_STATUSES.includes(x.status))) return { refused: 'paused' as const };
     if (today.filter((x) => x.host === r.host).length >= r.cap) return { refused: 'cap' as const };
     const id = this.rows.length + 1;
     this.rows.push({ id, at: this.now(), date: r.date, host: r.host, url: r.url, job: r.job, slot: r.slot, status: null });
@@ -151,8 +176,8 @@ export class MemoryBseRequestStore implements BseRequestStore {
   }
   async usage(date: string): Promise<BseDayUsage> {
     const today = this.rows.filter((x) => x.date === date);
-    const block = today.find((x) => x.status === 403);
-    return { date, api: today.filter((x) => x.host === API_HOST).length, www: today.filter((x) => x.host === WWW_HOST).length, blockedAt: block?.at ?? null, blockedBy: block ? slotLabel(block.job, block.slot) : null };
+    const block = today.find((x) => x.status !== null && PAUSE_STATUSES.includes(x.status));
+    return { date, api: today.filter((x) => x.host === API_HOST).length, www: today.filter((x) => x.host === WWW_HOST).length, blockedAt: block?.at ?? null, blockedBy: block ? slotLabel(block.job, block.slot) : null, pauseReason: pauseReasonOf(block?.status) };
   }
   async days(from: string) {
     const dates = [...new Set(this.rows.filter((x) => x.date >= from).map((x) => x.date))].sort();

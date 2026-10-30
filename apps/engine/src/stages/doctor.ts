@@ -1,6 +1,7 @@
 import { recipientEnvKey, recipientsOf } from '../digest/recipients.ts';
 import { istDate } from '../llm/spend.ts';
 import { normaliseForMatch } from '../signals/qual.ts';
+import { type BseDayUsage, pauseLine, pauseSince } from '../sources/bse-budget.ts';
 
 /** The rows `ce doctor` reads (projections; all of them, which is fine at pilot scale). */
 export interface DoctorData {
@@ -48,8 +49,10 @@ export async function runDoctor(opts: {
   analysedDocTypes?: ReadonlySet<string>;
   /** D96: delivery.live and the synced tenants; with live=true every tenant with stocks needs a DIGEST_TO_* in .env. */
   delivery?: { live: boolean; from?: string; tenants: { id: string; stockCount: number }[] };
+  /** D113: today's BSE budget row (null/absent = no budget); a pause is printed as INFO, never a FAIL. */
+  bse?: BseDayUsage | null;
 }): Promise<DoctorReport> {
-  const { repo, now, caps, env = process.env, analysedDocTypes, delivery } = opts;
+  const { repo, now, caps, env = process.env, analysedDocTypes, delivery, bse } = opts;
   const d = await repo.load();
   const check = (id: string, problems: string[]): DoctorCheck => ({ id, ok: problems.length === 0, problems });
 
@@ -119,6 +122,10 @@ export async function runDoctor(opts: {
     lines.push(`delivery: ${delivery.live ? 'live' : 'shadow (all to SMTP_USER)'}${from}; ${parts.join('; ')}`);
   }
   const today = istDate(now);
+  if (bse) {
+    const since = pauseSince(bse);
+    lines.push(since ? `INFO BSE paused since ${since}; ${pauseLine(bse)}` : `INFO BSE not paused (${bse.date} IST: api ${bse.api}, www ${bse.www})`);
+  }
   lines.push(`budget: ${today} IST spend ₹${(d.spend.find((x) => x.date === today)?.costInr ?? 0).toFixed(2)} of ₹${caps.budget_inr_daily}`);
   return { checks, lines, exitCode: checks.every((c) => c.ok) ? 0 : 1 };
 }

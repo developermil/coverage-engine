@@ -501,7 +501,8 @@ async function main(argv: string[]): Promise<number> {
     if (group === 'doctor') {
       const analysedDocTypes = new Set(loadPromptRegistry().prompts.flatMap((p) => p.appliesTo));
       const delivery = { ...loadDeliverySettings(), tenants: (await new PrismaTenantRepo(db).load()).map((t) => ({ id: t.id, stockCount: t.stockIds.length })) };
-      const r = await runDoctor({ repo: new PrismaDoctorRepo(db, blobs), now: new Date(), caps: loadLlmSettings(), analysedDocTypes, delivery });
+      const bse = budget ? await budget.usage() : null; // D113: the BSE pause as INFO
+      const r = await runDoctor({ repo: new PrismaDoctorRepo(db, blobs), now: new Date(), caps: loadLlmSettings(), analysedDocTypes, delivery, bse });
       for (const l of r.lines) console.log(l);
       return r.exitCode;
     }

@@ -61,6 +61,7 @@ export async function loadShadowDays(db: Db, now: Date, n: number): Promise<Shad
       bySlot: u?.bySlot ?? {},
       blockedAt: u?.blockedAt ?? null,
       blockedBy: u?.blockedBy ?? null,
+      pauseReason: u?.pauseReason ?? null,
       xbrlIngested: xbrl.filter((j) => istDate(j.startedAt) === date).reduce((s, j) => s + j.nOut, 0),
       bseOnly: bseDocs.filter((d) => istDate(d.discoveredAt) === date).map((d) => `${d.stock.nseSymbol ?? d.stock.bseCode} ${d.docType} filed ${istDate(d.filedAt)} (#${d.id})`),
     };

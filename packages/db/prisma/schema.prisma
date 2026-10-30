@@ -256,7 +256,7 @@ model BseRequest {
   url     String
   job     String?
   slot    String?
-  status  Int? // HTTP status; 0 = no response; null = in flight
+  status  Int? // HTTP status; 0 = no response (D113: pauses the IST day); -1 = folded header, re-sent; null = in flight
 
   @@index([istDate, host])
   @@map("bse_request")

@@ -36,10 +36,11 @@ export function bseClient(
     retries: 3,
     backoffMs: 2000,
     cooldown: { hosts: cfg.cooldown.hosts, ms: cfg.cooldown.minutes * 60_000, maxPerRun: cfg.cooldown.max_per_run }, // D25
+    noRetryHosts: ['api.bseindia.com', 'www.bseindia.com'], // D113: the retry after a no-response got the 403 (28 and 30 Oct)
     ...over,
     // D90: with BSE off a stage should not get here; if one does, its request is refused before sending (cap 0)
     ...(!cfg.enabled && { maxRequests: { ...over.maxRequests, 'api.bseindia.com': 0, 'www.bseindia.com': 0 } }),
-    // D92: under the daily budget the first 403 pauses BSE for the day, so no cool-down wait and retry
+    // D92/D113: under the daily budget the first 403 or no-response pauses BSE until 00:00 IST, so no cool-down wait and retry
     ...(cfg.enabled && activeBseBudget() && { ledger: activeBseBudget()!, cooldown: { hosts: [], ms: 0, maxPerRun: 0 } }),
   });
 }

@@ -88,6 +88,17 @@ describe('ce doctor (B-18, invariants I1–I7)', () => {
   });
 });
 
+describe('doctor: the BSE pause (D113) is INFO, never a FAIL', () => {
+  it('paused: one INFO line with since / until and the reason; exit 0', async () => {
+    const bse = { date: '2026-10-25', api: 2, www: 1, blockedAt: new Date('2026-10-25T00:00:19Z'), blockedBy: 'sweep 05:30', pauseReason: 'no response' as const };
+    const r = await runDoctor({ repo: new MemoryDoctorRepo(clean(), new Map([[1, PAGES]])), now: NOW, caps, bse });
+    expect(r.lines).toContain('INFO BSE paused since 2026-10-25 05:30 IST (no response); BSE paused until 2026-10-26 00:00 IST: no response at 05:30:19 IST (sweep 05:30)');
+    expect(r.exitCode).toBe(0);
+    const open = await runDoctor({ repo: new MemoryDoctorRepo(clean(), new Map([[1, PAGES]])), now: NOW, caps, bse: { ...bse, blockedAt: null, blockedBy: null, pauseReason: null } });
+    expect(open.lines).toContain('INFO BSE not paused (2026-10-25 IST: api 2, www 1)');
+  });
+});
+
 describe('doctor I4 compares each day with the cap in force that day (session 28)', () => {
   it('a backfill day under its recorded cap passes; a day with no recorded cap is held to the daily cap', async () => {
     const ok = clean();
