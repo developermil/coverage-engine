@@ -145,6 +145,18 @@ describe('always-show compact checklist block (D67 (3), Milind’s card 25 Oct 2
     expect(widthProblems(html)).toEqual([]);
     expect(await renderEmailHtml(of(build([signal]), 'milind'))).not.toContain('Checklist updates');
   });
+
+  it('(d) a core-watchlist stock outside the tenant list (ANGELONE, CANFINHOME: D76 (6)) never reaches its digest', () => {
+    const extra = [{ id: 4, isin: 'INE000000004', nseSymbol: 'ANGELONE', bseCode: '500004' }, { id: 5, isin: 'INE000000005', nseSymbol: 'CANFINHOME', bseCode: '500005' }];
+    const big = (sym: string): SignalRow => ({ ...signal, stock: { symbol: sym, name: sym }, severity: 9 });
+    const out = buildTenantDigests({
+      tenants: [tenants[0]!], stocks: [...stocks, ...extra], forDate: '2026-10-26', now: NOW, signals: [big('ANGELONE'), big('CANFINHOME'), signal], footer: FOOTER, maxCards: 20, cardThreshold: 4,
+      client: new Map([['acme', new Map([['ANGELONE', [section('ANGELONE')]], ['CANFINHOME', [section('CANFINHOME')]], ['MIDHFC', [section('MIDHFC')]]])]]),
+    });
+    const json = JSON.stringify(of(out, 'acme'));
+    expect(of(out, 'acme').cards.map((x) => x.stock.symbol)).toEqual(['MIDHFC']);
+    expect(json).not.toMatch(/ANGELONE|CANFINHOME/);
+  });
 });
 
 describe('email text (session-17 answers, D68)', () => {

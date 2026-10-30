@@ -85,7 +85,7 @@ describe('email HTML from DigestJSON (B-16, react-email)', () => {
   it('the width check catches a wide element and an unbreakable long word', () => {
     expect(widthProblems(html.replace('max-width:600px', 'max-width:700px'))).not.toEqual([]);
     expect(widthProblems(html.replace('<body', '<body><table width="640"><tr><td>x</td></tr></table'))).toEqual(expect.arrayContaining([expect.stringMatching(/640/)]));
-    expect(widthProblems(html.replace('Coverage digest', `Coverage digest ${'x'.repeat(80)}`))).toEqual(expect.arrayContaining([expect.stringMatching(/long word/)]));
+    expect(widthProblems(html.replace('Prebell digest', `Prebell digest ${'x'.repeat(80)}`))).toEqual(expect.arrayContaining([expect.stringMatching(/long word/)]));
   });
   it('20 cards (D110 ceiling); every card has the disclaimer; signals link to the PDF page', () => {
     expect(html.match(/data-card="/g)).toHaveLength(20);

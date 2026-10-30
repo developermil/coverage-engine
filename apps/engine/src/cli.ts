@@ -15,7 +15,7 @@ import { LocalBlobStore } from './blob/local.ts';
 import { budgetFor, loadDeliverySettings, loadDigestSettings, loadLlmSettings } from './config/settings.ts';
 import { buildDigest, type SignalRow } from './digest/build.ts';
 import { renderEmailHtml, sendEmail, type SmtpEnv, smtpFromEnv, widthProblems } from './digest/email.ts';
-import { digestSteps, routeEmails, type TenantEmail } from './digest/recipients.ts';
+import { digestSteps, liveSubject, routeEmails, type TenantEmail } from './digest/recipients.ts';
 import { composeDigestEmail, systemPdf } from './digest/pdf.ts';
 import { ocrAvailable, sweepOcrDeadline, TesseractEngine } from './extract/ocr.ts';
 import { runOcr } from './stages/ocr.ts';
@@ -410,14 +410,14 @@ async function main(argv: string[]): Promise<number> {
         const emails: (TenantEmail & { digest: DigestJSON })[] = [];
         const stockCount = new Map(tenants.map((t) => [t.id, t.stockIds.length]));
         for (const { tenantId, digest, out } of digests) {
-          const html = await renderEmailHtml(digest);
-          emails.push({ tenantId, stockCount: tenantId ? (stockCount.get(tenantId) ?? 0) : 1, subject: `Coverage digest ${forDate}${tenantId ? ` (${tenantId})` : ''}: ${digest.cards.length} card(s)`, html, digest });
+          const html = await renderEmailHtml(digest, { bar: ds.cardThreshold });
+          emails.push({ tenantId, stockCount: tenantId ? (stockCount.get(tenantId) ?? 0) : 1, subject: liveSubject(forDate, digest.cards.length), html, digest }); // D116: no tenant id
           if (steps.writeFiles) {
             mkdirSync(dirname(out), { recursive: true });
             writeFileSync(out, html);
           }
           if (steps.writeFiles && values.pdf) { // D111 preview: what serve would send (short email + PDF), never sent here
-            const e = await composeDigestEmail({ digest, tenantId, renderPdf: systemPdf() });
+            const e = await composeDigestEmail({ digest, tenantId, stockCount: tenantId ? (stockCount.get(tenantId) ?? 0) : 0, bar: ds.cardThreshold, renderPdf: systemPdf() });
             const base = out.replace(/\.html$/, '');
             writeFileSync(`${base}-email.html`, e.html);
             if (e.attachments[0]) writeFileSync(`${base}.pdf`, e.attachments[0].content);
@@ -498,10 +498,11 @@ async function main(argv: string[]): Promise<number> {
             return built.ok;
           }
           // D96: shadow (all to SMTP_USER, [SHADOW <tenant>]) unless delivery.live; addresses are never logged
+          // D116: live = one email per DIGEST_TO_* entry + one [COPY <tenant>] to SMTP_USER; a failed recipient does not stop the rest
           // D111: short email + the full digest as a PDF; a failed or slow (> 60 s) render sends the full HTML email instead
           const emails = async () => {
             const composed = [];
-            for (const e of built.emails) composed.push({ ...e, ...(await composeDigestEmail({ digest: e.digest, tenantId: e.tenantId, renderPdf: systemPdf() })) });
+            for (const e of built.emails) composed.push({ ...e, ...(await composeDigestEmail({ digest: e.digest, tenantId: e.tenantId, stockCount: e.stockCount, bar: loadDigestSettings().cardThreshold, renderPdf: systemPdf() })) });
             return routeEmails({ emails: composed, live: loadDeliverySettings().live, smtpUser: smtp.user });
           };
           await sendDigestOnce({ repo: new PrismaDigestSendRepo(db), forDate: date, emails, send: (subject, html, e) => sendEmail(smtp, subject, html, e) });
@@ -543,7 +544,12 @@ async function main(argv: string[]): Promise<number> {
       if (!values.routing) return exit(await stage.digest(values.date, values.out));
       // D96: who the serve digest would go to, by label only (no address, no send, no LLM call, no file)
       const built = await stage.digestFiles(values.date, values.out, true);
-      for (const e of routeEmails({ emails: built.emails, live: loadDeliverySettings().live, smtpUser: '(SMTP_USER)', log: console.log })) console.log(`routing: ${e.tenantId ?? '-'} -> ${e.label} | subject: ${e.subject}`);
+      const shown = new Set<string | null>(); // D116: one line per tenant (its first email: recipient 1 or the shadow copy)
+      for (const e of routeEmails({ emails: built.emails, live: loadDeliverySettings().live, smtpUser: '(SMTP_USER)', log: console.log })) {
+        if (shown.has(e.tenantId)) continue;
+        shown.add(e.tenantId);
+        console.log(`routing: ${e.tenantId ?? '-'} -> ${e.label} | subject: ${e.subject}`);
+      }
       return exit(built.ok);
     }
     if (group === 'backfill-history') return await backfillHistory(db, values, over);

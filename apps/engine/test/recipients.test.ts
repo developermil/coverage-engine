@@ -8,8 +8,8 @@ const ANALYST = 'analyst@example.test';
 const SECOND = 'desk@example.test';
 const env = { DIGEST_TO_ANALYST_BFSI_01: ` ${ANALYST}, ${SECOND} ` };
 const emails: TenantEmail[] = [
-  { tenantId: 'analyst-bfsi-01', stockCount: 52, subject: 'Coverage digest 2026-10-28 (analyst-bfsi-01): 20 card(s)', html: '<p>a</p>' },
-  { tenantId: 'milind', stockCount: 0, subject: 'Coverage digest 2026-10-28 (milind): 0 card(s)', html: '<p>m</p>' },
+  { tenantId: 'analyst-bfsi-01', stockCount: 52, subject: 'Prebell digest, Wed 28 Oct: 20 stocks worth a look', html: '<p>a</p>' },
+  { tenantId: 'milind', stockCount: 0, subject: 'Prebell digest, Wed 28 Oct: nothing cleared the bar today', html: '<p>m</p>' },
 ];
 const route = (live: boolean, e: Record<string, string> = env, list = emails) => {
   const logs: string[] = [];
@@ -25,15 +25,19 @@ describe('digest recipients (D96)', () => {
   it('shadow (live=false): every tenant goes to SMTP_USER only, subject prefixed [SHADOW <tenant id>]', () => {
     const { routed, logs } = route(false);
     expect(routed).toHaveLength(1);
-    expect(routed[0]).toMatchObject({ to: [SMTP_USER], bcc: [], label: 'SMTP_USER', subject: '[SHADOW analyst-bfsi-01] Coverage digest 2026-10-28 (analyst-bfsi-01): 20 card(s)' });
+    expect(routed[0]).toMatchObject({ to: [SMTP_USER], bcc: [], label: 'SMTP_USER', subject: '[SHADOW analyst-bfsi-01] Prebell digest, Wed 28 Oct: 20 stocks worth a look' });
     expect(routed.flatMap((r) => [...r.to, ...r.bcc])).not.toContain(ANALYST);
     expect(noAddress(logs)).toBe(true);
   });
 
-  it('live: the tenant goes to its DIGEST_TO_* addresses (comma-separated) with a BCC to SMTP_USER; no prefix', () => {
+  it('live (D116): one email per DIGEST_TO_* address, no BCC, no prefix; then a [COPY] to SMTP_USER', () => {
     const { routed } = route(true);
-    expect(routed).toEqual([expect.objectContaining({ tenantId: 'analyst-bfsi-01', to: [ANALYST, SECOND], bcc: [SMTP_USER], subject: emails[0]!.subject })]);
-    expect(routed[0]!.label).not.toMatch(/@/);
+    expect(routed).toEqual([
+      expect.objectContaining({ tenantId: 'analyst-bfsi-01', to: [ANALYST], bcc: [], subject: emails[0]!.subject }),
+      expect.objectContaining({ tenantId: 'analyst-bfsi-01', to: [SECOND], bcc: [], subject: emails[0]!.subject }),
+      expect.objectContaining({ tenantId: 'analyst-bfsi-01', to: [SMTP_USER], bcc: [], subject: `[COPY analyst-bfsi-01] ${emails[0]!.subject}` }),
+    ]);
+    expect(routed[0]!.label).toBe('DIGEST_TO_ANALYST_BFSI_01 (2 separate) + copy to SMTP_USER');
   });
 
   it('live with no address: the tenant is skipped with one line and never sent to SMTP_USER', () => {
@@ -62,7 +66,7 @@ describe('digest recipients (D96)', () => {
         send: async (_s, _h, e) => void sent.push({ to: e.to, bcc: e.bcc }),
         log,
       });
-      expect(sent).toHaveLength(1);
+      expect(sent).toHaveLength(live ? 3 : 1);
       expect(logs.length).toBeGreaterThan(0);
       expect(noAddress(logs)).toBe(true);
     }

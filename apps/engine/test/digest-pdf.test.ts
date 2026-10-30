@@ -23,7 +23,7 @@ const d = buildDigest({ forDate: '2026-10-30', now: NOW, signals, footer, maxCar
 describe('short email (D111)', () => {
   it('date, card count, each card stock with score and its top signal type + page link, counts, disclaimer; no quotes; 600 px', async () => {
     const html = await renderShortEmailHtml(d);
-    expect(html).toContain('2026-10-30');
+    expect(html).toContain('Prebell digest, Fri 30 Oct 2026');
     expect(html).toMatch(/4 card\(s\)/);
     for (const c of d.cards) expect(html).toContain(`data-short-card="${c.stock.symbol}"`);
     expect(html).toContain('score 9');
@@ -37,8 +37,7 @@ describe('short email (D111)', () => {
     expect(Buffer.byteLength(html)).toBeLessThan(Buffer.byteLength(await renderEmailHtml(d)));
   });
   it('the PDF file name', () => {
-    expect(pdfName('2026-10-30', 'analyst-bfsi-01')).toBe('prebell-digest-2026-10-30-analyst-bfsi-01.pdf');
-    expect(pdfName('2026-10-30', null)).toBe('prebell-digest-2026-10-30-all.pdf');
+    expect(pdfName('2026-10-30')).toBe('prebell-digest-2026-10-30.pdf'); // D116: no tenant id
   });
 });
 
@@ -72,7 +71,7 @@ describe('PDF attachment from the same DigestJSON (D111)', () => {
     expect(e.fallback).toBeNull();
     expect(e.html).not.toContain('QUOTE-TEXT');
     expect(e.attachments).toHaveLength(1);
-    expect(e.attachments[0]).toMatchObject({ filename: 'prebell-digest-2026-10-30-analyst-bfsi-01.pdf', contentType: 'application/pdf' });
+    expect(e.attachments[0]).toMatchObject({ filename: 'prebell-digest-2026-10-30.pdf', contentType: 'application/pdf' });
   }, 90_000);
 });
 

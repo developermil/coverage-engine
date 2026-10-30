@@ -88,4 +88,16 @@ describe('B-17 on pg-boss + Postgres', () => {
     expect(await db.digest.count()).toBe(1);
     expect((await db.digest.findFirst())?.sentEmailAt).not.toBeNull();
   });
+
+  it('D116: a failed recipient is counted on the digest row (footer.sendFailures), the rest still sent, the claim kept', async () => {
+    await db.digest.create({ data: { forDate: new Date('2026-11-02T00:00:00Z'), nCards: 2, footer: { discovered: 41 } } });
+    const repo = new PrismaDigestSendRepo(db);
+    const emails = [{ subject: 's', html: '', tag: 'recipient 1/2' }, { subject: 's', html: '', tag: 'recipient 2/2' }, { subject: 's', html: '', tag: 'copy' }];
+    const r = await sendDigestOnce({ repo, forDate: '2026-11-02', emails: async () => emails, log: () => {},
+      send: async (_s, _h, e) => { if (e.tag === 'recipient 1/2') throw new Error('550'); return { messageId: 'm' }; } });
+    expect(r).toEqual({ sent: 2, failed: 1 });
+    const row = await db.digest.findFirst({ where: { forDate: new Date('2026-11-02T00:00:00Z') } });
+    expect(row?.footer).toEqual({ discovered: 41, sendFailures: 1 });
+    expect(row?.sentEmailAt).not.toBeNull();
+  });
 });
