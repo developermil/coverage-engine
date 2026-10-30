@@ -3,7 +3,7 @@ import { createTransport } from 'nodemailer';
 import { createElement as h } from 'react';
 import { factText, STATUS_TEXT } from '../analyse/client-report.ts';
 import { type ClientCardSection, DISCLAIMER, type DigestCard, type DigestFooter, type DigestJSON } from './digest-json.ts';
-import { KIND_TEXT, LEGEND, SHORT_LEGEND, scoreText, signalLabel } from './labels.ts';
+import { KIND_TEXT, scoreText, signalLabel } from './labels.ts';
 
 const WIDTH = 600; // px: the email body and every element in it
 const small = { fontSize: '13px', color: '#555', lineHeight: '1.4' };
@@ -148,12 +148,6 @@ function footer(f: DigestFooter) {
   );
 }
 
-/** D116 (1d): "How to read this digest", after the overflow and before the footer: the last page of the PDF. */
-const legend = () =>
-  h(Section, { 'data-legend': '', style: { border: '1px solid #ddd', borderRadius: '6px', padding: '8px 12px', margin: '8px 0', backgroundColor: '#f7f7f7', ...breakable } } as Record<string, unknown>,
-    h(Text, { style: { margin: '0 0 4px', fontSize: '14px' } }, h('b', null, 'How to read this digest')),
-    h('ol', { style: { paddingLeft: '20px', margin: '0', fontSize: '13px', lineHeight: '1.4' } }, LEGEND.map((l, i) => h('li', { key: i, style: { marginBottom: '2px' } }, l))));
-
 /** D116: the analyst's footer: one plain coverage line and the disclaimer. */
 const analystFooter = (f: DigestFooter, stocks?: number) =>
   h(Section, { style: { ...small, ...breakable } }, h(Hr, null), h(Text, { style: small }, coverageLine(f, stocks)), h(Text, { style: { fontSize: '12px', color: '#777' } }, DISCLAIMER));
@@ -178,7 +172,6 @@ export function renderEmailHtml(d: DigestJSON, a: Audience = {}): Promise<string
           ? [h(Text, { key: 'o-t', style: { margin: '8px 0 0' } }, `More stocks with signals (${d.overflow.length}):`),
               h('ul', { key: 'o-l', style: { ...small, ...breakable } }, d.overflow.map((o, i) => h('li', { key: i }, `${o.stock.symbol} (score ${o.score.toFixed(1)}): ${overflowTop(o.top, a)}`)))]
           : null,
-        legend(),
         a.audience === 'analyst' ? analystFooter(d.footer, a.stocks) : footer(d.footer),
       ),
     ),
@@ -208,7 +201,6 @@ export function renderShortEmailHtml(d: DigestJSON, a: Audience = {}): Promise<s
           ? h('ol', { style: { paddingLeft: '20px', fontSize: '14px', ...breakable } }, d.cards.map((c, i) =>
               h('li', { key: i, 'data-short-card': c.stock.symbol, style: { marginBottom: '4px' } } as Record<string, unknown>, h('b', null, c.stock.symbol), ` score ${scoreOf(c.score, a)}`, reason(c))))
           : h(Text, null, 'No stock reached the card bar today.'),
-        h(Text, { style: { ...small, margin: '4px 0' } }, SHORT_LEGEND),
         h(Text, { style: small }, `Checklist updates: ${d.checklistUpdates?.length ?? 0} · More stocks with signals: ${d.overflow.length}`),
         a.audience === 'analyst' ? analystFooter(d.footer, a.stocks) : footer(d.footer), // D116: Milind's copy keeps every ops row and list
       ),

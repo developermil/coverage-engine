@@ -142,8 +142,8 @@ describe('one separate email per recipient + a [COPY] to SMTP_USER (D116)', () =
   });
 });
 
-describe('"How to read this" + plain labels + score display (D116, Step 1d)', async () => {
-  const { SIGNAL_LABEL, signalLabel, scoreText, LEGEND } = await import('../src/digest/labels.ts');
+describe('plain labels + score display (D116, Step 1d; reading guide moved to the welcome pack, Milind 30 Oct)', async () => {
+  const { SIGNAL_LABEL, signalLabel, scoreText } = await import('../src/digest/labels.ts');
   const SPEC_RULES = ['rev_accel', 'pat_surprise', 'margin_shift', 'debt_change', 'pe_rerating', 'promoter_change', 'cfo_divergence', 'nii_shift', 'asset_quality_shift',
     'guidance_up', 'guidance_down', 'tone_shift', 'capex_cycle', 'new_segment', 'auditor_flag', 'rpt_flag', 'mgmt_change', 'demand_inflection'];
   const q = (ruleId: string, text: string) => ({ ruleId, text });
@@ -167,7 +167,7 @@ describe('"How to read this" + plain labels + score display (D116, Step 1d)', as
     expect(scoreText(9.06, 5)).toBe('9.1 (bar 5)');
     expect(scoreText(5, 5)).toBe('5.0 (bar 5)');
   });
-  it('analyst HTML: legend before the cards, plain labels, no known rule id, (numbers)/(text), 600 px', async () => {
+  it('analyst HTML: no "How to read" box or score-guide line, plain labels, no known rule id, (numbers)/(text), 600 px', async () => {
     const dd = buildDigest({ forDate: '2026-11-02', now: NOW, footer, maxCards: 1, cardThreshold: 5, signals: [
       sig('AAA', 5), sig('AAA', 4, { ruleId: 'pat_surprise', kind: 'quant', page: null, quote: null, text: 'PAT (owners) +40.0 % YoY' }),
       sig('BBB', 5, { ruleId: 'tone_shift' }), sig('BBB', 4, { ruleId: 'asset_quality_shift', kind: 'quant', page: null, quote: null, text: 'GNPA 2.10 % (+30 bps QoQ) in the quarter' }),
@@ -175,12 +175,11 @@ describe('"How to read this" + plain labels + score display (D116, Step 1d)', as
     expect(dd.overflow).toHaveLength(1);
     const full = await renderEmailHtml(dd, { audience: 'analyst', stocks: 50, bar: 5 });
     const short = await renderShortEmailHtml(dd, { audience: 'analyst', stocks: 50, bar: 5 });
-    for (const l of LEGEND) expect(full).toContain(l);
-    // Milind 30 Oct: at the end, after the overflow and before the footer (the last PDF page)
-    expect(full.indexOf('How to read this digest')).toBeGreaterThan(full.indexOf('More stocks with signals'));
-    expect(full.indexOf('How to read this digest')).toBeLessThan(full.indexOf('Checked 41 filings'));
-    expect(printHtml(full)).toMatch(/\[data-legend\] \{ break-before: page/);
-    expect(short).toContain('Score guide: last page of the PDF.');
+    // Milind 30 Oct (S42b): the reading guide goes in a one-time welcome pack, not in the daily digest
+    const fallback = (await composeDigestEmail({ digest: dd, tenantId: T, stockCount: 50, bar: 5, renderPdf: async () => { throw new Error('x'); }, log: () => {} })).html;
+    for (const h of [full, short, printHtml(full), fallback]) {
+      for (const w of ['How to read', 'Score guide', 'last page of the PDF', 'data-legend', 'Each card is a stock']) expect(h, w).not.toContain(w);
+    }
     for (const h of [full, short]) {
       for (const r of SPEC_RULES) expect(text(h), r).not.toContain(r);
       expect(h).toMatch(/score 9\.0 \(bar 5\)/);
