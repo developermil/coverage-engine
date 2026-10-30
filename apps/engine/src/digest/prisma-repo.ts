@@ -1,6 +1,7 @@
 import type { PrismaClient } from '@ce/db';
 import { notOcrWaiting } from '../analyse/ocr-wait.ts';
 import { SCORE_WINDOW_DAYS } from '../signals/score.ts';
+import { pauseSince } from '../sources/bse-budget.ts';
 import { PrismaBseRequestStore } from '../sources/prisma-bse-request-store.ts';
 import { linkOnlyReason } from '../stages/link-fetch.ts';
 import type { SignalRow } from './build.ts';
@@ -91,7 +92,7 @@ export async function loadDigestData(
       staleStocks,
       backlog,
       skippedPrompts: o.skippedPrompts,
-      ...(bse && o.bseCaps && { bse: { date: o.forDate, api: bse.api, apiCap: o.bseCaps.api, www: bse.www, wwwCap: o.bseCaps.www, paused: bse.blockedAt !== null } }),
+      ...(bse && o.bseCaps && { bse: { date: o.forDate, api: bse.api, apiCap: o.bseCaps.api, www: bse.www, wwwCap: o.bseCaps.www, paused: bse.blockedAt !== null, ...(bse.blockedAt && { pausedSince: pauseSince(bse)! }) } }),
     },
   };
 }

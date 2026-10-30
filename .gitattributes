@@ -1,1 +1,2 @@
 apps/engine/test/fixtures/xbrl/*.xml -text
+apps/engine/test/fixtures/nse/*.csv -text

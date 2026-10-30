@@ -1,5 +1,5 @@
 import type { PrismaClient } from '@ce/db';
-import { type FetchDoc, type FetchRepo, NOT_FETCHED } from './fetch.ts';
+import { type FetchDoc, type FetchRepo, notFetched } from './fetch.ts';
 import { PrismaJobLog } from './prisma-job-log.ts';
 
 type Db = Pick<PrismaClient, 'document' | 'jobRun'>;
@@ -12,11 +12,11 @@ export class PrismaFetchRepo extends PrismaJobLog implements FetchRepo {
     this.docs = db.document;
   }
 
-  async listToFetch({ first, includeLinked, ids }: { first?: number; includeLinked?: boolean; ids?: number[] }): Promise<FetchDoc[]> {
+  async listToFetch({ first, includeLinked, ids, includeOther }: { first?: number; includeLinked?: boolean; ids?: number[]; includeOther?: boolean }): Promise<FetchDoc[]> {
     const select = { id: true, stockId: true, source: true, sourceId: true, docType: true, url: true, filedAt: true, status: true } as const;
     const rows = await this.docs.findMany({
       where: {
-        docType: { notIn: [...NOT_FETCHED] },
+        docType: { notIn: [...notFetched({ ids, includeOther })] },
         ...(ids ? { id: { in: ids } } : includeLinked ? {} : { dupOfId: null }),
         ...(first === undefined ? { status: 'discovered' } : {}),
       },

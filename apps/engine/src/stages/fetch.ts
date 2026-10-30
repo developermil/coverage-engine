@@ -6,6 +6,8 @@ import type { JobLog, JobRunResult, StageReport } from './job-log.ts';
 
 /** Doc types the fetch stage never downloads: OTHER, and CONCALL_AUDIO until B-22 ships a prompt for it (D48). */
 export const NOT_FETCHED: readonly DocType[] = ['OTHER', 'CONCALL_AUDIO'];
+/** The doc types `listToFetch` leaves out: OTHER only when named with `ids` + `includeOther`. */
+export const notFetched = (o: { ids?: number[]; includeOther?: boolean }): readonly DocType[] => (o.ids && o.includeOther ? ['CONCALL_AUDIO'] : NOT_FETCHED);
 
 export interface FetchDoc {
   id: number;
@@ -21,9 +23,10 @@ export interface FetchRepo extends JobLog {
   /**
    * `discovered` documents whose doc_type is not in NOT_FETCHED, by id. With `first`, only those among the first N such
    * documents (any status), so repeated runs target the same set; without it, every one still to fetch. Documents linked
-   * to another copy of the filing (B-19 dedupe) are left out unless `includeLinked`. With `ids`, only those documents, linked or not.
+   * to another copy of the filing (B-19 dedupe) are left out unless `includeLinked`. With `ids`, only those documents, linked or not;
+   * with `ids` and `includeOther`, a named OTHER document too (never CONCALL_AUDIO).
    */
-  listToFetch(opts: { first?: number; includeLinked?: boolean; ids?: number[] }): Promise<FetchDoc[]>;
+  listToFetch(opts: { first?: number; includeLinked?: boolean; ids?: number[]; includeOther?: boolean }): Promise<FetchDoc[]>;
   markFetched(id: number, blob: { sha256: string; blobPath: string }): Promise<void>;
   markFailed(id: number, error: string): Promise<void>;
 }
@@ -46,13 +49,15 @@ export async function runFetch(opts: {
   first?: number;
   includeLinked?: boolean;
   ids?: number[];
+  /** With `ids` only: fetch named OTHER documents too (a one-off check, e.g. S41 #2783). */
+  includeOther?: boolean;
   /** D90: sources that are off (e.g. BSE in the shadow run): their documents are not tried and stay discovered. */
   skipSources?: string[];
   log?: (msg: string) => void;
 }): Promise<FetchReport> {
   const { repo, sources, blobs, skipSources = [], log = console.error } = opts;
   const jobRunId = await repo.startJob('fetch');
-  const listed = await repo.listToFetch({ first: opts.first, includeLinked: opts.includeLinked, ids: opts.ids });
+  const listed = await repo.listToFetch({ first: opts.first, includeLinked: opts.includeLinked, ids: opts.ids, includeOther: opts.includeOther });
   const docs = listed.filter((d) => !skipSources.includes(d.source));
   for (const src of skipSources) {
     const n = listed.filter((d) => d.source === src).length;

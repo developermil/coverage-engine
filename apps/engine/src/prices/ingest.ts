@@ -28,7 +28,7 @@ export async function ingestPrices(opts: {
   const found = opts.stocks.flatMap((s) => {
     const p = rows.get(s.bseCode);
     if (!p) missing.push(s.bseCode);
-    return p ? [{ stockId: s.id, date: day, ...p }] : [];
+    return p ? [{ stockId: s.id, date: day, ...p, prevClose: null, source: 'bse' as const }] : [];
   });
   const inserted = await opts.repo.insertPrices(found);
   return { date, matched: found.length, inserted, missing };

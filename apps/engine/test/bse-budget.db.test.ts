@@ -39,4 +39,17 @@ describe('BSE budget ledger on Postgres (D92)', () => {
       ['2026-10-29', 1, 0, false, { manual: 1 }],
     ]);
   });
+
+  it('D113: a no-response (status 0) pauses the IST day like a 403, also after a restart; a folded header (-1) does not', async () => {
+    const t = { now: new Date('2026-11-02T00:00:19Z') }; // 05:30:19 IST
+    const budget = () => new BseBudget(new PrismaBseRequestStore(db), { api: 4, www: 40 }, () => t.now, () => {});
+    const a = budget();
+    await a.settle(await a.reserve(API_HOST, 'https://api.bseindia.com/f'), -1);
+    await a.reserve(WWW_HOST, 'https://www.bseindia.com/ok.pdf');
+    await a.settle(await a.reserve(API_HOST, 'https://api.bseindia.com/x'), 0);
+    await expect(budget().reserve(WWW_HOST, 'https://www.bseindia.com/y.pdf')).rejects.toThrow(/^BSE paused until 2026-11-03 00:00 IST: no response at \d\d:\d\d:\d\d IST \(manual\); not sent$/); // at = the DB clock
+    expect(await budget().usage('2026-11-02')).toMatchObject({ api: 2, www: 1, pauseReason: 'no response' });
+    t.now = new Date('2026-11-02T18:30:00Z'); // 3 Nov 00:00 IST
+    await budget().reserve(WWW_HOST, 'https://www.bseindia.com/z.pdf');
+  });
 });

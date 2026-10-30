@@ -82,7 +82,7 @@ export const DigestFooter = z.strictObject({
   droppedSignals: z.number().int().nonnegative().optional(), // qual signals whose quote was not on their page (when known)
   linkOnly: z.array(Doc.extend({ reason: z.string() })).optional(), // B-11b (D23): transcript link letters whose transcript is not stored
   // D92: BSE requests on the digest's IST date vs the daily caps; paused = a 403 stopped BSE for the rest of that day
-  bse: z.strictObject({ date: z.string(), api: z.number().int(), apiCap: z.number().int(), www: z.number().int(), wwwCap: z.number().int(), paused: z.boolean() }).optional(),
+  bse: z.strictObject({ date: z.string(), api: z.number().int(), apiCap: z.number().int(), www: z.number().int(), wwwCap: z.number().int(), paused: z.boolean(), pausedSince: z.string().optional() }).optional(), // D113: pausedSince e.g. "2026-10-30 05:30 IST (403)"
 });
 export type DigestFooter = z.infer<typeof DigestFooter>;
 

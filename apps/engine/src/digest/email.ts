@@ -101,7 +101,7 @@ function footer(f: DigestFooter) {
         (f.linkOnly === undefined ? '' : ` · Transcript link only: ${f.linkOnly.length}`)),
     h(Text, { style: small }, `LLM spend today: ${inr(f.spendInr)} of ${inr(f.capInr)} · Deferred to next run (budget): ${f.backlog}`),
     f.bse
-      ? h(Text, { style: small }, `BSE requests today (IST): api.bseindia.com ${f.bse.api} of ${f.bse.apiCap} · www.bseindia.com ${f.bse.www} of ${f.bse.wwwCap}${f.bse.paused ? ' · BSE paused today (blocked)' : ''}`)
+      ? h(Text, { style: small }, `BSE requests today (IST): api.bseindia.com ${f.bse.api} of ${f.bse.apiCap} · www.bseindia.com ${f.bse.www} of ${f.bse.wwwCap}${f.bse.pausedSince ? ` · BSE paused since ${f.bse.pausedSince}` : f.bse.paused ? ' · BSE paused today (blocked)' : ''}`)
       : null,
     ...list('Failed:', f.failed.map((x, i) => h('li', { key: i, 'data-failed': i } as Record<string, unknown>, h(Link, { href: x.url }, x.label), `: ${shortUrls(x.error)}`))),
     ...list('Needs OCR:', f.needsOcr.map((x, i) => h('li', { key: i, 'data-ocr': i } as Record<string, unknown>, h(Link, { href: x.url }, x.label)))),

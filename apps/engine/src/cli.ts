@@ -39,7 +39,8 @@ import { collectBatch, submitBatch } from './stages/analyse-batch.ts';
 import { PrismaBatchRepo } from './stages/prisma-batch-repo.ts';
 import { ingestXbrl } from './metrics/ingest.ts';
 import { PrismaMetricRepo } from './metrics/prisma-repo.ts';
-import { ingestPrices } from './prices/ingest.ts';
+import { runDailyPrices } from './prices/daily.ts';
+import { PrismaJobLog } from './stages/prisma-job-log.ts';
 import { PrismaPriceRepo } from './prices/prisma-repo.ts';
 import { intervalMs, loadSourcesConfig } from './config/sources.ts';
 import { BseSource, bseClient, istDay, istDayStart, verifyWithLookback } from './sources/bse.ts';
@@ -65,7 +66,7 @@ import { PrismaLockRepo } from './stages/prisma-lock-repo.ts';
 import { acquireRunLock, exchangeJob, staleNote } from './stages/run-lock.ts';
 import { stopMessage, trapBlocks } from './stop.ts';
 import { BSE_OFF, bseStage } from './sources/bse-switch.ts';
-import { BseBudget, type BseUse, bseUseAllowed, setBseBudget, softBse } from './sources/bse-budget.ts';
+import { BseBudget, type BseUse, bseUseAllowed, pauseLine, setBseBudget, softBse } from './sources/bse-budget.ts';
 import { PrismaBseRequestStore } from './sources/prisma-bse-request-store.ts';
 import { loadShadowDays, renderShadowReport } from './stages/shadow-report.ts';
 import cron from 'node-cron';
@@ -117,8 +118,9 @@ const USAGE = `usage (any command takes --db <name>: the same server as DATABASE
   ce dedupe                                           (B-19: link copies of one filing across BSE/NSE; prints the analysis
                                                        set and its duplicate count)
   ce run fetch [--first <N>] [--include-linked]       (non-OTHER docs not linked to another copy; --first: only the first
-         [--ids <id,..>]                              N by id; --include-linked: linked copies too, to verify links;
-                                                       --ids: only those discovered docs, linked or not)
+         [--ids <id,..> [--include-other]]            N by id; --include-linked: linked copies too, to verify links;
+                                                       --ids: only those discovered docs, linked or not;
+                                                       --include-other: named OTHER docs too, S41)
   --no-cooldown (discover, run fetch, run xbrl-fetch)  (D66, capped live checks: no D25 cool-down; the first 403 on any exchange
                                                        host stops the run, 0 retries, nothing more sent)
   ce run extract                                      (fetched docs → text pages + needs_ocr; each sha256 parsed once)
@@ -142,7 +144,8 @@ const USAGE = `usage (any command takes --db <name>: the same server as DATABASE
   ce run xbrl-fetch --stocks <SYM,..> --quarter <YYYY-MM-DD> --max-requests <N>
                                                       (B-27: that quarter's XBRL for those stocks, RESULTS row or not; ≤ N BSE
                                                        requests in all; a stored quarter costs 0)
-  ce run prices [--date <YYYY-MM-DD>]                 (BSE bhavcopy of that IST day or the last trading day before)
+  ce run prices [--date <YYYY-MM-DD>]                 (D115: NSE bhavcopy of that trade date (default: the trading day before
+                                                       today IST), BSE's file as the fallback when BSE is not paused)
   ce run valuation --date <YYYY-MM-DD>                (pe_ttm + market_cap from price_daily and metric)
   ce digest [--date <YYYY-MM-DD>] [--out <file.html>] [--pdf]  (DigestJSON → HTML file, no send; default today IST, data/digests/<date>.html;
                                                        after \`ce tenants sync\`: one per tenant, data/digests/<tenant>/<date>.html;
@@ -224,7 +227,7 @@ const G0_HEADER = `# G0 source gate runs (05-plan: >= 95 % of 20 seed stocks lis
 const OPTIONS = {
   nse: { type: 'string' }, bse: { type: 'string' }, isin: { type: 'string' }, name: { type: 'string' },
   since: { type: 'string' }, compare: { type: 'string' }, 'compare-day': { type: 'string' }, run: { type: 'string' }, first: { type: 'string' }, date: { type: 'string' },
-  until: { type: 'string' }, save: { type: 'string' }, from: { type: 'string' }, source: { type: 'string' }, 'include-linked': { type: 'boolean' },
+  until: { type: 'string' }, save: { type: 'string' }, from: { type: 'string' }, source: { type: 'string' }, 'include-linked': { type: 'boolean' }, 'include-other': { type: 'boolean' },
   backfill: { type: 'boolean' }, out: { type: 'string' }, quarters: { type: 'string' },
   tenant: { type: 'string' }, prompt: { type: 'string' }, 'last-quarter': { type: 'boolean' }, docs: { type: 'string' }, ids: { type: 'string' }, stocks: { type: 'string' }, quarter: { type: 'string' }, 'max-requests': { type: 'string' }, 'budget-inr': { type: 'string' },
   'no-cooldown': { type: 'boolean' }, db: { type: 'string' }, 'dry-run': { type: 'boolean' }, 'no-scenarios': { type: 'boolean' }, routing: { type: 'boolean' }, pdf: { type: 'boolean' },
@@ -271,12 +274,12 @@ async function main(argv: string[]): Promise<number> {
         trap.rethrow(); // D44: a block is stage-level (STOPPED), other per-stock errors are not
         return r.ok;
       }, true),
-      fetch: async (first?: number, includeLinked?: boolean, ids?: number[]) => {
+      fetch: async (first?: number, includeLinked?: boolean, ids?: number[], includeOther?: boolean) => {
         const bseHttp = bseClient(undefined, {}, over);
         const nseHttp = loadSourcesConfig().nse?.enabled ? nseClient(undefined, over) : null;
         const traps = [trapBlocks(new BseSource(bseHttp)), ...(nseHttp ? [trapBlocks(new NseSource(nseHttp, undefined, { session: nseSession() }))] : [])];
         const sources: Record<string, FilingSource> = { bse: traps[0]!.source, ...(traps[1] ? { nse: traps[1].source } : {}) };
-        const r = await runFetch({ repo: new PrismaFetchRepo(db), sources, blobs, first, includeLinked, ids, skipSources: bseFor('fetch') === true ? [] : ['bse'] });
+        const r = await runFetch({ repo: new PrismaFetchRepo(db), sources, blobs, first, includeLinked, ids, includeOther, skipSources: bseFor('fetch') === true ? [] : ['bse'] });
         console.error(
           `fetch: job_run ${r.jobRunId} ok=${r.ok} to_fetch=${r.nIn} fetched=${r.nOut} failed=${r.failed} ` +
             `bytes_downloaded=${r.bytesDownloaded} bytes_written=${r.bytesWritten}${r.error ? ` error=${r.error}` : ''}`,
@@ -435,12 +438,26 @@ async function main(argv: string[]): Promise<number> {
         const bse = await bseStage(bseFor('crosscheck'), 'discover cross-check (BSE market list, D35)', () => discoverMarket(db, stocks, since, save, over, inSweep() ? { maxApi: bseCfg.sweep_crosscheck_max_api } : caps), null);
         return { stocks, nseOk, bse };
       },
-      prices: (date?: string) => bseStage(bseFor('prices'), 'prices (BSE bhavcopy)', async () => {
-        const asOf = date ? new Date(`${date}T12:00:00+05:30`) : new Date();
-        const r = await ingestPrices({ source: new BseSource(), stocks: await wl.list(), repo: new PrismaPriceRepo(db), asOf });
-        console.error(`prices: bhavcopy ${r.date} matched=${r.matched} inserted=${r.inserted} missing=${r.missing.join(',') || 'none'}`);
-        return true;
-      }, true),
+      // D115: the NSE bhavcopy first (1 request per trading day); BSE's price file only as the fallback, when BSE is allowed in
+      // this job and not paused (D113). `date` (manual) = the trade date to load; serve = the trading day before today (IST).
+      prices: async (date?: string) => {
+        const nseCfg = loadSourcesConfig().nse;
+        const nse = nseCfg?.enabled ? new NseSource(nseClient(nseCfg, { ...over, retries: 1 }), undefined, { session: nseSession() }) : null;
+        const today = budget ? await budget.usage() : null;
+        const r = await runDailyPrices({
+          runDate: istDate(new Date()),
+          tradeDate: date,
+          holidays: nseCfg?.trading_holidays ?? [],
+          stocks: await wl.list(),
+          repo: new PrismaPriceRepo(db),
+          nse: { fetchBhavcopy: (day) => (nse ? nse.downloadBhavcopy(day) : Promise.reject(new Error('NSE off in config/sources.yaml'))) },
+          bse: bseFor('prices') === true ? new BseSource() : null,
+          bsePaused: today?.blockedAt ? pauseLine(today) : null,
+          jobLog: new PrismaJobLog(db),
+          log: console.error,
+        });
+        return r.ok;
+      },
     };
     const exit = (ok: boolean) => (ok ? 0 : 1);
 
@@ -501,7 +518,8 @@ async function main(argv: string[]): Promise<number> {
     if (group === 'doctor') {
       const analysedDocTypes = new Set(loadPromptRegistry().prompts.flatMap((p) => p.appliesTo));
       const delivery = { ...loadDeliverySettings(), tenants: (await new PrismaTenantRepo(db).load()).map((t) => ({ id: t.id, stockCount: t.stockIds.length })) };
-      const r = await runDoctor({ repo: new PrismaDoctorRepo(db, blobs), now: new Date(), caps: loadLlmSettings(), analysedDocTypes, delivery });
+      const bse = budget ? await budget.usage() : null; // D113: the BSE pause as INFO
+      const r = await runDoctor({ repo: new PrismaDoctorRepo(db, blobs), now: new Date(), caps: loadLlmSettings(), analysedDocTypes, delivery, bse });
       for (const l of r.lines) console.log(l);
       return r.exitCode;
     }
@@ -587,7 +605,8 @@ async function main(argv: string[]): Promise<number> {
       if (first !== undefined && !(Number.isInteger(first) && first > 0)) throw new WatchlistError('--first must be a positive integer');
       const ids = values.ids?.split(',').map(Number);
       if (ids?.some((n) => !(Number.isInteger(n) && n > 0))) throw new WatchlistError('--ids: comma-separated document ids');
-      return exit(await stage.fetch(first, values['include-linked'], ids));
+      if (values['include-other'] && !ids) throw new WatchlistError('--include-other needs --ids');
+      return exit(await stage.fetch(first, values['include-linked'], ids, values['include-other']));
     }
     if (group === 'run' && cmd === 'xbrl-fetch' && values.stocks) return await xbrlQuarter(db, values, over);
     if (group === 'run' && cmd === 'xbrl-fetch') return exit(await stage.xbrl());

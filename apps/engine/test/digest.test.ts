@@ -197,6 +197,10 @@ describe('digest footer: the BSE budget (D92)', () => {
     expect(html).not.toContain('BSE paused');
     const paused = await renderEmailHtml(buildDigest({ forDate: '2026-10-28', now: NOW, signals: [], footer: footer({ bse: { ...base, paused: true } }), ...settings }));
     expect(paused).toContain('BSE paused today (blocked)');
+    // D113: with the time, the line says since when
+    const since = await renderEmailHtml(buildDigest({ forDate: '2026-10-28', now: NOW, signals: [], footer: footer({ bse: { ...base, paused: true, pausedSince: '2026-10-28 05:30 IST (no response)' } }), ...settings }));
+    expect(since).toContain('BSE paused since 2026-10-28 05:30 IST (no response)');
+    expect(since).not.toContain('BSE paused today');
     const none = await renderEmailHtml(buildDigest({ forDate: '2026-10-28', now: NOW, signals: [], footer: footer(), ...settings }));
     expect(none).not.toContain('BSE requests today');
   });

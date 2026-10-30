@@ -38,6 +38,8 @@ const SourcesConfig = z.object({
     hosts: z.record(z.string(), rps).default({}),
     market_list_max_requests: z.number().int().positive().default(10),
     cooldown,
+    // D115: weekday exchange holidays (IST YYYY-MM-DD): no price file is asked for on them or for them
+    trading_holidays: z.array(z.string().regex(/^\d{4}-\d{2}-\d{2}$/)).default([]),
   }).optional(), // absent = NSE off
 });
 export type SourcesConfig = z.infer<typeof SourcesConfig>;

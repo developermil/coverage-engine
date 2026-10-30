@@ -93,6 +93,8 @@ export interface PoliteClientOptions {
   maxRequests?: Record<string, number>;
   /** D92: a cap per host and IST day shared by every client and job (BSE budget); a refused request is not sent. */
   ledger?: RequestLedger;
+  /** D113: a request to one of these hosts that gets no response (reset, timeout) is not retried. */
+  noRetryHosts?: string[];
   /** Keep the cookies responses set (name=value only) and send them back on this client's later requests (NSE warm-up, D25). */
   cookies?: boolean;
   /** 'manual' = a 3xx is not followed but thrown as a RedirectError, so the caller counts and checks each hop (D61). */
@@ -103,6 +105,8 @@ export interface PoliteClientOptions {
 }
 
 const RETRYABLE = new Set([408, 429, 500, 502, 503, 504]);
+/** Ledger status of an answer fetch could not parse (folded header): it is re-sent leniently, so it is not a no-response (0). */
+const FOLDED = -1;
 
 // Some BSE responses use obsolete header line folding, which Node's fetch rejects with this parser error.
 const isFoldedHeaderError = (err: unknown) =>
@@ -159,6 +163,7 @@ export class PoliteClient {
       log: (msg) => console.error(msg),
       hostIntervalMs: {},
       maxRequests: {},
+      noRetryHosts: [],
       now: () => Date.now(),
       sleep: (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
       ...opts,
@@ -234,6 +239,7 @@ export class PoliteClient {
           continue;
         }
         if (err instanceof HttpError && !RETRYABLE.has(err.status)) throw err;
+        if (!(err instanceof HttpError) && this.opts.noRetryHosts.includes(new URL(url).host)) throw err; // D113: no response, no retry
         failure = err instanceof Error ? err : new Error(String(err));
       }
       if (attempt >= this.opts.retries) throw failure;
@@ -310,7 +316,7 @@ export class PoliteClient {
       if (ledger) await ledger.settle(id!, res.status);
       return res;
     } catch (err) {
-      if (ledger) await ledger.settle(id!, 0);
+      if (ledger) await ledger.settle(id!, isFoldedHeaderError(err) ? FOLDED : 0); // D113: 0 pauses BSE; a folded header did answer
       throw err;
     }
   }

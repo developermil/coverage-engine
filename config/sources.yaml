@@ -29,6 +29,9 @@ nse: # B-19 (D25), D35: primary for discovery; one host queue each, same honest 
     www.nseindia.com: 0.2 # homepage warm-up (cookies) + api/corporate-announcements
     nsearchives.nseindia.com: 0.2 # attachments
   market_list_max_requests: 10 # per run; one request per IST day (all companies)
+  # D115: the 07:30 price file is NSE's bhavcopy (nsearchives, 1 request per trading day). Weekday exchange holidays go here
+  # (YYYY-MM-DD); an unlisted one costs one 404 and a "price file missing" line, then BSE's file if BSE is not paused
+  trading_holidays: []
   cooldown:
     hosts: [www.nseindia.com, nsearchives.nseindia.com]
     minutes: 15
