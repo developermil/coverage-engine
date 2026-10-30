@@ -21,6 +21,7 @@ const PRINT_CSS = `<style>
 @page { size: A4; margin: 14mm 12mm; }
 body { font-size: 14px; -webkit-print-color-adjust: exact; print-color-adjust: exact; }
 [data-card] + [data-card] { break-before: page; }
+[data-legend] { break-before: page; break-inside: avoid; }
 [data-card] li, [data-client] li { break-inside: avoid; }
 a { color: #0645ad; }
 </style>`;

@@ -52,11 +52,11 @@ export const KIND_TEXT = { quant: 'numbers', qual: 'text' } as const;
 /** "9.1 (bar 5)": one decimal for display; ranking keeps the exact value. */
 export const scoreText = (score: number, bar: number) => `${score.toFixed(1)} (bar ${bar})`;
 
-/** The "How to read this digest" box, top of the full email and the PDF (Milind 30 Oct, exact text). */
+/** The "How to read this digest" box, end of the full email and last page of the PDF (Milind 30 Oct, exact text). */
 export const LEGEND = [
   'Each card is a stock whose filings moved this week. Score = how strongly: each signal counts severity (1–5) × freshness (1.0 if filed today, 0.5 at 7 days, 0 after 7 days); only the strongest signal of each type counts, top 3 types add up. A card needs score 5 or any severity-5 signal.',
   'Numbers signals (from XBRL, never AI) and text signals (AI-read, kept only if the quote is found word for word on that page; every quote has a page link).',
   'Scenarios are qualitative bull/base/bear, no price targets. Checklist = your 6 questions answered from the filing.',
 ];
 
-export const SHORT_LEGEND = 'How to read the score: see the first page of the PDF. Score 5+ = card.';
+export const SHORT_LEGEND = 'Score guide: last page of the PDF.';

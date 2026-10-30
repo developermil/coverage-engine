@@ -148,7 +148,7 @@ function footer(f: DigestFooter) {
   );
 }
 
-/** D116 (1d): "How to read this digest", above the cards of the full email and the PDF. */
+/** D116 (1d): "How to read this digest", after the overflow and before the footer: the last page of the PDF. */
 const legend = () =>
   h(Section, { 'data-legend': '', style: { border: '1px solid #ddd', borderRadius: '6px', padding: '8px 12px', margin: '8px 0', backgroundColor: '#f7f7f7', ...breakable } } as Record<string, unknown>,
     h(Text, { style: { margin: '0 0 4px', fontSize: '14px' } }, h('b', null, 'How to read this digest')),
@@ -169,7 +169,6 @@ export function renderEmailHtml(d: DigestJSON, a: Audience = {}): Promise<string
     h(Body, { style: { fontFamily: 'Arial, sans-serif', backgroundColor: '#ffffff', margin: '0', padding: '0' } },
       h(Container, { style: { maxWidth: `${WIDTH}px`, width: '100%', padding: '0 8px' } },
         h(Heading, { as: 'h2' }, heading(d)),
-        legend(),
         d.cards.length ? d.cards.map((c, i) => card(c, i, a)) : h(Text, null, 'No stock reached the card threshold today.'),
         d.checklistUpdates?.length
           ? [h(Heading, { key: 'cu-t', as: 'h3', style: { margin: '16px 0 4px' } }, `Checklist updates (${d.checklistUpdates.length})`),
@@ -179,6 +178,7 @@ export function renderEmailHtml(d: DigestJSON, a: Audience = {}): Promise<string
           ? [h(Text, { key: 'o-t', style: { margin: '8px 0 0' } }, `More stocks with signals (${d.overflow.length}):`),
               h('ul', { key: 'o-l', style: { ...small, ...breakable } }, d.overflow.map((o, i) => h('li', { key: i }, `${o.stock.symbol} (score ${o.score.toFixed(1)}): ${overflowTop(o.top, a)}`)))]
           : null,
+        legend(),
         a.audience === 'analyst' ? analystFooter(d.footer, a.stocks) : footer(d.footer),
       ),
     ),

@@ -176,8 +176,11 @@ describe('"How to read this" + plain labels + score display (D116, Step 1d)', as
     const full = await renderEmailHtml(dd, { audience: 'analyst', stocks: 50, bar: 5 });
     const short = await renderShortEmailHtml(dd, { audience: 'analyst', stocks: 50, bar: 5 });
     for (const l of LEGEND) expect(full).toContain(l);
-    expect(full.indexOf('How to read this digest')).toBeLessThan(full.indexOf('data-card='));
-    expect(short).toContain('How to read the score: see the first page of the PDF. Score 5+ = card.');
+    // Milind 30 Oct: at the end, after the overflow and before the footer (the last PDF page)
+    expect(full.indexOf('How to read this digest')).toBeGreaterThan(full.indexOf('More stocks with signals'));
+    expect(full.indexOf('How to read this digest')).toBeLessThan(full.indexOf('Checked 41 filings'));
+    expect(printHtml(full)).toMatch(/\[data-legend\] \{ break-before: page/);
+    expect(short).toContain('Score guide: last page of the PDF.');
     for (const h of [full, short]) {
       for (const r of SPEC_RULES) expect(text(h), r).not.toContain(r);
       expect(h).toMatch(/score 9\.0 \(bar 5\)/);
