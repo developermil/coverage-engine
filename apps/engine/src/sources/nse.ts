@@ -1,6 +1,7 @@
 import { mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname } from 'node:path';
 import { type Classifier, RuleClassifier } from '../classify/rules.ts';
+import { nseBhavcopyUrl } from '../prices/nse-bhavcopy.ts';
 import { intervalMs, loadSourcesConfig, type SourcesConfig } from '../config/sources.ts';
 import type { DayListing, DayPlan, MarketListing, RowMark } from './bse.ts';
 import { HttpError, PoliteClient, type PoliteClientOptions, SourceBlockedError } from './http.ts';
@@ -249,6 +250,12 @@ export class NseSource implements FilingSource {
   }
 
   /** One results XBRL instance from nsearchives (B-07c). Any other host is refused without a request. */
+  /** D115: the zipped CM bhavcopy of one trading day (nsearchives; same warm-up and session as the filings). */
+  async downloadBhavcopy(day: string): Promise<Uint8Array> {
+    await this.warmUp();
+    return this.http.get(nseBhavcopyUrl(day), { Accept: 'application/zip', Referer: HOME });
+  }
+
   async downloadXbrl(url: string): Promise<string> {
     if (!NSEARCHIVES.test(url)) throw new Error(`NSE XBRL ${url}: not an nsearchives URL`);
     await this.warmUp();

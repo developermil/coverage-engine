@@ -39,7 +39,8 @@ import { collectBatch, submitBatch } from './stages/analyse-batch.ts';
 import { PrismaBatchRepo } from './stages/prisma-batch-repo.ts';
 import { ingestXbrl } from './metrics/ingest.ts';
 import { PrismaMetricRepo } from './metrics/prisma-repo.ts';
-import { ingestPrices } from './prices/ingest.ts';
+import { runDailyPrices } from './prices/daily.ts';
+import { PrismaJobLog } from './stages/prisma-job-log.ts';
 import { PrismaPriceRepo } from './prices/prisma-repo.ts';
 import { intervalMs, loadSourcesConfig } from './config/sources.ts';
 import { BseSource, bseClient, istDay, istDayStart, verifyWithLookback } from './sources/bse.ts';
@@ -65,7 +66,7 @@ import { PrismaLockRepo } from './stages/prisma-lock-repo.ts';
 import { acquireRunLock, exchangeJob, staleNote } from './stages/run-lock.ts';
 import { stopMessage, trapBlocks } from './stop.ts';
 import { BSE_OFF, bseStage } from './sources/bse-switch.ts';
-import { BseBudget, type BseUse, bseUseAllowed, setBseBudget, softBse } from './sources/bse-budget.ts';
+import { BseBudget, type BseUse, bseUseAllowed, pauseLine, setBseBudget, softBse } from './sources/bse-budget.ts';
 import { PrismaBseRequestStore } from './sources/prisma-bse-request-store.ts';
 import { loadShadowDays, renderShadowReport } from './stages/shadow-report.ts';
 import cron from 'node-cron';
@@ -143,7 +144,8 @@ const USAGE = `usage (any command takes --db <name>: the same server as DATABASE
   ce run xbrl-fetch --stocks <SYM,..> --quarter <YYYY-MM-DD> --max-requests <N>
                                                       (B-27: that quarter's XBRL for those stocks, RESULTS row or not; ≤ N BSE
                                                        requests in all; a stored quarter costs 0)
-  ce run prices [--date <YYYY-MM-DD>]                 (BSE bhavcopy of that IST day or the last trading day before)
+  ce run prices [--date <YYYY-MM-DD>]                 (D115: NSE bhavcopy of that trade date (default: the trading day before
+                                                       today IST), BSE's file as the fallback when BSE is not paused)
   ce run valuation --date <YYYY-MM-DD>                (pe_ttm + market_cap from price_daily and metric)
   ce digest [--date <YYYY-MM-DD>] [--out <file.html>] [--pdf]  (DigestJSON → HTML file, no send; default today IST, data/digests/<date>.html;
                                                        after \`ce tenants sync\`: one per tenant, data/digests/<tenant>/<date>.html;
@@ -436,12 +438,26 @@ async function main(argv: string[]): Promise<number> {
         const bse = await bseStage(bseFor('crosscheck'), 'discover cross-check (BSE market list, D35)', () => discoverMarket(db, stocks, since, save, over, inSweep() ? { maxApi: bseCfg.sweep_crosscheck_max_api } : caps), null);
         return { stocks, nseOk, bse };
       },
-      prices: (date?: string) => bseStage(bseFor('prices'), 'prices (BSE bhavcopy)', async () => {
-        const asOf = date ? new Date(`${date}T12:00:00+05:30`) : new Date();
-        const r = await ingestPrices({ source: new BseSource(), stocks: await wl.list(), repo: new PrismaPriceRepo(db), asOf });
-        console.error(`prices: bhavcopy ${r.date} matched=${r.matched} inserted=${r.inserted} missing=${r.missing.join(',') || 'none'}`);
-        return true;
-      }, true),
+      // D115: the NSE bhavcopy first (1 request per trading day); BSE's price file only as the fallback, when BSE is allowed in
+      // this job and not paused (D113). `date` (manual) = the trade date to load; serve = the trading day before today (IST).
+      prices: async (date?: string) => {
+        const nseCfg = loadSourcesConfig().nse;
+        const nse = nseCfg?.enabled ? new NseSource(nseClient(nseCfg, { ...over, retries: 1 }), undefined, { session: nseSession() }) : null;
+        const today = budget ? await budget.usage() : null;
+        const r = await runDailyPrices({
+          runDate: istDate(new Date()),
+          tradeDate: date,
+          holidays: nseCfg?.trading_holidays ?? [],
+          stocks: await wl.list(),
+          repo: new PrismaPriceRepo(db),
+          nse: { fetchBhavcopy: (day) => (nse ? nse.downloadBhavcopy(day) : Promise.reject(new Error('NSE off in config/sources.yaml'))) },
+          bse: bseFor('prices') === true ? new BseSource() : null,
+          bsePaused: today?.blockedAt ? pauseLine(today) : null,
+          jobLog: new PrismaJobLog(db),
+          log: console.error,
+        });
+        return r.ok;
+      },
     };
     const exit = (ok: boolean) => (ok ? 0 : 1);
 

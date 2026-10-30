@@ -136,8 +136,10 @@ model Metric {
 model PriceDaily {
   stockId Int      @map("stock_id")
   date    DateTime @db.Date
-  close   Decimal
-  volume  BigInt
+  close     Decimal
+  volume    BigInt
+  prevClose Decimal? @map("prev_close") // D115: from the NSE file; null from BSE
+  source    String   @default("bse") // D115: 'nse' (primary) or 'bse' (fallback)
 
   stock Stock @relation(fields: [stockId], references: [id])
 
