@@ -191,7 +191,7 @@ describe('D113: BSE no-retry after a no-response; a 403 or a no-response pauses 
   };
 
   it('a no-response from a BSE host is not retried and pauses BSE (both hosts) for the IST day', async () => {
-    const t = new Date('2026-10-30T00:00:19Z'); // 05:30:19 IST, as on the VM on 28 and 30 Oct
+    const t = new Date('2026-10-30T00:00:19Z'); // 05:30:19 IST, as on the VM on 30 Oct
     const now = () => t;
     const db = new MemoryBseRequestStore(now);
     const logs: string[] = [];

@@ -36,7 +36,7 @@ export function bseClient(
     retries: 3,
     backoffMs: 2000,
     cooldown: { hosts: cfg.cooldown.hosts, ms: cfg.cooldown.minutes * 60_000, maxPerRun: cfg.cooldown.max_per_run }, // D25
-    noRetryHosts: ['api.bseindia.com', 'www.bseindia.com'], // D113: the retry after a no-response got the 403 (28 and 30 Oct)
+    noRetryHosts: ['api.bseindia.com', 'www.bseindia.com'], // D113: the retry after a no-response got the 403 (29 and 30 Oct)
     ...over,
     // D90: with BSE off a stage should not get here; if one does, its request is refused before sending (cap 0)
     ...(!cfg.enabled && { maxRequests: { ...over.maxRequests, 'api.bseindia.com': 0, 'www.bseindia.com': 0 } }),
