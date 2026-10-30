@@ -484,6 +484,8 @@
   # D83 (27 Oct night): "≤ 10 api per run" PASSED (10; 5 + 5); "0 missed on the 5-stock sample" PASSED (0/5, 26 Oct);
   # "3 runs ≥ 60 min apart, 0 blocks" NOT passed as written: 2 BSE discover runs ≥ 60 min apart with 0 blocks, then api.bseindia.com blocked the backfill-2 step. Milind decides.
   # D95 (27 Oct, Milind): NOT passed. Re-tested during the shadow run under the D92 BSE budget (ce shadow-report).
+  # D114 (30 Oct, Milind): discovery part PASSED by scope (NSE finds every pilot filing; all 50 top-50 stocks have an NSE symbol;
+  # "only on BSE" 0 on every shadow day). The clause "3 runs ≥ 60 min apart, 0 blocks." moved, unchanged, to B-33.
 
 - id: B-32
   title: Batch API in the nightly sweep
@@ -495,3 +497,14 @@
   done_when: "a sweep with 3 pending docs submits 1 batch, a collect before the digest stores the ended items, an unfinished batch leaves the digest on time with the docs listed as pending (test)"
   if_fails: nightly sweep stays direct
   depends: [B-14]
+
+- id: B-33
+  title: "XBRL fetch under BSE budget"
+  tier: P0   # D114: the "0 BSE blocks" clause moved here from B-31 (Milind 30 Oct); D107 minimal mode, D113 pause
+  est_min: 30
+  req: [R2]
+  spec: "D57, D92, D107, D113, D114"
+  deliverable: "results XBRL of new RESULTS filings fetched from BSE in the 05:30 sweep under the D107 daily caps (api 4 / www 40) and the D113 day pause; `ce shadow-report` shows requests and blocks per IST day"
+  done_when: "3 runs ≥ 60 min apart, 0 blocks."   # moved unchanged from B-31 (D114); a run = an XBRL fetch run that sends ≥ 1 BSE request
+  if_fails: "a block: BSE stays paused for that IST day (D113); still blocking through Wed 4 Nov: Milind decides whether BSE is turned off"
+  depends: [B-07b, B-31]
