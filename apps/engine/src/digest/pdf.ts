@@ -13,7 +13,8 @@ export function chromiumPath(env: NodeJS.ProcessEnv = process.env): string | nul
   return candidates.find((p): p is string => !!p && existsSync(p)) ?? null;
 }
 
-export const pdfName = (forDate: string, tenantId: string | null) => `prebell-digest-${forDate}-${tenantId ?? 'all'}.pdf`;
+/** D116: no tenant id in what the analyst sees (files on disk keep the tenant folder). */
+export const pdfName = (forDate: string) => `prebell-digest-${forDate}.pdf`;
 
 /** D111 print CSS on the full digest HTML: A4, readable size, every card after the first starts a page, links stay links. */
 const PRINT_CSS = `<style>
@@ -48,18 +49,25 @@ export const systemPdf = (timeoutMs = PDF_TIMEOUT_MS) => (html: string) => {
 };
 
 /**
- * D111: the short email + `prebell-digest-<date>-<tenant>.pdf` (the full digest from the same DigestJSON). Never miss a
+ * D111: the short email + `prebell-digest-<date>.pdf` (the full digest from the same DigestJSON). Never miss a
  * digest: when the render fails or takes longer than `timeoutMs`, the full HTML email goes out without an attachment.
+ * D116: the PDF is rendered once, from the analyst copy (no ops rows), and rides on every email of the tenant; `html` is the
+ * analyst's email, `opsHtml` Milind's (shadow / [COPY]) with the full ops footer.
  */
 export async function composeDigestEmail(o: {
   digest: DigestJSON;
   tenantId: string | null;
+  stockCount?: number;
+  /** The card bar shown beside each score (settings card_threshold). */
+  bar?: number;
   renderPdf: (html: string) => Promise<Buffer>;
   timeoutMs?: number;
   log?: (m: string) => void;
-}): Promise<{ html: string; attachments: EmailAttachment[]; fallback: string | null }> {
+}): Promise<{ html: string; opsHtml: string; attachments: EmailAttachment[]; fallback: string | null }> {
   const { timeoutMs = PDF_TIMEOUT_MS, log = console.error } = o;
-  const full = await renderEmailHtml(o.digest);
+  const analyst = { audience: 'analyst', stocks: o.stockCount ?? 0, bar: o.bar } as const;
+  const ops = { bar: o.bar };
+  const full = await renderEmailHtml(o.digest, analyst);
   const label = `digest ${o.digest.forDate}${o.tenantId ? ` tenant=${o.tenantId}` : ''}`;
   let timer: NodeJS.Timeout | undefined;
   try {
@@ -69,11 +77,12 @@ export async function composeDigestEmail(o: {
       new Promise<never>((_, reject) => { timer = setTimeout(() => reject(new Error(`took longer than ${timeoutMs} ms`)), timeoutMs); }),
     ]);
     log(`${label}: PDF ${pdf.length} bytes in ${Date.now() - t0} ms; short email + attachment`);
-    return { html: await renderShortEmailHtml(o.digest), attachments: [{ filename: pdfName(o.digest.forDate, o.tenantId), content: pdf, contentType: 'application/pdf' }], fallback: null };
+    const attachments = [{ filename: pdfName(o.digest.forDate), content: pdf, contentType: 'application/pdf' }];
+    return { html: await renderShortEmailHtml(o.digest, analyst), opsHtml: await renderShortEmailHtml(o.digest, ops), attachments, fallback: null };
   } catch (err) {
     const why = err instanceof Error ? err.message : String(err);
     log(`${label}: PDF render failed (${why}); sending the full HTML email instead`);
-    return { html: full, attachments: [], fallback: why };
+    return { html: full, opsHtml: await renderEmailHtml(o.digest, ops), attachments: [], fallback: why };
   } finally {
     clearTimeout(timer);
   }
