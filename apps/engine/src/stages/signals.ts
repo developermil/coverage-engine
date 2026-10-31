@@ -17,6 +17,8 @@ export interface SignalAnalysis {
   output: unknown;
   /** The stock the document is stored under; when given, page 1 is checked against it (D72). */
   stock?: StockIdentity;
+  /** stock.sector, for the S43 BFSI capex_cycle rule. */
+  sector?: string | null;
 }
 
 /** A signal row to insert; `dedupeKey` is UNIQUE, so a re-run inserts nothing it already wrote. */
@@ -132,8 +134,8 @@ export async function runSignals(opts: { repo: SignalsRepo; config: SignalsConfi
       }
       if (!checked.has(a.docId) && (await repo.clearMismatch(a.docId))) unflagged++;
       checked.add(a.docId);
-      const routine = parsed.data.flatMap((signal) => { const reason = routineReason(signal); return reason ? [{ signal, reason }] : []; }); // D102 R3
-      const v = verifyQuotes(parsed.data.filter((s) => !routineReason(s)), pages, { prose: true });
+      const routine = parsed.data.flatMap((signal) => { const reason = routineReason(signal, a.sector); return reason ? [{ signal, reason }] : []; }); // D102 R3
+      const v = verifyQuotes(parsed.data.filter((s) => !routineReason(s, a.sector)), pages, { prose: true });
       droppedQual += routine.length + v.dropped.length;
       for (const d of [...routine, ...v.dropped]) log(`signals: analysis ${a.analysisId}: qual ${d.signal.type} p.${d.signal.evidence_page} dropped: ${d.reason}`);
       v.kept.forEach((s) =>

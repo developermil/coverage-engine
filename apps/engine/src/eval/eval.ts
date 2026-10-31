@@ -69,6 +69,7 @@ export interface EvalDoc {
   id: number;
   docType: EvalDocType | string;
   stock: { name: string; nseSymbol: string | null };
+  sector?: string | null;
   textByPage: string[];
   prevMetrics: Record<string, unknown>;
 }
@@ -197,7 +198,7 @@ export async function runEval(o: {
     const raw = predicted.length;
     predicted = predicted.filter((p) => !numbersOnlyQuote(p.evidence_quote)); // D101 R1: the digest never sees these
     r.tableRows += raw - predicted.length;
-    predicted = predicted.filter((p) => !routineReason(p)); // D102 R3, as the signals stage drops them
+    predicted = predicted.filter((p) => !routineReason(p, doc.sector)); // D102 R3 + S43, as the signals stage drops them
     const hits = matchedExpected(label.expected_signals, predicted);
     const kept = verifyQuotes(predicted, doc.textByPage).kept;
     const matched = hits.filter(Boolean).length;
