@@ -42,11 +42,18 @@ describe('rpt_flag needs a related party in the quote', () => {
       'a corporate guarantee given for its subsidiary',
       'a loan to the wholly owned subsidiaries',
       'transactions with a subsidiary',
+      "Bajaj Finserv Limited ('Proposed Allottee'), promoter and holding company", // BAJFINANCE, S43 retired it wrongly
+      'a loan from the promoter', 'a guarantee given to the holding company', 'allotment of warrants to the promoter', 'a transaction with its holding company',
+      'approved the related party transaction with the sponsor', // ICICIAMC
     ]) expect(kept(q('rpt_flag', 'negative', quote))).toBe(true);
   });
   it('a subsidiary alone, or a lower-case "rpt" inside another word, is not enough', () => {
     expect(kept(q('rpt_flag', 'neutral', 'our insurance subsidiary grew premium by 12 per cent'))).toBe(false);
     expect(kept(q('rpt_flag', 'neutral', 'the abrupt fall in fee income this quarter'))).toBe(false);
+  });
+  it('a promoter or a holding company alone is not enough', () => {
+    expect(kept(q('rpt_flag', 'neutral', 'the promoter holding was unchanged in the quarter'))).toBe(false);
+    expect(kept(q('rpt_flag', 'neutral', 'the holding company reported higher profit'))).toBe(false);
   });
   it('the rule is on rpt_flag only', () => {
     expect(kept(q('tone_shift', 'negative', 'this will definitely reduce our fee income this year'))).toBe(true);
@@ -60,9 +67,19 @@ describe('capex_cycle of a BFSI stock must be its own investment', () => {
     'we have a credit pipeline of more than Rs. 60,000 crores, which is both domestic and international book and as I said, it is totally secular, it is not only for one sector.', // BANKINDIA
     'almost INR14,000 crores, INR15,000 crores has been funded in the last 3 quarters in the renewable energy.', // MAHABANK
     'sanctions to infrastructure borrowers rose', 'disbursements to the sector', 'a loan book build-up', 'through a QIP of Rs 500 crore', 'the rights issue closed',
+    // S44: still live after S43, should have gone
+    'issuance of equity securities', // IDFCFIRSTB
+    'not exceeding Rs. 5,000 crores in one or more tranches', // CHOLAFIN
+    'strengthen its capital buffers', // YESBANK
+    'growth across capex, project finance', // AXISBANK
+    'private capex', // MAHABANK
+    'our capital adequacy stays above the requirement', 'corporate capex is picking up',
   ];
   const OWN = [
-    'With business momentum picking up, we plan to add 100+ bank branches in H2, expanding into underpenetrated geographies and reaccelerating growth in select markets where expansion had previously been moderated.', // IDFCFIRSTB
+    'With business momentum picking up, we plan to add 100+ bank branches in H2, expanding into underpenetrated geographies and reaccelerating growth in select markets where expansion had previously been moderated.', // INDUSINDBK
+    '2,700-2,800 Gold Loan branches and 520-550 MFI branches', // BAJFINANCE, S43 retired it wrongly
+    'we plan to open ~500 branches this year', // LTF
+    'adding new branches in tier 2 towns', // CANFINHOME
     'we have said it was about 400 crores on a kind of inward devices count basis, and we expect that to be the same.', // PAYTM
     'we will spend Rs 300 crore on a new core banking technology platform',
   ];
