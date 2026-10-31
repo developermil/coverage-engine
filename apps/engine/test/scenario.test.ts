@@ -201,4 +201,20 @@ describe('digest card with a scenario (spec §6)', () => {
     expect(html).toContain('Scenarios: not generated'); // the other two cards
     expect(widthProblems(html)).toEqual([]);
   });
+
+  it('S43: the analyst sees only card signal numbers, no #id; a line citing nothing on the card has no suffix; ops keeps #id', async () => {
+    const d = buildDigest({ forDate: '2026-10-26', now: NOW, signals: SAMPLE, footer, ...loadDigestSettings() });
+    const base = withScenarios(d, new Map([['HDFCBANK', out([6, 5, 7])]]));
+    const line = (text: string, signalIds: number[]) => ({ text, signalIds });
+    const scenarios = { bull: [line('mixed', [6, 9991])], base: [line('off the card', [9991, 9992])], bear: [line('on the card', [5, 7])] };
+    const withS = { ...base, cards: base.cards.map((c, i) => (i === 0 ? { ...c, scenarios: { ...c.scenarios!, ...scenarios } } : c)) };
+    const analyst = await renderEmailHtml(withS, { audience: 'analyst', stocks: 50 });
+    expect(analyst).not.toContain('#999');
+    expect(analyst).toMatch(/mixed<span[^>]*> \(signal 1\)</);
+    expect(analyst).toMatch(/off the card<span[^>]*><\/span>/);
+    expect(analyst).toMatch(/on the card<span[^>]*> \(signals 2, 3\)</);
+    const ops = await renderEmailHtml(withS);
+    expect(ops).toContain('(signals 1, #9991)');
+    expect(ops).toContain('(signals #9991, #9992)');
+  });
 });

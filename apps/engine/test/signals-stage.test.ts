@@ -149,3 +149,16 @@ describe('signals stage: same fact from two filings is merged before scoring (D9
     expect(r2.merged).toBe(0);
   });
 });
+
+describe('S43: the stage passes the stock sector to the capex_cycle rule', () => {
+  const QUOTE = 'we have a credit pipeline of more than Rs. 60,000 crores, which is both domestic and international book';
+  const one = async (sector: string | null) => {
+    const repo = new MemorySignalsRepo();
+    const qual_signals = [{ type: 'capex_cycle', direction: 'positive', severity: 3, summary: 's', evidence_page: 1, evidence_quote: QUOTE }];
+    repo.analyses.push({ analysisId: 40, stockId: 1, docId: 400, docSha256: 'dd', url: 'https://x/c.pdf', output: { qual_signals }, pages: [QUOTE], sector });
+    return runSignals({ repo, config: loadSignalsConfig(), log: () => {} });
+  };
+  it('a bank row is dropped; the same quote from a non-BFSI stock stays', async () => {
+    expect([(await one('Public Sector Bank')).qual, (await one('Cement')).qual]).toEqual([0, 1]);
+  });
+});

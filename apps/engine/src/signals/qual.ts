@@ -47,18 +47,28 @@ const TOP_TITLE = /\b(managing director|md|chief executive|ceo|chief financial|c
 const REVIEWED = /\breview(ed)?\b/i;
 const MODIFIED_OPINION = /emphasis of matter|\bqualified\b|\badverse\b|\bdisclaimer\b/i;
 const ROUTINE_FILING = /accounting polic(y|ies)|re-?categori[sz]/i;
+const RELATED_PARTY = /related[-\s]part|group compan|promoter entit/i;
+const RPT = /\bRPTs?\b/;
+const SUBSIDIARY = /subsidiar/i;
+const SUBSIDIARY_DEAL = /transaction|\bloan|guarantee/i;
+/** stock.sector values (CSV industry) of banks, NBFCs, HFCs, insurers, AMCs, brokers, fintechs and financial holding / investment companies. */
+const BFSI_SECTOR = /\bbank|non banking|\bNBFC\b|housing finance|financial institution|insurance|asset management|stockbroking|fintech|financial technology|holding company|investment company/i;
+const LENDING_OR_RAISE = /pipeline|sanction|disburs|\bfunded|\bloan|\bcredit|raised\s+capital|preferential|\bQIP\b|rights\s+issue|equity\s+shares/i;
 
 /**
  * D102 R3, after the model answers and before quote checks: routine disclosures are not signals. An appointment below
  * MD / CEO / CFO / whole-time director / chairman, an auditor having "reviewed" an item with no modified opinion or
  * emphasis of matter, an accounting-policy change or a re-categorisation application. (R2, re-typing forward-looking
  * tone_shift / demand_inflection to guidance, lowered eval precision and recall and was dropped.)
+ * S43: an rpt_flag whose quote names no related party; a BFSI stock's capex_cycle whose quote is lending or a capital raise.
  */
-export function routineReason(s: Pick<QualSignal, 'type' | 'evidence_quote'>): string | null {
+export function routineReason(s: Pick<QualSignal, 'type' | 'evidence_quote'>, sector?: string | null): string | null {
   const quote = s.evidence_quote;
   if (s.type === 'mgmt_change' && APPOINT.test(quote) && !TOP_TITLE.test(quote)) return 'routine: appointment below MD / CEO / CFO / WTD / chairman';
   if (s.type === 'auditor_flag' && REVIEWED.test(quote) && !MODIFIED_OPINION.test(quote)) return 'routine: auditor review, no modified opinion';
   if (ROUTINE_FILING.test(quote)) return 'routine: accounting policy / re-categorisation';
+  if (s.type === 'rpt_flag' && !RELATED_PARTY.test(quote) && !RPT.test(quote) && !(SUBSIDIARY.test(quote) && SUBSIDIARY_DEAL.test(quote))) return 'routine: rpt_flag quote names no related party';
+  if (s.type === 'capex_cycle' && sector && BFSI_SECTOR.test(sector) && LENDING_OR_RAISE.test(quote)) return 'routine: capex_cycle quote is lending or a capital raise (BFSI)';
   return null;
 }
 

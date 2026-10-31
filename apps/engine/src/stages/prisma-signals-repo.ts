@@ -39,7 +39,7 @@ export class PrismaSignalsRepo extends PrismaJobLog implements SignalsRepo {
     for (const a of [...latest.values()].sort((x, y) => x.id - y.id)) {
       const docs = await this.db.document.findMany({
         where: { sha256: a.docSha256, extraction: { isNot: null }, ...(opts.stockIds && { stockId: { in: opts.stockIds } }) },
-        include: { extraction: true, stock: { select: { nseSymbol: true, bseCode: true, isin: true } } },
+        include: { extraction: true, stock: { select: { nseSymbol: true, bseCode: true, isin: true, sector: true } } },
         orderBy: { id: 'asc' },
       });
       const seen = new Set<number>();
@@ -47,7 +47,7 @@ export class PrismaSignalsRepo extends PrismaJobLog implements SignalsRepo {
         if (seen.has(d.stockId)) continue;
         seen.add(d.stockId);
         this.textRefs.set(d.id, d.extraction!.textRef);
-        out.push({ analysisId: a.id, stockId: d.stockId, docId: d.id, docSha256: a.docSha256, url: d.url, output: a.output, stock: d.stock });
+        out.push({ analysisId: a.id, stockId: d.stockId, docId: d.id, docSha256: a.docSha256, url: d.url, output: a.output, stock: { nseSymbol: d.stock.nseSymbol, bseCode: d.stock.bseCode, isin: d.stock.isin }, sector: d.stock.sector });
       }
     }
     return out;

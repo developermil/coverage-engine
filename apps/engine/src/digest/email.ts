@@ -91,12 +91,14 @@ function checklistUpdate(u: NonNullable<DigestJSON['checklistUpdates']>[number],
   );
 }
 
-/** B-15: a scenario line points at the card's numbered signals it cites (#id when the signal is not among the card's top 5). */
-function citeText(c: DigestCard, ids: number[]) {
-  const refs = ids.map((id) => {
+/** B-15: a scenario line points at the card's numbered signals it cites. A signal not among the card's top 5 is `#id` on Milind's copy; the analyst does not see it (S43). */
+function citeText(c: DigestCard, ids: number[], aud: Audience = {}) {
+  const refs = ids.flatMap((id) => {
     const n = c.signals.findIndex((s) => s.id === id);
-    return n >= 0 ? String(n + 1) : `#${id}`;
+    if (n >= 0) return [String(n + 1)];
+    return aud.audience === 'analyst' ? [] : [`#${id}`];
   });
+  if (!refs.length) return '';
   return ` (signal${refs.length > 1 ? 's' : ''} ${refs.join(', ')})`;
 }
 
@@ -113,7 +115,7 @@ function card(c: DigestCard, i: number, aud: Audience = {}) {
           h('tbody', null, (['bull', 'base', 'bear'] as const).map((k) =>
             h('tr', { key: k, 'data-scenario': k } as Record<string, unknown>,
               h('td', { width: 48, style: cell }, h('b', null, k)),
-              h('td', { style: cell }, sc[k].map((l, j) => h('div', { key: j }, l.text, h('span', { style: { color: '#777' } }, citeText(c, l.signalIds)))))))))
+              h('td', { style: cell }, sc[k].map((l, j) => h('div', { key: j }, l.text, h('span', { style: { color: '#777' } }, citeText(c, l.signalIds, aud)))))))))
       : h(Text, { style: small }, analyst ? 'Scenarios: not generated for this card.' : 'Scenarios: not generated (no LLM run for this card, budget reached, or the output failed validation).'),
     c.whatToCheck.length
       ? h('div', { 'data-what-to-check': '' } as Record<string, unknown>, h(Text, { style: { margin: '6px 0 0', fontSize: '13px' } }, h('b', null, 'What to check next')),

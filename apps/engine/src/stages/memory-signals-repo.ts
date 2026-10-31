@@ -13,7 +13,7 @@ export class MemorySignalsRepo extends MemoryJobLog implements SignalsRepo {
   readonly flagged: { docId: number; reason: string }[] = [];
 
   async listAnalyses(): Promise<SignalAnalysis[]> {
-    return this.analyses.map(({ analysisId, stockId, docId, docSha256, url, output, stock }) => ({ analysisId, stockId, docId, docSha256, url, output, ...(stock && { stock }) }));
+    return this.analyses.map(({ analysisId, stockId, docId, docSha256, url, output, stock, sector }) => ({ analysisId, stockId, docId, docSha256, url, output, ...(stock && { stock }), ...(sector && { sector }) }));
   }
   async textByPage(a: SignalAnalysis): Promise<string[]> {
     return this.analyses.find((x) => x.analysisId === a.analysisId)!.pages;

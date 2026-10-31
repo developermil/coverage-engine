@@ -30,7 +30,7 @@ export class PrismaEvalRepo implements EvalRepo {
   async doc(sha256: string): Promise<EvalDoc | null> {
     const d = (await this.list()).find((x) => x.sha256 === sha256);
     if (!d) return null;
-    return { id: d.id, docType: d.docType, stock: d.stock, textByPage: await this.stage.textByPage(d), prevMetrics: await this.stage.prevMetrics(d) };
+    return { id: d.id, docType: d.docType, stock: d.stock, sector: d.sector, textByPage: await this.stage.textByPage(d), prevMetrics: await this.stage.prevMetrics(d) };
   }
 
   text(doc: AnalyseDoc): Promise<string[]> {
