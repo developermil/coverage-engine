@@ -81,7 +81,7 @@ describe('link-letter fetch on Postgres (B-11b)', () => {
     expect(toAnalyse.map((d) => d.id)).not.toContain(nse.id);
     expect(toAnalyse.map((d) => d.id)).toContain(lt.id);
 
-    const { footer } = await loadDigestData(db, { forDate: '2026-07-30', now: new Date('2026-07-30T07:30:00+05:30'), capInr: 100, skippedPrompts: [], staleDays: 120 });
+    const { footer } = await loadDigestData(db, { forDate: '2026-07-30', now: new Date('2026-07-30T07:30:00+05:30'), capInr: 100, skippedPrompts: [], staleDays: 120, analysedDocTypes: ['RESULTS', 'TRANSCRIPT', 'INVESTOR_PPT'] });
     expect(footer.linkOnly).toEqual([{ label: expect.stringContaining('HINDPETRO'), url: lt.url, reason: 'IR page: HTTP 404 from https://investors.larsentoubro.com/Transcripts-Archives.aspx' }]);
 
     const again = await runLinkFetch({ repo, blobs, fetcher });

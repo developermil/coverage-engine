@@ -1,7 +1,7 @@
 import type { MetricRow } from '../metrics/repo.ts';
 import type { QualRow } from '../signals/merge.ts';
 import { MemoryJobLog } from './job-log.ts';
-import type { NewSignal, SignalAnalysis, SignalsRepo, StoredQualKey } from './signals.ts';
+import { type NewSignal, type SignalAnalysis, type SignalsRepo, softDiffers, softPayload, type SoftSync, type StoredQualKey } from './signals.ts';
 
 /** In-memory SignalsRepo for tests. */
 export class MemorySignalsRepo extends MemoryJobLog implements SignalsRepo {
@@ -61,6 +61,16 @@ export class MemorySignalsRepo extends MemoryJobLog implements SignalsRepo {
       if (at) this.retiredAt.set(k, at);
       else this.retiredAt.delete(k);
     }
+  }
+  async syncSoft(rows: SoftSync[]): Promise<number> {
+    let n = 0;
+    for (const r of rows) {
+      const stored = this.rows.find((x) => x.dedupeKey === r.dedupeKey);
+      if (!stored || !softDiffers(stored, r)) continue;
+      Object.assign(stored, { severity: r.severity, score: r.score, payload: softPayload(stored.payload, r.soft) });
+      n++;
+    }
+    return n;
   }
   async insertSignals(rows: NewSignal[]): Promise<number> {
     const fresh = rows.filter((r) => !this.rows.some((x) => x.dedupeKey === r.dedupeKey));

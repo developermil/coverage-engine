@@ -16,6 +16,8 @@ export interface SignalRow {
   detectedAt: Date;
   filedAt?: Date | null; // D104: the document's exchange filing time; recency is weighed from it
   filings?: number; // D91: the filings this fact was merged from, when more than one
+  soft?: 'Outlook' | 'Mgmt comment'; // D121: payload.soft_label
+  pagesAnalysed?: { sent: number; of: number }; // D122 (5): the prompt read only pages 1-sent of this document
 }
 
 /**
@@ -35,12 +37,14 @@ export function buildDigest(o: { forDate: string; now: Date; signals: SignalRow[
         ruleId: s.ruleId, kind: s.kind, severity: s.severity, text: s.text, link: s.link, page: s.page, quote: s.quote, detectedAt: s.detectedAt.toISOString(),
         ...(s.filedAt ? { filedAt: s.filedAt.toISOString() } : {}),
         ...(s.filings && s.filings > 1 ? { filings: s.filings } : {}),
+        ...(s.soft ? { soft: s.soft } : {}),
+        ...(s.pagesAnalysed ? { pagesAnalysed: s.pagesAnalysed } : {}),
       })),
       why: null,
       scenarios: null,
       whatToCheck: [],
     })),
-    overflow: ranked.slice(o.maxCards).map(({ sigs, score }) => ({ stock: sigs[0]!.stock, score, top: `${sigs[0]!.ruleId}: ${sigs[0]!.text}` })),
+    overflow: ranked.slice(o.maxCards).map(({ sigs, score }) => ({ stock: sigs[0]!.stock, score, top: `${sigs[0]!.ruleId}: ${sigs[0]!.text}`, ...(sigs[0]!.soft ? { soft: sigs[0]!.soft } : {}) })),
     footer: o.footer,
     disclaimer: DISCLAIMER,
   };

@@ -58,6 +58,53 @@ const BFSI_SECTOR = /\bbank|non banking|\bNBFC\b|housing finance|financial insti
 const LENDING_OR_RAISE = /pipeline|sanction|disburs|\bfunded|\bloan|\bcredit|raised\s+capital|preferential|\bQIP\b|rights\s+issue|equity\s+shares|equity\s+securities|\btranches\b|capital\s+buffer|capital\s+adequacy|project\s+finance|private\s+capex|corporate\s+capex/i;
 const BRANCHES = /\bbranch(es)?\b/i;
 
+/** D118 rule codes; each retired signal's reason starts with its code. `skip` (eval only) turns rules off to measure them. */
+export const TEXT_RULES = ['R-Q', 'R-A', 'R-N'] as const;
+export type TextRule = (typeof TEXT_RULES)[number];
+const QUESTION = /\?["'”’)\s]*$/u;
+const UNMODIFIED = /\b(not\s+modified|unmodified)\b/i;
+const MODIFIED_KEEP = /\bqualified\b|\badverse\b|\bdisclaimer\b|material\s+uncertaint/i;
+const MERGER = /\bamalgamat|\bmerger\b|scheme\s+of\s+arrangement/i;
+
+/**
+ * D118 (S45, the 2 Nov digest): a label the quote does not carry. R-Q a question (any type); R-A an auditor_flag that only
+ * says the opinion / conclusion is not modified; R-N new_segment on a merger / amalgamation / scheme of arrangement with a
+ * subsidiary. (R-G, guidance_up only with raise wording, and R-T, tone_shift only with change wording, were dropped: on the
+ * 34 labelled filings they retired 6/6 and 13/22 labelled-true predictions.)
+ */
+function labelReason(type: QualSignal['type'], quote: string, skip?: ReadonlySet<string>): string | null {
+  const on = (r: TextRule) => !skip?.has(r);
+  const text = quote.replace(BR, ' ').trim();
+  if (on('R-Q') && QUESTION.test(text)) return 'R-Q: quote is a question';
+  if (on('R-A') && type === 'auditor_flag' && UNMODIFIED.test(text) && !MODIFIED_KEEP.test(text)) return 'R-A: auditor_flag on an unmodified opinion';
+  if (on('R-N') && type === 'new_segment' && MERGER.test(text) && SUBSIDIARY.test(text)) return 'R-N: new_segment is a subsidiary merger';
+  return null;
+}
+
+/**
+ * D121 (S47, Milind 2 Nov "rename and cap at severity 2"): a guidance_up quote with no raise wording, or a tone_shift quote
+ * with no change / comparison wording, stays (the type is unchanged, so eval labels are too) but shows a soft label and
+ * scores at most SOFT_SEVERITY_CAP, so it cannot lift a card over the bar alone. The R-G / R-T wording of D118, as a cap, not a retire.
+ */
+export const SOFT_SEVERITY_CAP = 2;
+const RAISE = /\brais(e|es|ed|ing)\b|\bupgrad|\brevis(e|es|ed|ing)\s+(it\s+|them\s+)?up(ward)?s?\b|\bupward(ly)?\s+revis|\brevis(e|es|ed|ing)\s+(\w+\s+){0,3}upward|\bhigher\s+than\s+(\w+\s+)?(earlier|guided|previous)|\bincreas(e|es|ed|ing)\s+(\w+\s+)?guidance|\bguidance\s+(is\s+|has\s+been\s+)?(raised|increased|upgraded)|\bfrom\b[^.;]{1,40}\bto\s+a\s+higher\b/i;
+const CHANGE = /\bthan\s+(the\s+)?(last|previous|earlier)\b|\bcompared\s+(to|with)\b|\bnow\s+(more|less)\b|\bturned\b|\bno\s+longer\b|\bfor\s+the\s+first\s+time\b|\bmore\s+(cautious|confident)\b|\bimproved\b|\bdeteriorated\b/i;
+export const SOFT_LABEL = { guidance_up: 'Outlook', tone_shift: 'Mgmt comment' } as const;
+export type SoftLabel = (typeof SOFT_LABEL)[keyof typeof SOFT_LABEL];
+
+export function softLabel(type: string, quote: string): { label: SoftLabel; reason: string } | null {
+  const text = quote.replace(BR, ' ').trim();
+  if (type === 'guidance_up' && !RAISE.test(text)) return { label: SOFT_LABEL.guidance_up, reason: 'S-G: guidance_up quote has no raise wording' };
+  if (type === 'tone_shift' && !CHANGE.test(text)) return { label: SOFT_LABEL.tone_shift, reason: 'S-T: tone_shift quote has no change / comparison wording' };
+  return null;
+}
+
+/** D121: the severity a signal is stored and scored at, and the soft label it shows (null = full label). */
+export function softCap(s: { type: string; severity: number; evidence_quote: string }): { severity: number; soft: { label: SoftLabel; reason: string; modelSeverity: number } | null } {
+  const soft = softLabel(s.type, s.evidence_quote);
+  return soft ? { severity: Math.min(s.severity, SOFT_SEVERITY_CAP), soft: { ...soft, modelSeverity: s.severity } } : { severity: s.severity, soft: null };
+}
+
 /**
  * D102 R3, after the model answers and before quote checks: routine disclosures are not signals. An appointment below
  * MD / CEO / CFO / whole-time director / chairman, an auditor having "reviewed" an item with no modified opinion or
@@ -66,14 +113,14 @@ const BRANCHES = /\bbranch(es)?\b/i;
  * S43: an rpt_flag whose quote names no related party; a BFSI stock's capex_cycle whose quote is lending or a capital raise.
  * S44: a promoter or holding company with a deal word is a related party; a capex_cycle quote that mentions branches is build-out.
  */
-export function routineReason(s: Pick<QualSignal, 'type' | 'evidence_quote'>, sector?: string | null): string | null {
+export function routineReason(s: Pick<QualSignal, 'type' | 'evidence_quote'>, sector?: string | null, opts: { skip?: ReadonlySet<string> } = {}): string | null {
   const quote = s.evidence_quote;
   if (s.type === 'mgmt_change' && APPOINT.test(quote) && !TOP_TITLE.test(quote)) return 'routine: appointment below MD / CEO / CFO / WTD / chairman';
   if (s.type === 'auditor_flag' && REVIEWED.test(quote) && !MODIFIED_OPINION.test(quote)) return 'routine: auditor review, no modified opinion';
   if (ROUTINE_FILING.test(quote)) return 'routine: accounting policy / re-categorisation';
   if (s.type === 'rpt_flag' && !RELATED_PARTY.test(quote) && !RPT.test(quote) && !(SUBSIDIARY.test(quote) && SUBSIDIARY_DEAL.test(quote)) && !(PROMOTER_OR_HOLDING.test(quote) && PROMOTER_DEAL.test(quote))) return 'routine: rpt_flag quote names no related party';
   if (s.type === 'capex_cycle' && sector && BFSI_SECTOR.test(sector) && LENDING_OR_RAISE.test(quote) && !BRANCHES.test(quote)) return 'routine: capex_cycle quote is lending or a capital raise (BFSI)';
-  return null;
+  return labelReason(s.type, quote, opts.skip); // D118, after the older rules so its counts are its own
 }
 
 const normaliseChar = (c: string) =>

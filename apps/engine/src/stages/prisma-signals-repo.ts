@@ -3,7 +3,7 @@ import type { PrismaClient } from '@ce/db';
 import type { BlobStore } from '../blob/types.ts';
 import type { MetricRow, StoredMetricName } from '../metrics/repo.ts';
 import type { QualRow } from '../signals/merge.ts';
-import type { NewSignal, SignalAnalysis, SignalsRepo, StoredQualKey } from './signals.ts';
+import { type NewSignal, type SignalAnalysis, type SignalsRepo, softDiffers, softPayload, type SoftSync, type StoredQualKey } from './signals.ts';
 import { PrismaJobLog } from './prisma-job-log.ts';
 
 type Db = Pick<PrismaClient, 'jobRun' | 'analysis' | 'document' | 'stock' | 'metric' | 'signal' | '$transaction'>;
@@ -111,6 +111,19 @@ export class PrismaSignalsRepo extends PrismaJobLog implements SignalsRepo {
 
   async setRetired(keys: string[], at: Date | null): Promise<void> {
     if (keys.length) await this.db.signal.updateMany({ where: { dedupeKey: { in: keys } }, data: { retiredAt: at } });
+  }
+
+  async syncSoft(rows: SoftSync[]): Promise<number> {
+    if (!rows.length) return 0;
+    const byKey = new Map(rows.map((r) => [r.dedupeKey, r]));
+    const stored = await this.db.signal.findMany({ where: { kind: 'qual', dedupeKey: { in: [...byKey.keys()] } }, select: { id: true, dedupeKey: true, severity: true, score: true, payload: true } });
+    const changes = stored.flatMap((s) => {
+      const r = byKey.get(s.dedupeKey!)!;
+      const payload = (s.payload ?? {}) as Record<string, unknown>;
+      return softDiffers({ severity: s.severity, score: s.score, payload }, r) ? [{ id: s.id, severity: r.severity, score: r.score, payload: softPayload(payload, r.soft) }] : [];
+    });
+    if (changes.length) await this.db.$transaction(changes.map((c) => this.db.signal.update({ where: { id: c.id }, data: { severity: c.severity, score: c.score, payload: c.payload as object } })));
+    return changes.length;
   }
 
   async insertSignals(rows: NewSignal[]): Promise<number> {

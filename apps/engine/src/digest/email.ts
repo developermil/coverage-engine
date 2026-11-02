@@ -3,7 +3,9 @@ import { createTransport } from 'nodemailer';
 import { createElement as h } from 'react';
 import { factText, STATUS_TEXT } from '../analyse/client-report.ts';
 import { type ClientCardSection, DISCLAIMER, type DigestCard, type DigestFooter, type DigestJSON } from './digest-json.ts';
-import { KIND_TEXT, scoreText, signalLabel } from './labels.ts';
+import { feedbackMailto } from '../feedback/feedback.ts';
+import { KIND_TEXT, pagesAnalysedText, scoreText, signalLabel } from './labels.ts';
+import { scoringSignals } from './repeats.ts';
 
 const WIDTH = 600; // px: the email body and every element in it
 const small = { fontSize: '13px', color: '#555', lineHeight: '1.4' };
@@ -20,15 +22,17 @@ export interface Audience {
   stocks?: number;
   /** The card bar shown beside each score (settings card_threshold; D110: 5). */
   bar?: number;
+  /** D120: the reply address for "Rate today's cards" (SMTP_USER, read by the caller at render time; never logged). */
+  feedbackTo?: string;
 }
 
 /** D116 (1d): the analyst sees a plain label; Milind's copy adds the rule id in brackets. */
-const labelOf = (s: { ruleId: string; text: string }, aud: Audience) => `${signalLabel(s)}${aud.audience === 'analyst' ? '' : ` (${s.ruleId})`}`;
+const labelOf = (s: { ruleId: string; text: string; soft?: string }, aud: Audience) => `${signalLabel(s)}${aud.audience === 'analyst' ? '' : ` (${s.ruleId})`}`;
 const scoreOf = (score: number, aud: Audience) => scoreText(score, aud.bar ?? 5);
 /** An overflow row's `top` is `<rule id>: <text>` (digest/build.ts). */
-const overflowTop = (top: string, aud: Audience) => {
+const overflowTop = (top: string, aud: Audience, soft?: string) => {
   const i = top.indexOf(': ');
-  return i < 0 ? top : `${labelOf({ ruleId: top.slice(0, i), text: top.slice(i + 2) }, aud)}: ${top.slice(i + 2)}`;
+  return i < 0 ? top : `${labelOf({ ruleId: top.slice(0, i), text: top.slice(i + 2), ...(soft && { soft }) }, aud)}: ${top.slice(i + 2)}`;
 };
 
 const DAYS = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
@@ -50,7 +54,7 @@ function signalItem(s: DigestCard['signals'][number], i: number, aud: Audience =
   return h('li', { key: i, style: { marginBottom: '6px' } },
     h('b', null, `[${s.severity}] ${labelOf(s, aud)}`), ` (${KIND_TEXT[s.kind]}): ${s.text}${s.filings ? ` (${s.filings} filings)` : ''}`,
     s.quote ? h('div', { style: { fontStyle: 'italic', color: '#333' } }, `“${s.quote}”`) : null,
-    h('div', null, h(Link, { href, style: { fontSize: '13px' } }, s.page ? `filing, page ${s.page}` : 'filing')),
+    h('div', null, h(Link, { href, style: { fontSize: '13px' } }, s.page ? `filing, page ${s.page}` : 'filing'), s.pagesAnalysed ? ` ${pagesAnalysedText(s.pagesAnalysed)}` : null), // D122 (5)
   );
 }
 
@@ -58,7 +62,7 @@ function signalItem(s: DigestCard['signals'][number], i: number, aud: Audience =
 function clientSection(s: ClientCardSection, i: number, aud: Audience = {}) {
   const analyst = aud.audience === 'analyst';
   return h('div', { key: `client-${i}`, 'data-client': s.promptId, style: { borderTop: '1px solid #eee', paddingTop: '6px', marginTop: '6px' } } as Record<string, unknown>,
-    h(Text, { style: { ...small, margin: '0 0 4px' } }, h('b', null, 'Checklist'), ` · ${s.docLabel} · `, h(Link, { href: s.link }, 'filing')),
+    h(Text, { style: { ...small, margin: '0 0 4px' } }, h('b', null, 'Checklist'), ` · ${s.docLabel}${s.pagesAnalysed ? ` ${pagesAnalysedText(s.pagesAnalysed)}` : ''} · `, h(Link, { href: s.link }, 'filing')),
     h('ol', { style: { paddingLeft: '20px', margin: '0', fontSize: '13px' } }, s.answers.map((a, j) => {
       const figs = s.figures.filter((f) => f.questionId === a.questionId);
       return h('li', { key: j, style: { marginBottom: '4px' } },
@@ -81,7 +85,7 @@ function checklistUpdate(u: NonNullable<DigestJSON['checklistUpdates']>[number],
       const answered = s.answers.filter((a) => a.status === 'answered');
       const missing = s.answers.filter((a) => a.status !== 'answered');
       return h('div', { key: j, style: { ...small, margin: '0 0 4px' } },
-        h('div', null, `${s.docLabel} · `, h(Link, { href: s.link }, 'filing')),
+        h('div', null, `${s.docLabel}${s.pagesAnalysed ? ` ${pagesAnalysedText(s.pagesAnalysed)}` : ''} · `, h(Link, { href: s.link }, 'filing')),
         h('ul', { style: { paddingLeft: '20px', margin: '0' } },
           answered.map((a, k) => h('li', { key: k }, h('b', null, a.question), `: ${a.answer} `, h(Link, { href: `${s.link}#page=${a.page}` }, `p. ${a.page}`))),
           missing.length ? h('li', { key: 'na', style: { color: '#777' } }, `Not addressed: ${missing.map((a) => `${a.question}${a.status === 'quote_failed' && !analyst ? ' (quote failed)' : ''}`).join(' · ')}`) : null),
@@ -102,12 +106,35 @@ function citeText(c: DigestCard, ids: number[], aud: Audience = {}) {
   return ` (signal${refs.length > 1 ? 's' : ''} ${refs.join(', ')})`;
 }
 
+/** D120: one "Rate today's cards" mailto per digest, near the top; only when the caller passes the reply address. */
+function feedbackLink(d: DigestJSON, aud: Audience) {
+  if (!aud.feedbackTo || !d.cards.length) return null;
+  const href = feedbackMailto(aud.feedbackTo, d.forDate, d.cards.map((c) => c.stock.symbol));
+  return h(Text, { style: { ...small, margin: '0 0 8px' } }, h(Link, { href, style: { fontWeight: 'bold' } }, "Rate today's cards"), ': reply Y (useful) or N (noise) next to each card.');
+}
+
+const NEW_TAG = h('span', { style: { fontSize: '12px', color: '#fff', backgroundColor: '#1a7f37', borderRadius: '3px', padding: '1px 5px', marginLeft: '6px', verticalAlign: 'middle' } }, 'New today');
+
+/** D119: full cards (new or unclassified) and the repeats, each in score order. */
+const splitRepeats = (d: DigestJSON) => ({ full: d.cards.filter((c) => c.seen !== 'repeat'), repeats: d.cards.filter((c) => c.seen === 'repeat') });
+
+/** D119: a repeat card in one line: symbol, score, scoring signal types, first shown. */
+function repeatLines(repeats: DigestCard[], aud: Audience) {
+  if (!repeats.length) return null;
+  return [
+    h(Text, { key: 'r-t', style: { margin: '12px 0 0' } }, `Shown before, no new filing (${repeats.length}):`),
+    h('ul', { key: 'r-l', style: { ...small, ...breakable } }, repeats.map((c, i) =>
+      h('li', { key: i, 'data-repeat': c.stock.symbol } as Record<string, unknown>,
+        `${c.stock.symbol} · score ${scoreOf(c.score, aud)} · ${scoringSignals(c).map((s) => labelOf(s, aud)).join(', ')} · ${c.firstShown ? `first shown ${digestDay(c.firstShown)}` : 'first shown: not on record'}`))),
+  ];
+}
+
 function card(c: DigestCard, i: number, aud: Audience = {}) {
   const analyst = aud.audience === 'analyst';
   const sc = c.scenarios;
   const cell = { verticalAlign: 'top', borderTop: '1px solid #eee', ...breakable };
   return h(Section, { key: i, 'data-card': c.stock.symbol, style: { border: '1px solid #ddd', borderRadius: '6px', padding: '12px', margin: '12px 0', ...breakable } } as Record<string, unknown>,
-    h(Heading, { as: 'h3', style: { margin: '0 0 8px' } }, `${c.stock.symbol} · ${c.stock.name} · score ${scoreOf(c.score, aud)}`),
+    h(Heading, { as: 'h3', style: { margin: '0 0 8px' } }, `${c.stock.symbol} · ${c.stock.name} · score ${scoreOf(c.score, aud)}`, c.seen === 'new' ? NEW_TAG : null),
     h('ol', { style: { paddingLeft: '20px', margin: '0 0 8px' } }, c.signals.map((s, j) => signalItem(s, j, aud))),
     c.why ? h(Text, null, `Why it might be happening: ${c.why.join(' ')}`) : null,
     sc
@@ -126,6 +153,10 @@ function card(c: DigestCard, i: number, aud: Audience = {}) {
   );
 }
 
+/** D122 (4): the day's spend incl GST with its basis, and the scenario_writer part when known. */
+const spendText = (f: DigestFooter) =>
+  `${inr(f.spendInr)}${f.fx ? ` incl ${Math.round(f.fx.gst * 100)}% GST at ₹${f.fx.usdInr}/$` : ''}${f.scenarioInr === undefined ? '' : ` (scenario_writer ${inr(f.scenarioInr)})`}`;
+
 function footer(f: DigestFooter) {
   const list = (title: string, items: ReturnType<typeof h>[]) =>
     items.length ? [h(Text, { key: `${title}-t`, style: { ...small, margin: '8px 0 0' } }, title), h('ul', { key: `${title}-l`, style: { ...small, paddingLeft: '20px', margin: '0' } }, items)] : [];
@@ -136,7 +167,7 @@ function footer(f: DigestFooter) {
         `Sources unreachable: ${f.sourcesUnreachable.length} · Stale data > ${f.staleDays} days: ${f.staleStocks.length} · Prompt files skipped: ${f.skippedPrompts.length}` +
         (f.droppedSignals === undefined ? '' : ` · Qual signals dropped (quote not on page): ${f.droppedSignals}`) +
         (f.linkOnly === undefined ? '' : ` · Transcript link only: ${f.linkOnly.length}`)),
-    h(Text, { style: small }, `LLM spend today: ${inr(f.spendInr)} of ${inr(f.capInr)} · Deferred to next run (budget): ${f.backlog}`),
+    h(Text, { style: small }, `LLM spend today: ${spendText(f)} of ${inr(f.capInr)} · Deferred to next run (budget): ${f.backlog}`),
     f.bse
       ? h(Text, { style: small }, `BSE requests today (IST): api.bseindia.com ${f.bse.api} of ${f.bse.apiCap} · www.bseindia.com ${f.bse.www} of ${f.bse.wwwCap}${f.bse.pausedSince ? ` · BSE paused since ${f.bse.pausedSince}` : f.bse.paused ? ' · BSE paused today (blocked)' : ''}`)
       : null,
@@ -165,14 +196,16 @@ export function renderEmailHtml(d: DigestJSON, a: Audience = {}): Promise<string
     h(Body, { style: { fontFamily: 'Arial, sans-serif', backgroundColor: '#ffffff', margin: '0', padding: '0' } },
       h(Container, { style: { maxWidth: `${WIDTH}px`, width: '100%', padding: '0 8px' } },
         h(Heading, { as: 'h2' }, heading(d)),
-        d.cards.length ? d.cards.map((c, i) => card(c, i, a)) : h(Text, null, 'No stock reached the card threshold today.'),
+        feedbackLink(d, a),
+        d.cards.length ? splitRepeats(d).full.map((c, i) => card(c, i, a)) : h(Text, null, 'No stock reached the card threshold today.'),
+        repeatLines(splitRepeats(d).repeats, a),
         d.checklistUpdates?.length
           ? [h(Heading, { key: 'cu-t', as: 'h3', style: { margin: '16px 0 4px' } }, `Checklist updates (${d.checklistUpdates.length})`),
               ...d.checklistUpdates.map((u, i) => checklistUpdate(u, i, a))]
           : null,
         d.overflow.length
           ? [h(Text, { key: 'o-t', style: { margin: '8px 0 0' } }, `More stocks with signals (${d.overflow.length}):`),
-              h('ul', { key: 'o-l', style: { ...small, ...breakable } }, d.overflow.map((o, i) => h('li', { key: i }, `${o.stock.symbol} (score ${o.score.toFixed(1)}): ${overflowTop(o.top, a)}`)))]
+              h('ul', { key: 'o-l', style: { ...small, ...breakable } }, d.overflow.map((o, i) => h('li', { key: i }, `${o.stock.symbol} (score ${o.score.toFixed(1)}): ${overflowTop(o.top, a, o.soft)}`)))]
           : null,
         a.audience === 'analyst' ? analystFooter(d.footer, a.stocks) : footer(d.footer),
       ),
@@ -193,16 +226,20 @@ export function renderShortEmailHtml(d: DigestJSON, a: Audience = {}): Promise<s
     const href = s.page ? `${s.link}#page=${s.page}` : s.link;
     return [` · [${s.severity}] ${labelOf(s, a)} · `, h(Link, { key: 'l', href }, s.page ? `p. ${s.page}` : 'filing')];
   };
+  const { full, repeats } = splitRepeats(d);
+  const marked = d.cards.some((c) => c.seen);
   const doc = h(Html, { lang: 'en' },
     h(Head, null),
     h(Body, { style: { fontFamily: 'Arial, sans-serif', backgroundColor: '#ffffff', margin: '0', padding: '0' } },
       h(Container, { style: { maxWidth: `${WIDTH}px`, width: '100%', padding: '0 8px' } },
         h(Heading, { as: 'h2' }, heading(d)),
-        h(Text, null, `${d.cards.length} card(s). The full digest (quotes, scenarios, checklist, overflow) is in the attached PDF.`),
-        d.cards.length
-          ? h('ol', { style: { paddingLeft: '20px', fontSize: '14px', ...breakable } }, d.cards.map((c, i) =>
-              h('li', { key: i, 'data-short-card': c.stock.symbol, style: { marginBottom: '4px' } } as Record<string, unknown>, h('b', null, c.stock.symbol), ` score ${scoreOf(c.score, a)}`, reason(c))))
-          : h(Text, null, 'No stock reached the card bar today.'),
+        feedbackLink(d, a),
+        h(Text, null, `${d.cards.length} card(s)${marked ? `, ${full.length} new` : ''}. The full digest (quotes, scenarios, checklist, overflow) is in the attached PDF.`),
+        full.length
+          ? h('ol', { style: { paddingLeft: '20px', fontSize: '14px', ...breakable } }, full.map((c, i) =>
+              h('li', { key: i, 'data-short-card': c.stock.symbol, style: { marginBottom: '4px' } } as Record<string, unknown>, h('b', null, c.stock.symbol), ` score ${scoreOf(c.score, a)}`, reason(c), c.seen === 'new' ? NEW_TAG : null)))
+          : d.cards.length ? null : h(Text, null, 'No stock reached the card bar today.'),
+        repeatLines(repeats, a),
         h(Text, { style: small }, `Checklist updates: ${d.checklistUpdates?.length ?? 0} · More stocks with signals: ${d.overflow.length}`),
         a.audience === 'analyst' ? analystFooter(d.footer, a.stocks) : footer(d.footer), // D116: Milind's copy keeps every ops row and list
       ),

@@ -106,3 +106,20 @@ describe('signals stage on Postgres (B-16c done_when)', () => {
     expect(after).toMatchObject({ status: 'analysed', error: 'stock_mismatch: page 1 has BSE 511218 (stock 533398); NSE SHRIRAMFIN (stock MUTHOOTFIN)' });
   });
 });
+
+describe('D121 syncSoft on Postgres', () => {
+  it('caps a stored row, merges the soft fields into its payload, and restores it when soft is null', async () => {
+    const stock = await db.stock.create({ data: { isin: 'INE00D121001', name: 'Soft Label Bank Limited', nseSymbol: 'SOFTBANK' } });
+    const row = await db.signal.create({ data: { dedupeKey: `${stock.id}:qual:sha:guidance_up:x`, stockId: stock.id, ruleId: 'guidance_up', kind: 'qual', severity: 4, score: 4, payload: { text: 'positive: s', analysis_id: 7 }, evidence: {} } });
+    const repo = new PrismaSignalsRepo(db, blobs);
+    const soft = { soft_label: 'Outlook', soft_reason: 'S-G: guidance_up quote has no raise wording', model_severity: 4 };
+    expect(await repo.syncSoft([{ dedupeKey: row.dedupeKey!, severity: 2, score: 2, soft }])).toBe(1);
+    const capped = await db.signal.findUniqueOrThrow({ where: { id: row.id } });
+    expect([capped.severity, capped.score, capped.payload]).toEqual([2, 2, { text: 'positive: s', analysis_id: 7, ...soft }]);
+    expect(await repo.syncSoft([{ dedupeKey: row.dedupeKey!, severity: 2, score: 2, soft }])).toBe(0);
+    expect(await repo.syncSoft([{ dedupeKey: row.dedupeKey!, severity: 4, score: 4, soft: null }])).toBe(1);
+    const back = await db.signal.findUniqueOrThrow({ where: { id: row.id } });
+    expect([back.severity, back.score, back.payload]).toEqual([4, 4, { text: 'positive: s', analysis_id: 7 }]);
+    console.log('D121 syncSoft: capped 1, unchanged 0, restored 1');
+  });
+});

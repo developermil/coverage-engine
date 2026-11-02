@@ -2,6 +2,7 @@ import { existsSync } from 'node:fs';
 import { launch } from 'puppeteer-core';
 import type { DigestJSON } from './digest-json.ts';
 import { type EmailAttachment, renderEmailHtml, renderShortEmailHtml } from './email.ts';
+import { scrubAddresses } from './send-once.ts';
 
 /** D111: a PDF render that fails or takes longer than this sends the full HTML email instead. */
 export const PDF_TIMEOUT_MS = 60_000;
@@ -61,12 +62,15 @@ export async function composeDigestEmail(o: {
   /** The card bar shown beside each score (settings card_threshold). */
   bar?: number;
   renderPdf: (html: string) => Promise<Buffer>;
+  /** D120: the "Rate today's cards" reply address (the caller reads SMTP_USER at render time); never logged. */
+  feedbackTo?: string;
   timeoutMs?: number;
   log?: (m: string) => void;
 }): Promise<{ html: string; opsHtml: string; attachments: EmailAttachment[]; fallback: string | null }> {
-  const { timeoutMs = PDF_TIMEOUT_MS, log = console.error } = o;
-  const analyst = { audience: 'analyst', stocks: o.stockCount ?? 0, bar: o.bar } as const;
-  const ops = { bar: o.bar };
+  const { timeoutMs = PDF_TIMEOUT_MS } = o;
+  const log = (m: string) => (o.log ?? console.error)(scrubAddresses(m)); // D116 / D120: no address in a log line
+  const analyst = { audience: 'analyst', stocks: o.stockCount ?? 0, bar: o.bar, feedbackTo: o.feedbackTo } as const;
+  const ops = { bar: o.bar, feedbackTo: o.feedbackTo };
   const full = await renderEmailHtml(o.digest, analyst);
   const label = `digest ${o.digest.forDate}${o.tenantId ? ` tenant=${o.tenantId}` : ''}`;
   let timer: NodeJS.Timeout | undefined;

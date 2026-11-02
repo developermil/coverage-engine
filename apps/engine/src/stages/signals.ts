@@ -4,7 +4,7 @@ import type { SignalsConfig } from '../signals/pat-surprise.ts';
 import { quantRules } from '../signals/rules/index.ts';
 import { stockMismatch, type StockIdentity } from '../signals/doc-identity.ts';
 import { mergeQualDuplicates, type QualRow } from '../signals/merge.ts';
-import { CoreSignalsSchema, normaliseForKey, routineReason, verifyQuotes } from '../signals/qual.ts';
+import { CoreSignalsSchema, normaliseForKey, routineReason, softCap, verifyQuotes } from '../signals/qual.ts';
 import type { JobLog, JobRunResult, StageReport } from './job-log.ts';
 
 /** One analysis to read qual signals from: the latest prompt version per (doc bytes, prompt, stock). */
@@ -42,6 +42,24 @@ export interface StoredQualKey {
   retired: boolean;
 }
 
+/** D121: a yielded qual row's capped severity and soft payload fields, to bring a row stored before (or after a revert of) D121 in line. */
+export interface SoftSync {
+  dedupeKey: string;
+  severity: number;
+  score: number;
+  soft: { soft_label: string; soft_reason: string; model_severity: number } | null;
+}
+
+const SOFT_KEYS = new Set(['soft_label', 'soft_reason', 'model_severity']);
+/** D121: the payload with the soft fields set (or removed when `soft` is null), and whether it differs from the stored one. */
+export function softPayload(payload: Record<string, unknown>, soft: SoftSync['soft']): Record<string, unknown> {
+  const rest = Object.fromEntries(Object.entries(payload).filter(([k]) => !SOFT_KEYS.has(k)));
+  return soft ? { ...rest, ...soft } : rest;
+}
+export const softDiffers = (stored: { severity: number; score: number; payload: Record<string, unknown> }, r: SoftSync) =>
+  stored.severity !== r.severity || stored.score !== r.score || (stored.payload.soft_label ?? null) !== (r.soft?.soft_label ?? null)
+  || (stored.payload.soft_reason ?? null) !== (r.soft?.soft_reason ?? null) || (stored.payload.model_severity ?? null) !== (r.soft?.model_severity ?? null);
+
 export interface SignalsRepo extends JobLog {
   listAnalyses(): Promise<SignalAnalysis[]>;
   textByPage(a: SignalAnalysis): Promise<string[]>;
@@ -63,6 +81,8 @@ export interface SignalsRepo extends JobLog {
   /** D91: every stored qual signal not retired (D101) with its filing (doc type, filed at) and its current dup_of_id. */
   listQual(): Promise<(QualRow & { dupOfId: number | null })[]>;
   setSignalDupOf(changes: { id: number; dupOfId: number | null }[]): Promise<void>;
+  /** D121: sets severity, score and the soft payload fields (soft_label, soft_reason, model_severity; absent when null) on stored rows that differ; returns how many changed. */
+  syncSoft(rows: SoftSync[]): Promise<number>;
 }
 
 export interface SignalsReport extends StageReport {
@@ -77,6 +97,11 @@ export interface SignalsReport extends StageReport {
   /** D101: stored qual rows retired this run (the latest analysis of their document no longer yields them) and brought back. */
   retired: number;
   unretired: number;
+  /** D118: of the rows retired this run, how many each label rule (R-Q … R-N) stopped yielding. */
+  retiredRules: Record<string, number>;
+  /** D121: qual rows yielded this run that are soft-labelled and capped, per type; stored rows whose cap or soft fields changed. */
+  softCapped: Record<string, number>;
+  softSynced: number;
   /** D91: qual rows newly marked dup_of another (same fact) this run, in total and per stock id. */
   merged: number;
   mergedStocks: Record<number, number>;
@@ -109,6 +134,9 @@ export async function runSignals(opts: { repo: SignalsRepo; config: SignalsConfi
   // D101: documents whose latest analyses were all read this run; their stored qual rows these analyses no longer yield are retired
   const read = new Set<string>();
   const unread = new Set<string>();
+  // D118: the stored key a routine-dropped signal would have, with its reason, for the retire log
+  const routineByKey = new Map<string, string>();
+  const softCapped: Record<string, number> = {};
 
   for (const a of await repo.listAnalyses()) {
     const raw = (a.output as { qual_signals?: unknown } | null)?.qual_signals ?? [];
@@ -135,17 +163,20 @@ export async function runSignals(opts: { repo: SignalsRepo; config: SignalsConfi
       if (!checked.has(a.docId) && (await repo.clearMismatch(a.docId))) unflagged++;
       checked.add(a.docId);
       const routine = parsed.data.flatMap((signal) => { const reason = routineReason(signal, a.sector); return reason ? [{ signal, reason }] : []; }); // D102 R3
+      for (const s of verifyQuotes(routine.map((d) => ({ ...d.signal, why: d.reason })), pages, { prose: true }).kept) routineByKey.set(qualKey(a, s.type, s.evidence_quote), s.why);
       const v = verifyQuotes(parsed.data.filter((s) => !routineReason(s, a.sector)), pages, { prose: true });
       droppedQual += routine.length + v.dropped.length;
       for (const d of [...routine, ...v.dropped]) log(`signals: analysis ${a.analysisId}: qual ${d.signal.type} p.${d.signal.evidence_page} dropped: ${d.reason}`);
-      v.kept.forEach((s) =>
+      v.kept.forEach((s) => {
+        const cap = softCap(s); // D121, next to labelReason: a loose guidance_up / tone_shift stays, soft-labelled, at most severity 2
+        if (cap.soft) softCapped[s.type] = (softCapped[s.type] ?? 0) + 1;
         rows.push({
           dedupeKey: qualKey(a, s.type, s.evidence_quote),
-          stockId: a.stockId, ruleId: s.type, kind: 'qual', severity: s.severity, score: s.severity,
-          payload: { text: `${s.direction}: ${s.summary}`, analysis_id: a.analysisId },
+          stockId: a.stockId, ruleId: s.type, kind: 'qual', severity: cap.severity, score: cap.severity,
+          payload: { text: `${s.direction}: ${s.summary}`, analysis_id: a.analysisId, ...(cap.soft && { soft_label: cap.soft.label, soft_reason: cap.soft.reason, model_severity: cap.soft.modelSeverity }) },
           evidence: { doc_id: a.docId, url: a.url, page: s.evidence_page, quote: s.evidence_quote, ...(s.model_quote && { model_quote: s.model_quote }) }, // D38
-        }),
-      );
+        });
+      });
       read.add(docKey(a));
     } catch (err) {
       failures.push(`analysis ${a.analysisId}: ${err instanceof Error ? err.message : String(err)}`);
@@ -185,6 +216,11 @@ export async function runSignals(opts: { repo: SignalsRepo; config: SignalsConfi
   }
 
   const inserted = await repo.insertSignals(rows);
+  // D121: rows that already existed keep their key, so their cap and soft fields are set here (insert skips them)
+  const softSynced = await repo.syncSoft(rows.slice(0, nAnalyses).map((r) => ({
+    dedupeKey: r.dedupeKey, severity: r.severity, score: r.score,
+    soft: r.payload.soft_label ? { soft_label: String(r.payload.soft_label), soft_reason: String(r.payload.soft_reason), model_severity: Number(r.payload.model_severity) } : null,
+  })));
 
   // D101: retire what the latest analyses of a fully read document no longer yield (a prompt version, R1); bring back what they yield again
   const yielded = new Set(rows.slice(0, nAnalyses).map((r) => r.dedupeKey));
@@ -193,7 +229,13 @@ export async function runSignals(opts: { repo: SignalsRepo; config: SignalsConfi
   const toRestore = storedKeys.filter((k) => k.retired && yielded.has(k.dedupeKey)).map((k) => k.dedupeKey);
   await repo.setRetired(toRetire, new Date());
   await repo.setRetired(toRestore, null);
-  for (const k of toRetire) log(`signals: qual ${k} retired: the latest analysis of its document no longer yields it`);
+  const retiredRules: Record<string, number> = {};
+  for (const k of toRetire) {
+    const why = routineByKey.get(k);
+    const code = why?.match(/^(R-[A-Z])/)?.[1];
+    if (code) retiredRules[code] = (retiredRules[code] ?? 0) + 1;
+    log(`signals: qual ${k} retired: ${why ?? 'the latest analysis of its document no longer yields it'}`);
+  }
 
   // D91: before scoring, one row per fact: the others are marked dup_of it (kept in the table, not scored or shown)
   const stored = await repo.listQual();
@@ -215,5 +257,5 @@ export async function runSignals(opts: { repo: SignalsRepo; config: SignalsConfi
     error: failures.length ? `${failures.length} failed: ${failures.join('; ')}` : null,
   };
   await repo.finishJob(jobRunId, result);
-  return { jobRunId, ...result, inserted, qual: nAnalyses, quant: rows.length - nAnalyses, droppedQual, retired: toRetire.length, unretired: toRestore.length, flaggedDocs: flagged.size, unflaggedDocs: unflagged, merged, mergedStocks, rows };
+  return { jobRunId, ...result, inserted, qual: nAnalyses, quant: rows.length - nAnalyses, droppedQual, retired: toRetire.length, unretired: toRestore.length, retiredRules, softCapped, softSynced, flaggedDocs: flagged.size, unflaggedDocs: unflagged, merged, mergedStocks, rows };
 }

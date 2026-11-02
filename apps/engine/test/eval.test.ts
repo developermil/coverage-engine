@@ -105,6 +105,20 @@ describe('ce eval (B-25)', () => {
     expect([r.tableRows, r.predicted, r.matched, r.evidenceOk]).toEqual([1, 4, 2, 3]);
   });
 
+  it('D118: counts what each label rule removes (labelled true / false); a skipped rule removes nothing', async () => {
+    // a question that the D77 match pairs with the labelled tone_shift (true), and one with no label (false)
+    const asked = sig('tone_shift', 'negative', 3, 'is the slowdown in loan growth worse than in the last quarter?');
+    const ask = sig('capex_cycle', 'positive', 1, 'so will you spend more on branches next year?');
+    const llm = new FakeLLMClient((p) => (p.id === 'results_summary' ? { ...RESULTS_OUT, qual_signals: [...RESULTS_OUT.qual_signals, asked, ask] } : TRANSCRIPT_OUT));
+    const analyses = new MemoryAnalysisRepo();
+    const on = await runEval({ labels: [LABEL_A, LABEL_B], repo, llm, prompts: PROMPTS, analyses, settings: SETTINGS, log: () => {} });
+    expect(on.ruleHits).toEqual({ 'R-Q': { true: 1, false: 1 } });
+    expect([on.predicted, on.matched]).toEqual([4, 2]);
+    const off = await runEval({ labels: [LABEL_A, LABEL_B], repo, llm, prompts: PROMPTS, analyses, settings: SETTINGS, skipRules: new Set(['R-Q']), log: () => {} });
+    expect(off.ruleHits).toEqual({});
+    expect([off.predicted, off.matched]).toEqual([6, 3]);
+  });
+
   it('breaks the scores down per signal type (session-31 step 1)', async () => {
     const r = await runEval({ labels: [LABEL_A, LABEL_B], repo, llm: fake(), prompts: PROMPTS, analyses: new MemoryAnalysisRepo(), settings: SETTINGS, log: () => {} });
     expect(r.perType).toEqual({

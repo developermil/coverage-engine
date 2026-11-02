@@ -223,6 +223,22 @@ model Digest {
   @@map("digest")
 }
 
+// D120: one analyst vote (Y useful / N noise) on one card of a tenant's digest, from a pasted reply email. import_batch =
+// a hash of the reply text: re-importing the same reply adds nothing; another reply is another batch.
+model CardFeedback {
+  id          Int      @id @default(autoincrement())
+  tenant      String
+  digestDate  DateTime @map("digest_date") @db.Date
+  symbol      String
+  vote        String // 'Y' | 'N'
+  rawText     String   @map("raw_text")
+  importBatch String   @map("import_batch")
+  importedAt  DateTime @default(now()) @map("imported_at") @db.Timestamptz
+
+  @@unique([tenant, digestDate, symbol, importBatch])
+  @@map("card_feedback")
+}
+
 // D32: per source and IST day, the newest announcement row seen when that day's market-wide listing last completed.
 model DiscoverMark {
   source      String

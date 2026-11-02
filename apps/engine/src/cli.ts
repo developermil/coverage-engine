@@ -21,10 +21,14 @@ import { ocrAvailable, sweepOcrDeadline, TesseractEngine } from './extract/ocr.t
 import { runOcr } from './stages/ocr.ts';
 import { PrismaOcrRepo } from './stages/prisma-ocr-repo.ts';
 import { PrismaDigestSendRepo, sendDigestOnce } from './digest/send-once.ts';
-import { loadDigestData } from './digest/prisma-repo.ts';
+import { loadDigestData, loadSpend } from './digest/prisma-repo.ts';
+import { digestOutPaths } from './digest/out-paths.ts';
+import { countBacklog } from './analyse/backlog.ts';
 import { digestRow, recordDigest } from './digest/record.ts';
 import type { DigestJSON } from './digest/digest-json.ts';
 import { PrismaScenarioRepo } from './digest/prisma-scenario-repo.ts';
+import { loadPreviousDigests, markRepeats } from './digest/repeats.ts';
+import { feedbackReportFrom, importFeedback, PrismaFeedbackRepo } from './feedback/store.ts';
 import { priceTargetHits, renderScenariosMarkdown, runScenarios, type ScenarioOutput, type ScenarioRunReport, scenarioTargets, withScenarios } from './digest/scenario.ts';
 import { draftLabel, type EvalLabel, labelSheet, mergeDraft,loadEvalLabels, pickFilings, runEval } from './eval/eval.ts';
 import { PrismaEvalRepo } from './eval/prisma-repo.ts';
@@ -33,7 +37,7 @@ import { g0LogRow, runG0 } from './gates/g0.ts';
 import { AnthropicLLMClient } from './llm/anthropic.ts';
 import { AnthropicBatchApi } from './llm/batch.ts';
 import { loadClientPrompt, TENANT_PROMPTS_DIR } from './llm/client-prompt.ts';
-import { loadPromptRegistry } from './llm/prompt.ts';
+import { loadPromptRegistry, promptDocInfo } from './llm/prompt.ts';
 import { figuresFromInrGst, fmtFigures, istDate, PrismaSpendRepo, RunSpendRepo, type SpendRepo } from './llm/spend.ts';
 import { collectBatch, submitBatch } from './stages/analyse-batch.ts';
 import { PrismaBatchRepo } from './stages/prisma-batch-repo.ts';
@@ -124,6 +128,9 @@ const USAGE = `usage (any command takes --db <name>: the same server as DATABASE
   --no-cooldown (discover, run fetch, run xbrl-fetch)  (D66, capped live checks: no D25 cool-down; the first 403 on any exchange
                                                        host stops the run, 0 retries, nothing more sent)
   ce run extract                                      (fetched docs → text pages + needs_ocr; each sha256 parsed once)
+  ce extract --retry-failed                           (D122: failed extractions (no extraction row) again, with the tolerant
+                                                       page-tree rebuild; a truncated download stays failed "re-fetch needed";
+                                                       extraction only: no analysis, no LLM call, no exchange request)
   ce run ocr [--ids <id,..>]                          (D112: local OCR (pdftoppm 300 dpi + tesseract eng) of needs_ocr docs not tried
                                                        yet, newest filing first, ≤ 80 pages / 10 min each; ≥ 50 % pages with text →
                                                        the OCR text becomes the extraction, needs_ocr false; --ids: exactly those)
@@ -149,7 +156,9 @@ const USAGE = `usage (any command takes --db <name>: the same server as DATABASE
   ce run valuation --date <YYYY-MM-DD>                (pe_ttm + market_cap from price_daily and metric)
   ce digest [--date <YYYY-MM-DD>] [--out <file.html>] [--pdf]  (DigestJSON → HTML file, no send; default today IST, data/digests/<date>.html;
                                                        after \`ce tenants sync\`: one per tenant, data/digests/<tenant>/<date>.html;
-                                                       --pdf: also <date>-email.html + <date>.pdf, what serve sends (D111))
+                                                       --pdf: also <date>-email.html + <date>.pdf, what serve sends (D111);
+                                                       --out: only that file (several tenants: <name>-<tenant>.html); a path
+                                                       inside data/digests is refused (D122: never overwrites a serve copy))
   ce tenants sync                                     (B-26: config/tenants.yaml → tenant tables; watchlist ISINs with no stock row listed;
                                                        B-27: the tenant's active client prompts → tenant_prompt)
   ce prompt test --tenant <id> --prompt <id> --last-quarter [--docs <id,..>] [--budget-inr <N>] [--out <file.md>]
@@ -179,7 +188,7 @@ const USAGE = `usage (any command takes --db <name>: the same server as DATABASE
   ce backfill --quarters <N> --dry-run [--since <YYYY-MM-DD>] [--bytes-per-page 3000] [--max-doc-bytes 140000]
                                                       (the NSE-first chain (D35) with requests per stage and the LLM calls and
                                                        D39 worst case ₹ per prompt; 0 requests, 0 LLM calls)
-  ce eval [--model <id>] [--dry-run] [--dir eval/filings]
+  ce eval [--model <id>] [--dry-run] [--skip-rules R-Q,R-G] [--dir eval/filings]
                                                       (B-25: the core prompts on each labelled filing, from the analysis cache when
                                                        (sha, prompt@version, model) is stored, else under budget_inr_daily (D39);
                                                        signal recall / precision (D77 match), evidence-match %, metrics vs XBRL,
@@ -198,6 +207,11 @@ const USAGE = `usage (any command takes --db <name>: the same server as DATABASE
                                                        --max-nse: ≤ n www.nseindia.com requests incl. warm-up, no retry)
   ce doctor                                           (B-18: invariants I1–I7 PASS/FAIL, keys set or not, today's spend; exit 1 on a FAIL;
                                                        no exchange or LLM request)
+  ce feedback import <file> [--tenant t] [--date YYYY-MM-DD]
+                                                      (D120: a pasted reply to "Rate today's cards": lines SYMBOL: Y/N; date from
+                                                       the subject unless --date; unknown symbols / unreadable answers listed, not
+                                                       guessed; the same reply imported twice adds nothing)
+  ce feedback report                                  (D120: Y / N counts per card, per tenant, per signal type; no weights)
   ce shadow-report [--days N]                         (D92: per IST day of the last N (default 2): BSE requests per host and slot vs the
                                                        daily caps, blocks, XBRL ingested, filings found only on BSE; 0 requests)
   ce serve                                            (B-17: node-cron (Asia/Kolkata) → pg-boss jobs: sweep 05:30 = discover → fetch
@@ -230,18 +244,18 @@ const OPTIONS = {
   until: { type: 'string' }, save: { type: 'string' }, from: { type: 'string' }, source: { type: 'string' }, 'include-linked': { type: 'boolean' }, 'include-other': { type: 'boolean' },
   backfill: { type: 'boolean' }, out: { type: 'string' }, quarters: { type: 'string' },
   tenant: { type: 'string' }, prompt: { type: 'string' }, 'last-quarter': { type: 'boolean' }, docs: { type: 'string' }, ids: { type: 'string' }, stocks: { type: 'string' }, quarter: { type: 'string' }, 'max-requests': { type: 'string' }, 'budget-inr': { type: 'string' },
-  'no-cooldown': { type: 'boolean' }, db: { type: 'string' }, 'dry-run': { type: 'boolean' }, 'no-scenarios': { type: 'boolean' }, routing: { type: 'boolean' }, pdf: { type: 'boolean' },
+  'no-cooldown': { type: 'boolean' }, db: { type: 'string' }, 'dry-run': { type: 'boolean' }, 'skip-rules': { type: 'string' }, 'no-scenarios': { type: 'boolean' }, routing: { type: 'boolean' }, pdf: { type: 'boolean' },
   'max-api': { type: 'string' }, 'max-www': { type: 'string' }, 'max-nse': { type: 'string' }, 'nse-results': { type: 'string' }, groups: { type: 'string' },
   days: { type: 'string' }, sample: { type: 'string' }, seed: { type: 'string' },
   model: { type: 'string' }, n: { type: 'string' }, dir: { type: 'string' }, 'bytes-per-page': { type: 'string' }, 'max-doc-bytes': { type: 'string' },
-  batch: { type: 'boolean' }, collect: { type: 'boolean' },
+  batch: { type: 'boolean' }, collect: { type: 'boolean' }, 'retry-failed': { type: 'boolean' },
 } as const;
 
 async function main(argv: string[]): Promise<number> {
   const { positionals, values } = parseArgs({ args: argv, allowPositionals: true, options: OPTIONS });
   const [group, cmd, arg] = positionals;
   if (group === 'nse' && cmd === 'probe') return nseProbe(values.date, values);
-  const groups = ['watchlist', 'run', 'xbrl', 'g0', 'discover', 'nse', 'dedupe', 'digest', 'backfill', 'backfill-history', 'doctor', 'tenants', 'serve', 'prompt', 'scenarios', 'eval', 'audit', 'shadow-report'];
+  const groups = ['watchlist', 'run', 'xbrl', 'g0', 'discover', 'nse', 'dedupe', 'digest', 'backfill', 'backfill-history', 'doctor', 'tenants', 'serve', 'prompt', 'scenarios', 'eval', 'audit', 'shadow-report', 'feedback'];
   const noCmd = ['g0', 'discover', 'dedupe', 'digest', 'backfill', 'backfill-history', 'doctor', 'serve', 'scenarios', 'eval', 'audit', 'shadow-report'];
   if (!groups.includes(group ?? '') || (!noCmd.includes(group!) && !cmd)) {
     console.error(USAGE);
@@ -301,9 +315,9 @@ async function main(argv: string[]): Promise<number> {
         console.log(['www.bseindia.com', 'api.bseindia.com'].map((h) => `${h} requests: ${bseHttp.requests(h)}`).join('; '));
         return r.ok;
       }, true),
-      extract: async () => {
-        const r = await runExtract({ repo: new PrismaExtractRepo(db), extractor: new PdfExtractor(blobs), blobs });
-        console.error(`extract: job_run ${r.jobRunId} ok=${r.ok} to_extract=${r.nIn} extracted=${r.nOut} failed=${r.failed} needs_ocr=${r.needsOcr}`);
+      extract: async (retryFailed = false) => {
+        const r = await runExtract({ repo: new PrismaExtractRepo(db), extractor: new PdfExtractor(blobs), blobs, retryFailed });
+        console.error(`extract: job_run ${r.jobRunId} ok=${r.ok} to_extract=${r.nIn} extracted=${r.nOut} failed=${r.failed} needs_ocr=${r.needsOcr}${retryFailed ? ` retried=${r.retried} recovered=${r.recovered}` : ''}`);
         return (r.nOut ? await dedupe(db) : true) && r.ok; // D91: text links need the extracted text
       },
       /** D112: local OCR of needs_ocr documents; in the sweep it stops at `deadline` (07:15 IST) and the rest waits. */
@@ -346,7 +360,8 @@ async function main(argv: string[]): Promise<number> {
         }
         for (const [p, c] of Object.entries(r.byPrompt)) console.error(`  ${p}: new=${c.new} cached=${c.cached} failed=${c.failed}`);
         console.error(`  prompt files skipped: ${r.skippedPrompts.length}`);
-        console.error(`  cap ₹${cap}${backfill ? ' (backfill)' : ''}; backlog (deferred, budget): ${r.backlog}`);
+        // D122 (1): the same count as the digest footer (analysable types only, no linked copies); the stage's own figure is what this run left
+        console.error(`  cap ₹${cap}${backfill ? ' (backfill)' : ''}; backlog (deferred, budget): ${await countBacklog(db, promptDocInfo(prompts).analysedDocTypes, new Date())}${r.backlog ? ` (this run stopped at the cap with ${r.backlog} left)` : ''}`);
         for (const x of r.skippedPrompts) console.error(`    WARNING: ${x}`);
         return r.ok;
       },
@@ -376,7 +391,7 @@ async function main(argv: string[]): Promise<number> {
       },
       signals: async () => {
         const r = await runSignals({ repo: new PrismaSignalsRepo(db, blobs, new Map(loadPromptRegistry().prompts.map((p) => [p.id, p.version]))), config: loadSignalsConfig() });
-        console.error(`signals: job_run ${r.jobRunId} ok=${r.ok} candidates=${r.nIn} inserted=${r.inserted} qual=${r.qual} quant=${r.quant} qual_dropped=${r.droppedQual} retired=${r.retired} unretired=${r.unretired} merged=${r.merged} stock_mismatch=${r.flaggedDocs} mismatch_cleared=${r.unflaggedDocs}${r.error ? ` error=${r.error}` : ''}`);
+        console.error(`signals: job_run ${r.jobRunId} ok=${r.ok} candidates=${r.nIn} inserted=${r.inserted} qual=${r.qual} quant=${r.quant} qual_dropped=${r.droppedQual} retired=${r.retired}${Object.keys(r.retiredRules).length ? ` (${Object.entries(r.retiredRules).map(([c, n]) => `${c} ${n}`).join(", ")})` : ""} unretired=${r.unretired} merged=${r.merged} stock_mismatch=${r.flaggedDocs} mismatch_cleared=${r.unflaggedDocs}${r.error ? ` error=${r.error}` : ''}`);
         return r.ok;
       },
       digest: async (date?: string, outFile?: string) => (await stage.digestFiles(date, outFile)).ok,
@@ -385,7 +400,11 @@ async function main(argv: string[]): Promise<number> {
         const forDate = date ?? istDate(new Date());
         const now = date ? new Date(`${forDate}T07:30:00+05:30`) : new Date();
         const ds = loadDigestSettings();
-        const { signals, footer } = await loadDigestData(db, { forDate, now, capInr: loadLlmSettings().budget_inr_daily, skippedPrompts: loadPromptRegistry().skipped, staleDays: ds.staleDays, bseCaps: budget?.caps ?? null });
+        const llmSettings = loadLlmSettings();
+        const registry = loadPromptRegistry();
+        const loaded = await loadDigestData(db, { forDate, now, capInr: llmSettings.budget_inr_daily, skippedPrompts: registry.skipped, staleDays: ds.staleDays, bseCaps: budget?.caps ?? null, ...promptDocInfo(registry.prompts), fx: { usdInr: llmSettings.usd_inr, gst: llmSettings.gst } });
+        const { signals } = loaded;
+        let { footer } = loaded;
         // B-26: one digest per synced tenant (only its stocks); none synced → the single digest as before
         const tenantRepo = new PrismaTenantRepo(db);
         const tenants = await tenantRepo.load();
@@ -396,8 +415,11 @@ async function main(argv: string[]): Promise<number> {
         // D67 (3): checklist blocks of stocks without a card follow the tenant's watchlist order (top-50 = market cap)
         const isins = new Map(specs.map((t) => [t.id, readWatchlistIsins(t.watchlistPath)]));
         let digests: { tenantId: string | null; digest: DigestJSON; out: string }[] = tenants.length
-          ? buildTenantDigests({ tenants: tenants.map((t) => ({ ...t, isins: isins.get(t.id) })), stocks: await tenantRepo.stocks(), forDate, now, signals, footer, ...ds, client }).map((d) => ({ ...d, out: `data/digests/${d.tenantId}/${forDate}.html` }))
-          : [{ tenantId: null, digest: buildDigest({ forDate, now, signals, footer, ...ds }), out: outFile ?? `data/digests/${forDate}.html` }];
+          ? buildTenantDigests({ tenants: tenants.map((t) => ({ ...t, isins: isins.get(t.id) })), stocks: await tenantRepo.stocks(), forDate, now, signals, footer, ...ds, client }).map((d) => ({ ...d, out: '' }))
+          : [{ tenantId: null, digest: buildDigest({ forDate, now, signals, footer, ...ds }), out: '' }];
+        // D122 (3): --out writes only there (refused inside the serve dir); without it, the serve paths
+        const outs = digestOutPaths({ tenantIds: digests.map((d) => d.tenantId), forDate, outFile });
+        digests = digests.map((d, i) => ({ ...d, out: outs[i]! }));
         // B-15: bull/base/bear + what to check next for every card's stock (one call per new signal set, shared by tenants)
         const cardSymbols = [...new Set(digests.flatMap((d) => d.digest.cards.map((c) => c.stock.symbol)))];
         const steps = digestSteps({ routing, noScenarios: values['no-scenarios'] === true, cards: cardSymbols.length, hasKey: !!process.env.ANTHROPIC_API_KEY });
@@ -405,7 +427,14 @@ async function main(argv: string[]): Promise<number> {
         else {
           const { bySymbol } = await scenarios(db, signals, now, { symbols: cardSymbols, cardThreshold: ds.cardThreshold, spend: new PrismaSpendRepo(db) });
           digests = digests.map((d) => ({ ...d, digest: withScenarios(d.digest, bySymbol) }));
+          // D122 (4): the spend read again after scenario_writer ran, so the ops footer includes it
+          const spend = await loadSpend(db, forDate);
+          footer = { ...footer, ...spend };
+          digests = digests.map((d) => ({ ...d, digest: { ...d.digest, footer: { ...d.digest.footer, ...spend } } }));
         }
+        // D119: each card new or repeat against its tenant's previous sent digest (a repeat collapses to one line)
+        const prev = await loadPreviousDigests(db, forDate);
+        digests = digests.map((d) => ({ ...d, digest: markRepeats(d.digest, prev.get(d.tenantId ?? '-') ?? null) }));
         let ok = true;
         const emails: (TenantEmail & { digest: DigestJSON })[] = [];
         const stockCount = new Map(tenants.map((t) => [t.id, t.stockIds.length]));
@@ -417,14 +446,14 @@ async function main(argv: string[]): Promise<number> {
             writeFileSync(out, html);
           }
           if (steps.writeFiles && values.pdf) { // D111 preview: what serve would send (short email + PDF), never sent here
-            const e = await composeDigestEmail({ digest, tenantId, stockCount: tenantId ? (stockCount.get(tenantId) ?? 0) : 0, bar: ds.cardThreshold, renderPdf: systemPdf() });
+            const e = await composeDigestEmail({ digest, tenantId, stockCount: tenantId ? (stockCount.get(tenantId) ?? 0) : 0, bar: ds.cardThreshold, renderPdf: systemPdf(), feedbackTo: process.env.SMTP_USER || undefined });
             const base = out.replace(/\.html$/, '');
             writeFileSync(`${base}-email.html`, e.html);
             if (e.attachments[0]) writeFileSync(`${base}.pdf`, e.attachments[0].content);
             console.error(`digest ${forDate}: preview -> ${base}-email.html (${Buffer.byteLength(e.html)} bytes)${e.attachments[0] ? `, ${base}.pdf (${e.attachments[0].content.length} bytes)` : ` (no PDF: ${e.fallback})`}`);
           }
           const width = widthProblems(html);
-          console.error(`digest ${forDate}${tenantId ? ` tenant=${tenantId}` : ''}: cards=${digest.cards.length} checklist_updates=${digest.checklistUpdates?.length ?? 0} overflow=${digest.overflow.length} failed=${footer.failed.length} needs_ocr=${footer.needsOcr.length} backlog=${footer.backlog} width_problems=${width.length} -> ${steps.writeFiles ? out : '(not written, --routing)'}`);
+          console.error(`digest ${forDate}${tenantId ? ` tenant=${tenantId}` : ''}: cards=${digest.cards.length} new=${digest.cards.filter((c) => c.seen === 'new').length} repeat=${digest.cards.filter((c) => c.seen === 'repeat').length} checklist_updates=${digest.checklistUpdates?.length ?? 0} overflow=${digest.overflow.length} failed=${digest.footer.failed.length} needs_ocr=${digest.footer.needsOcr.length} backlog=${digest.footer.backlog} stale=${digest.footer.staleStocks.length} discovered=${digest.footer.discovered} width_problems=${width.length} -> ${steps.writeFiles ? out : '(not written, --routing)'}`);
           for (const w of width) console.error(`  WARNING width: ${w}`);
           ok &&= width.length === 0;
         }
@@ -502,7 +531,7 @@ async function main(argv: string[]): Promise<number> {
           // D111: short email + the full digest as a PDF; a failed or slow (> 60 s) render sends the full HTML email instead
           const emails = async () => {
             const composed = [];
-            for (const e of built.emails) composed.push({ ...e, ...(await composeDigestEmail({ digest: e.digest, tenantId: e.tenantId, stockCount: e.stockCount, bar: loadDigestSettings().cardThreshold, renderPdf: systemPdf() })) });
+            for (const e of built.emails) composed.push({ ...e, ...(await composeDigestEmail({ digest: e.digest, tenantId: e.tenantId, stockCount: e.stockCount, bar: loadDigestSettings().cardThreshold, renderPdf: systemPdf(), feedbackTo: smtp.user })) }); // D120: reply address at render time, never logged
             return routeEmails({ emails: composed, live: loadDeliverySettings().live, smtpUser: smtp.user });
           };
           await sendDigestOnce({ repo: new PrismaDigestSendRepo(db), forDate: date, emails, send: (subject, html, e) => sendEmail(smtp, subject, html, e) });
@@ -537,6 +566,19 @@ async function main(argv: string[]): Promise<number> {
     if (group === 'prompt' && cmd === 'test') return await promptTest(db, blobs, values);
     if (group === 'scenarios') return await scenariosCmd(db, values);
     if (group === 'audit') return await audit(db, await wl.list(), values, over);
+    if (group === 'feedback' && cmd === 'import') {
+      if (!arg) throw new WatchlistError('ce feedback import <file>: the pasted reply text');
+      if (values.date !== undefined && !/^\d{4}-\d{2}-\d{2}$/.test(values.date)) throw new WatchlistError('--date must be YYYY-MM-DD');
+      const r = await importFeedback({ repo: new PrismaFeedbackRepo(db), text: readFileSync(arg, 'utf8'), date: values.date, tenant: values.tenant });
+      console.log(`feedback ${r.date} tenant=${r.tenant}: votes read ${r.votes.length} (Y ${r.votes.filter((v) => v.vote === 'Y').length}, N ${r.votes.filter((v) => v.vote === 'N').length}); rows added ${r.inserted}${r.inserted < r.votes.length ? ` (${r.votes.length - r.inserted} already imported)` : ''}`);
+      for (const l of r.unknown) console.log(`  skipped, unknown symbol: ${l}`);
+      for (const l of r.unreadable) console.log(`  skipped, unreadable answer: ${l}`);
+      return 0;
+    }
+    if (group === 'feedback' && cmd === 'report') {
+      console.log(await feedbackReportFrom(new PrismaFeedbackRepo(db)));
+      return 0;
+    }
     if (group === 'eval' && cmd === 'draft') return await evalDraft(db, blobs, values);
     if (group === 'eval' && !cmd) return await evalCmd(db, blobs, values);
     if (group === 'digest') {
@@ -617,6 +659,8 @@ async function main(argv: string[]): Promise<number> {
     if (group === 'run' && cmd === 'xbrl-fetch' && values.stocks) return await xbrlQuarter(db, values, over);
     if (group === 'run' && cmd === 'xbrl-fetch') return exit(await stage.xbrl());
     if (group === 'run' && cmd === 'extract') return exit(await stage.extract());
+    // D122 (7): failed extractions (no extraction row) go through extract again, tolerant parse included; extraction only, no analysis
+    if (group === 'extract' && values['retry-failed']) return exit(await stage.extract(true));
     if (group === 'run' && cmd === 'links') return exit(await stage.links());
     if (group === 'run' && cmd === 'ocr') return exit(await stage.ocr({ ids: values.ids?.split(',').map((i) => positiveInt(i, '--ids', 0)) }));
     if (group === 'run' && cmd === 'analyse' && values.batch && values.collect) throw new WatchlistError('run analyse: --batch or --collect, not both');
@@ -1127,7 +1171,7 @@ async function scenariosCmd(db: Db, v: { date?: string; stocks?: string; 'budget
   const forDate = v.date ?? istDate(new Date());
   const now = v.date ? new Date(`${forDate}T23:59:00+05:30`) : new Date();
   const ds = loadDigestSettings();
-  const { signals } = await loadDigestData(db, { forDate, now, capInr: loadLlmSettings().budget_inr_daily, skippedPrompts: [], staleDays: ds.staleDays });
+  const { signals } = await loadDigestData(db, { forDate, now, capInr: loadLlmSettings().budget_inr_daily, skippedPrompts: [], staleDays: ds.staleDays, ...promptDocInfo(loadPromptRegistry().prompts) });
   const named = v.stocks?.split(',').map((x) => x.trim()).filter(Boolean);
   for (const m of (named ?? []).filter((s) => !signals.some((x) => x.stock.symbol === s))) console.error(`  ${m}: no stored signal in the 7-day window before ${now.toISOString()}`);
   const symbols = named ?? scenarioTargets(signals, now, { cardThreshold: ds.cardThreshold }).map((t) => t.stock.symbol);
@@ -1147,7 +1191,7 @@ async function scenariosCmd(db: Db, v: { date?: string; stocks?: string; 'budget
 
 
 /** B-25 `ce eval --model X`: scores the labelled filings; prints recall, precision, evidence match, metrics and new ₹. */
-async function evalCmd(db: Db, blobs: LocalBlobStore, v: { model?: string; 'dry-run'?: boolean; dir?: string }): Promise<number> {
+async function evalCmd(db: Db, blobs: LocalBlobStore, v: { model?: string; 'dry-run'?: boolean; 'skip-rules'?: string; dir?: string }): Promise<number> {
   const dir = v.dir ?? EVAL_DIR;
   if (!existsSync(dir)) throw new WatchlistError(`${dir}: no eval labels (run ce eval draft first)`);
   const { labels, errors } = loadEvalLabels(dir);
@@ -1161,7 +1205,7 @@ async function evalCmd(db: Db, blobs: LocalBlobStore, v: { model?: string; 'dry-
     settings: evalSettings, spend: new PrismaSpendRepo(db),
     ...(dryRun && { create: () => Promise.reject(new Error('dry run: no call')) }),
   });
-  const r = await runEval({ labels: labels.map((l) => l.label), repo: new PrismaEvalRepo(db, blobs), llm, prompts: loadPromptRegistry().prompts, analyses: new PrismaAnalysisRepo(db), settings: evalSettings, dryRun });
+  const r = await runEval({ labels: labels.map((l) => l.label), repo: new PrismaEvalRepo(db, blobs), llm, prompts: loadPromptRegistry().prompts, analyses: new PrismaAnalysisRepo(db), settings: evalSettings, dryRun, skipRules: new Set((v['skip-rules'] ?? '').split(',').map((x) => x.trim()).filter(Boolean)) });
   const labelled = r.labels - r.unlabelled;
   console.log(`eval: model ${model}; ${labels.length} file(s) in ${dir}: ${labelled} labelled, ${r.unlabelled} not labelled yet, ${errors.length} invalid`);
   for (const m of r.missing) console.log(`  missing: ${m}`);
@@ -1173,6 +1217,9 @@ async function evalCmd(db: Db, blobs: LocalBlobStore, v: { model?: string; 'dry-
   for (const [type, t] of Object.entries(r.perType).sort(([a], [b]) => a.localeCompare(b))) {
     console.log(`  ${type.padEnd(22)} ${t.expected} / ${t.predicted} / ${t.matched} / ${t.evidenceOk}  recall ${t.expected ? pct(t.matched / t.expected) : '—'}, precision ${t.predicted ? pct(t.matched / t.predicted) : '—'}`);
   }
+  if (v['skip-rules']) console.log(`label rules off (D118): ${v['skip-rules']}`);
+  for (const [code, h] of Object.entries(r.ruleHits).sort(([a], [b]) => a.localeCompare(b))) console.log(`  rule ${code} removed ${h.true + h.false}: labelled true ${h.true}, false ${h.false}`);
+  for (const [type, n] of Object.entries(r.softCapped).sort(([a], [b]) => a.localeCompare(b))) console.log(`  D121 soft-capped ${type}: ${n} of ${r.perType[type]?.predicted ?? 0} predicted`);
   console.log(`metrics within 0.5 % of stored XBRL: ${r.metricsOk}/${r.metricsExpected}`);
   console.log(`new spend ${money(r.newInr)}; llm calls ${r.calls}; analyses cached ${r.cached}${dryRun ? `; to call ${r.toCall}, worst case ${money(r.worstCaseInr)} (dry run, nothing sent)` : ''}`);
   return r.failed.length || errors.length ? 1 : 0;

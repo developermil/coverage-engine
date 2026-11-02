@@ -6,7 +6,7 @@ import { analyseDocument, analysisSchema, docText, type AnalysisRepo } from '../
 import type { LlmSettings } from '../config/settings.ts';
 import { worstCaseInr } from '../llm/spend.ts';
 import { LlmBudgetError, type LLMClient, type PromptSpec } from '../llm/types.ts';
-import { numbersOnlyQuote, QUAL_TYPES, type QualSignal, routineReason, verifyQuotes } from '../signals/qual.ts';
+import { numbersOnlyQuote, QUAL_TYPES, type QualSignal, routineReason, softLabel, verifyQuotes } from '../signals/qual.ts';
 
 /** B-25: the doc types the eval set covers (results, concall transcripts, investor decks). */
 export const EVAL_DOC_TYPES = ['RESULTS', 'TRANSCRIPT', 'INVESTOR_PPT'] as const;
@@ -56,8 +56,7 @@ export function matchSignals(expected: EvalLabel['expected_signals'], predicted:
 }
 
 /** The D77 greedy match, per expected signal: true when it took a prediction. */
-function matchedExpected(expected: EvalLabel['expected_signals'], predicted: QualSignal[]): boolean[] {
-  const used = new Set<number>();
+function matchedExpected(expected: EvalLabel['expected_signals'], predicted: QualSignal[], used = new Set<number>()): boolean[] {
   return expected.map((e) => {
     const i = predicted.findIndex((p, k) => !used.has(k) && p.type === e.type && p.direction === e.polarity && Math.abs(p.evidence_page - e.page) <= PAGE_TOLERANCE);
     if (i >= 0) used.add(i);
@@ -109,6 +108,10 @@ export interface EvalReport {
   perFiling: { stock: string; docType: string; expected: number; predicted: number; matched: number; evidenceOk: number }[];
   /** The same counts per signal type over the scored filings (a matched pair has one type on both sides). */
   perType: Record<string, TypeCounts>;
+  /** D118: predictions each label rule removed, split by whether the D77 match (before the rules) paired them with a labelled signal. */
+  ruleHits: Record<string, { true: number; false: number }>;
+  /** D121: predictions (after the rules) that the signals stage would soft-label and cap at 2, per type; they still count as predicted. */
+  softCapped: Record<string, number>;
 }
 
 interface TypeCounts { expected: number; predicted: number; matched: number; evidenceOk: number }
@@ -131,12 +134,14 @@ export async function runEval(o: {
   analyses: AnalysisRepo;
   settings: LlmSettings;
   dryRun?: boolean;
+  /** D118: rule codes (R-Q …) to turn off, to measure each rule. */
+  skipRules?: ReadonlySet<string>;
   log?: (msg: string) => void;
 }): Promise<EvalReport> {
   const { repo, llm, analyses, log = console.error } = o;
   const r: EvalReport = {
     labels: o.labels.length, unlabelled: 0, missing: [], scored: 0, expected: 0, predicted: 0, matched: 0, evidenceOk: 0, recall: 0, precision: 0, evidenceMatch: 0, tableRows: 0,
-    metricsExpected: 0, metricsOk: 0, calls: 0, cached: 0, toCall: 0, failed: [], deferred: [], newInr: 0, worstCaseInr: 0, perFiling: [], perType: {},
+    metricsExpected: 0, metricsOk: 0, calls: 0, cached: 0, toCall: 0, failed: [], deferred: [], newInr: 0, worstCaseInr: 0, perFiling: [], perType: {}, ruleHits: {}, softCapped: {},
   };
   const bump = (type: string, k: keyof TypeCounts) => {
     const t = (r.perType[type] ??= { expected: 0, predicted: 0, matched: 0, evidenceOk: 0 });
@@ -198,7 +203,14 @@ export async function runEval(o: {
     const raw = predicted.length;
     predicted = predicted.filter((p) => !numbersOnlyQuote(p.evidence_quote)); // D101 R1: the digest never sees these
     r.tableRows += raw - predicted.length;
-    predicted = predicted.filter((p) => !routineReason(p, doc.sector)); // D102 R3 + S43, as the signals stage drops them
+    const truth = new Set<number>();
+    matchedExpected(label.expected_signals, predicted, truth);
+    predicted = predicted.filter((p, i) => {
+      const why = routineReason(p, doc.sector, { skip: o.skipRules }); // D102 R3 + S43 + D118, as the signals stage drops them
+      const code = why?.match(/^R-[A-Z]/)?.[0];
+      if (code) (r.ruleHits[code] ??= { true: 0, false: 0 })[truth.has(i) ? 'true' : 'false']++;
+      return !why;
+    });
     const hits = matchedExpected(label.expected_signals, predicted);
     const kept = verifyQuotes(predicted, doc.textByPage).kept;
     const matched = hits.filter(Boolean).length;
@@ -208,6 +220,7 @@ export async function runEval(o: {
       if (hits[i]) bump(e.type, 'matched');
     });
     for (const p of predicted) bump(p.type, 'predicted');
+    for (const p of predicted) if (softLabel(p.type, p.evidence_quote)) r.softCapped[p.type] = (r.softCapped[p.type] ?? 0) + 1;
     for (const p of kept) bump(p.type, 'evidenceOk');
     r.scored++;
     r.expected += label.expected_signals.length;

@@ -122,6 +122,24 @@ describe('signals stage: rows the latest analysis no longer yields are retired (
     expect(repo.retiredAt.has(repo.rows[0]!.dedupeKey)).toBe(false); // the other document is untouched
   });
 
+  it('D118: a stored new_segment row on a subsidiary amalgamation is retired with its rule code', async () => {
+    const repo = setup();
+    await runSignals({ repo, config: cfg, log: () => {} });
+    const page = 'The Board approved the scheme of amalgamation of ABC Finance Limited, a wholly owned subsidiary, with the Company.';
+    const seg = { type: 'new_segment', direction: 'positive', severity: 3, summary: 's', evidence_page: 1, evidence_quote: page };
+    repo.analyses.push({ analysisId: 40, stockId: 1, docId: 400, docSha256: 'dd', url: 'https://x/m.pdf', output: { qual_signals: [seg] }, pages: [page] });
+    const key = `1:qual:dd:new_segment:${createHash('sha1').update(page.replace(/\s/g, '').toLowerCase()).digest('hex')}`;
+    repo.rows.push({ dedupeKey: key, stockId: 1, ruleId: 'new_segment', kind: 'qual', severity: 3, score: 3, payload: {}, evidence: { doc_id: 400, url: '', page: 1, quote: page } }); // stored before D118
+    repo.detectedAt.set(key, new Date('2026-10-23T00:00:00Z'));
+    const logs: string[] = [];
+    const r = await runSignals({ repo, config: cfg, log: (m) => logs.push(m) });
+    expect(repo.retiredAt.has(key)).toBe(true);
+    expect(r.retiredRules).toEqual({ 'R-N': 1 });
+    expect(logs).toContain(`signals: qual ${key} retired: R-N: new_segment is a subsidiary merger`);
+    expect(logs).toContain('signals: analysis 40: qual new_segment p.1 dropped: R-N: new_segment is a subsidiary merger');
+    expect(repo.retiredAt.has(repo.rows[0]!.dedupeKey)).toBe(false); // the other document is untouched
+  });
+
   it('a document whose analysis could not be read keeps its rows', async () => {
     const repo = setup();
     await runSignals({ repo, config: cfg, log: () => {} });

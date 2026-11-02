@@ -8,10 +8,11 @@ const migrationsDir = new URL('../prisma/migrations/', import.meta.url);
 
 // 04-spec §3, plus the §8 tenant tables (B-26).
 const SPEC_TABLES = [
-  'analysis', 'bse_request', 'digest', 'discover_mark', 'document', 'extraction', 'job_lock', 'job_run', // discover_mark: D32; job_lock: D36; bse_request: D92
+  'analysis', 'bse_request', 'card_feedback', 'digest', 'discover_mark', 'document', 'extraction', 'job_lock', 'job_run', // discover_mark: D32; job_lock: D36; bse_request: D92
   'llm_batch', 'llm_batch_item', // D81: Message Batches API submissions
   'llm_spend_daily', 'metric', 'price_daily', 'scenario', 'signal', 'stock', // scenario: B-15 cache (D71)
   'tenant', 'tenant_prompt', 'tenant_watchlist',
+  // card_feedback: D120 analyst votes from reply emails
 ];
 
 const migrationSql = () =>
@@ -55,7 +56,7 @@ function netStatements(sql: string): string[] {
 }
 
 describe('database schema (B-01)', () => {
-  it('migrations create exactly the 12 §3 tables + scenario (D71) + 3 §8 tenant tables + 2 batch tables (D81) + the BSE budget ledger (D92)', () => {
+  it('migrations create exactly the 12 §3 tables + scenario (D71) + 3 §8 tenant tables + 2 batch tables (D81) + the BSE budget ledger (D92) + card_feedback (D120)', () => {
     const created = [...migrationSql().matchAll(/CREATE TABLE "(\w+)"/g)].map((m) => m[1]);
     expect(created.sort()).toEqual(SPEC_TABLES);
   });

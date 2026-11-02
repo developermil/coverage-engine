@@ -12,7 +12,7 @@ import { loadDigestSettings, loadLlmSettings } from '../src/config/settings.ts';
 import { renderEmailHtml, widthProblems } from '../src/digest/email.ts';
 import { loadDigestData } from '../src/digest/prisma-repo.ts';
 import { loadClientPrompt, TENANT_PROMPTS_DIR } from '../src/llm/client-prompt.ts';
-import { loadPromptRegistry } from '../src/llm/prompt.ts';
+import { loadPromptRegistry, promptDocInfo } from '../src/llm/prompt.ts';
 import { PrismaTenantRepo } from '../src/tenants/prisma-repo.ts';
 import { buildTenantDigests, loadTenants, readWatchlistIsins, resolveTenants } from '../src/tenants/tenants.ts';
 
@@ -30,7 +30,7 @@ try {
   const now = new Date(`${forDate}T07:30:00+05:30`);
   const ds = loadDigestSettings();
   const { prompts, skipped } = loadPromptRegistry();
-  const { signals, footer } = await loadDigestData(db, { forDate, now, capInr: loadLlmSettings().budget_inr_daily, skippedPrompts: skipped, staleDays: ds.staleDays });
+  const { signals, footer } = await loadDigestData(db, { forDate, now, capInr: loadLlmSettings().budget_inr_daily, skippedPrompts: skipped, staleDays: ds.staleDays, ...promptDocInfo(loadPromptRegistry().prompts) });
   const tenantRepo = new PrismaTenantRepo(db);
   const stocks = await tenantRepo.stocks();
   const spec = loadTenants().find((t) => t.id === v.tenant);

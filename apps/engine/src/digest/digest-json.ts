@@ -18,6 +18,8 @@ const Signal = z.strictObject({
   detectedAt: z.string(), // ISO
   filedAt: z.string().optional(), // ISO, the document's exchange filing time (D104)
   filings: z.number().int().min(2).optional(), // D91: the same fact merged from this many filings
+  soft: z.enum(['Outlook', 'Mgmt comment']).optional(), // D121: shown instead of the type's label; severity already capped at 2
+  pagesAnalysed: z.strictObject({ sent: z.number().int().positive(), of: z.number().int().positive() }).optional(), // D122 (5): the prompt read pages 1-sent of a longer document
 });
 
 /**
@@ -47,6 +49,7 @@ export const ClientCardSection = z.strictObject({
   })),
   facts: z.array(z.strictObject({ label: z.string(), value: z.string(), page: z.number().int().positive(), quote: z.string() })), // D52: display only
   pagesSent: z.number().int().nonnegative().optional(), // D66: pages the prompt read ("Stage 3 not found in N pages")
+  pagesAnalysed: z.strictObject({ sent: z.number().int().positive(), of: z.number().int().positive() }).optional(), // D122 (5): the client prompt read pages 1-sent of a longer document
   flags: z.array(z.strictObject({ flag: z.string(), page: z.number().int().positive(), quote: z.string() })),
   counts: z.strictObject({ answered: z.number().int(), notAddressed: z.number().int(), quoteFailed: z.number().int() }),
   droppedFacts: z.number().int().nonnegative(),
@@ -62,6 +65,10 @@ const Card = z.strictObject({
   scenarios: z.strictObject({ bull: Scenario, base: Scenario, bear: Scenario }).nullable(), // null: not generated (no LLM, budget, or invalid output)
   whatToCheck: z.array(z.string()).max(3),
   client: z.array(ClientCardSection).optional(), // B-27: the tenant's client layer; absent for tenants without one
+  // D119: new = a scoring signal filed since the tenant's previous sent digest, or the score rose; repeat = collapsed to one
+  // line. Absent = not classified (every card full, no tag). firstShown: the date this card's current run began (null: unknown).
+  seen: z.enum(['new', 'repeat']).optional(),
+  firstShown: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).nullable().optional(),
 });
 
 const Doc = z.strictObject({ label: z.string(), url: z.string() });
@@ -69,11 +76,14 @@ const Doc = z.strictObject({ label: z.string(), url: z.string() });
 /** R12: always present. */
 export const DigestFooter = z.strictObject({
   discovered: z.number().int().nonnegative(), // documents discovered in the last 24 h
+  discoveredBySymbol: z.record(z.string(), z.number().int().nonnegative()).optional(), // D122 (2): the same by stock; a tenant footer sums its own and drops this
   analysed: z.number().int().nonnegative(), // documents with a new analysis in the last 24 h
   failed: z.array(Doc.extend({ error: z.string() })), // every document with status failed
   needsOcr: z.array(Doc), // every document with needs_ocr = true (scanned, not analysed in MVP)
   sourcesUnreachable: z.array(z.string()), // failed stage runs in the last 24 h, `<stage>: <error>`
-  spendInr: z.number().nonnegative(),
+  spendInr: z.number().nonnegative(), // the IST day's llm_spend_daily, incl GST (D122 (4): read after scenario_writer ran)
+  scenarioInr: z.number().nonnegative().optional(), // D122 (4): the scenario_writer part of spendInr
+  fx: z.strictObject({ usdInr: z.number().positive(), gst: z.number().min(0).max(1) }).optional(), // D122 (4): the basis the ₹ are shown at
   capInr: z.number().positive(),
   staleDays: z.number().int().positive(),
   staleStocks: z.array(z.strictObject({ symbol: z.string(), lastPeriodEnd: z.string().nullable() })),
@@ -91,7 +101,7 @@ export const DigestJSON = z.strictObject({
   version: z.literal(1),
   forDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
   cards: z.array(Card),
-  overflow: z.array(z.strictObject({ stock: Stock, score: z.number(), top: z.string() })),
+  overflow: z.array(z.strictObject({ stock: Stock, score: z.number(), top: z.string(), soft: z.enum(['Outlook', 'Mgmt comment']).optional() })), // D121: the top signal's soft label
   // D67 (3): the owning tenant's checklist on stocks without a card (a card shows its own), in watchlist order
   checklistUpdates: z.array(z.strictObject({ symbol: z.string(), sections: z.array(ClientCardSection).min(1) })).optional(),
   footer: DigestFooter,
