@@ -21,7 +21,9 @@ import { ocrAvailable, sweepOcrDeadline, TesseractEngine } from './extract/ocr.t
 import { runOcr } from './stages/ocr.ts';
 import { PrismaOcrRepo } from './stages/prisma-ocr-repo.ts';
 import { PrismaDigestSendRepo, sendDigestOnce } from './digest/send-once.ts';
-import { loadDigestData } from './digest/prisma-repo.ts';
+import { loadDigestData, loadSpend } from './digest/prisma-repo.ts';
+import { digestOutPaths } from './digest/out-paths.ts';
+import { countBacklog } from './analyse/backlog.ts';
 import { digestRow, recordDigest } from './digest/record.ts';
 import type { DigestJSON } from './digest/digest-json.ts';
 import { PrismaScenarioRepo } from './digest/prisma-scenario-repo.ts';
@@ -35,7 +37,7 @@ import { g0LogRow, runG0 } from './gates/g0.ts';
 import { AnthropicLLMClient } from './llm/anthropic.ts';
 import { AnthropicBatchApi } from './llm/batch.ts';
 import { loadClientPrompt, TENANT_PROMPTS_DIR } from './llm/client-prompt.ts';
-import { loadPromptRegistry } from './llm/prompt.ts';
+import { loadPromptRegistry, promptDocInfo } from './llm/prompt.ts';
 import { figuresFromInrGst, fmtFigures, istDate, PrismaSpendRepo, RunSpendRepo, type SpendRepo } from './llm/spend.ts';
 import { collectBatch, submitBatch } from './stages/analyse-batch.ts';
 import { PrismaBatchRepo } from './stages/prisma-batch-repo.ts';
@@ -126,6 +128,9 @@ const USAGE = `usage (any command takes --db <name>: the same server as DATABASE
   --no-cooldown (discover, run fetch, run xbrl-fetch)  (D66, capped live checks: no D25 cool-down; the first 403 on any exchange
                                                        host stops the run, 0 retries, nothing more sent)
   ce run extract                                      (fetched docs → text pages + needs_ocr; each sha256 parsed once)
+  ce extract --retry-failed                           (D122: failed extractions (no extraction row) again, with the tolerant
+                                                       page-tree rebuild; a truncated download stays failed "re-fetch needed";
+                                                       extraction only: no analysis, no LLM call, no exchange request)
   ce run ocr [--ids <id,..>]                          (D112: local OCR (pdftoppm 300 dpi + tesseract eng) of needs_ocr docs not tried
                                                        yet, newest filing first, ≤ 80 pages / 10 min each; ≥ 50 % pages with text →
                                                        the OCR text becomes the extraction, needs_ocr false; --ids: exactly those)
@@ -151,7 +156,9 @@ const USAGE = `usage (any command takes --db <name>: the same server as DATABASE
   ce run valuation --date <YYYY-MM-DD>                (pe_ttm + market_cap from price_daily and metric)
   ce digest [--date <YYYY-MM-DD>] [--out <file.html>] [--pdf]  (DigestJSON → HTML file, no send; default today IST, data/digests/<date>.html;
                                                        after \`ce tenants sync\`: one per tenant, data/digests/<tenant>/<date>.html;
-                                                       --pdf: also <date>-email.html + <date>.pdf, what serve sends (D111))
+                                                       --pdf: also <date>-email.html + <date>.pdf, what serve sends (D111);
+                                                       --out: only that file (several tenants: <name>-<tenant>.html); a path
+                                                       inside data/digests is refused (D122: never overwrites a serve copy))
   ce tenants sync                                     (B-26: config/tenants.yaml → tenant tables; watchlist ISINs with no stock row listed;
                                                        B-27: the tenant's active client prompts → tenant_prompt)
   ce prompt test --tenant <id> --prompt <id> --last-quarter [--docs <id,..>] [--budget-inr <N>] [--out <file.md>]
@@ -241,7 +248,7 @@ const OPTIONS = {
   'max-api': { type: 'string' }, 'max-www': { type: 'string' }, 'max-nse': { type: 'string' }, 'nse-results': { type: 'string' }, groups: { type: 'string' },
   days: { type: 'string' }, sample: { type: 'string' }, seed: { type: 'string' },
   model: { type: 'string' }, n: { type: 'string' }, dir: { type: 'string' }, 'bytes-per-page': { type: 'string' }, 'max-doc-bytes': { type: 'string' },
-  batch: { type: 'boolean' }, collect: { type: 'boolean' },
+  batch: { type: 'boolean' }, collect: { type: 'boolean' }, 'retry-failed': { type: 'boolean' },
 } as const;
 
 async function main(argv: string[]): Promise<number> {
@@ -308,9 +315,9 @@ async function main(argv: string[]): Promise<number> {
         console.log(['www.bseindia.com', 'api.bseindia.com'].map((h) => `${h} requests: ${bseHttp.requests(h)}`).join('; '));
         return r.ok;
       }, true),
-      extract: async () => {
-        const r = await runExtract({ repo: new PrismaExtractRepo(db), extractor: new PdfExtractor(blobs), blobs });
-        console.error(`extract: job_run ${r.jobRunId} ok=${r.ok} to_extract=${r.nIn} extracted=${r.nOut} failed=${r.failed} needs_ocr=${r.needsOcr}`);
+      extract: async (retryFailed = false) => {
+        const r = await runExtract({ repo: new PrismaExtractRepo(db), extractor: new PdfExtractor(blobs), blobs, retryFailed });
+        console.error(`extract: job_run ${r.jobRunId} ok=${r.ok} to_extract=${r.nIn} extracted=${r.nOut} failed=${r.failed} needs_ocr=${r.needsOcr}${retryFailed ? ` retried=${r.retried} recovered=${r.recovered}` : ''}`);
         return (r.nOut ? await dedupe(db) : true) && r.ok; // D91: text links need the extracted text
       },
       /** D112: local OCR of needs_ocr documents; in the sweep it stops at `deadline` (07:15 IST) and the rest waits. */
@@ -353,7 +360,8 @@ async function main(argv: string[]): Promise<number> {
         }
         for (const [p, c] of Object.entries(r.byPrompt)) console.error(`  ${p}: new=${c.new} cached=${c.cached} failed=${c.failed}`);
         console.error(`  prompt files skipped: ${r.skippedPrompts.length}`);
-        console.error(`  cap ₹${cap}${backfill ? ' (backfill)' : ''}; backlog (deferred, budget): ${r.backlog}`);
+        // D122 (1): the same count as the digest footer (analysable types only, no linked copies); the stage's own figure is what this run left
+        console.error(`  cap ₹${cap}${backfill ? ' (backfill)' : ''}; backlog (deferred, budget): ${await countBacklog(db, promptDocInfo(prompts).analysedDocTypes, new Date())}${r.backlog ? ` (this run stopped at the cap with ${r.backlog} left)` : ''}`);
         for (const x of r.skippedPrompts) console.error(`    WARNING: ${x}`);
         return r.ok;
       },
@@ -392,7 +400,11 @@ async function main(argv: string[]): Promise<number> {
         const forDate = date ?? istDate(new Date());
         const now = date ? new Date(`${forDate}T07:30:00+05:30`) : new Date();
         const ds = loadDigestSettings();
-        const { signals, footer } = await loadDigestData(db, { forDate, now, capInr: loadLlmSettings().budget_inr_daily, skippedPrompts: loadPromptRegistry().skipped, staleDays: ds.staleDays, bseCaps: budget?.caps ?? null });
+        const llmSettings = loadLlmSettings();
+        const registry = loadPromptRegistry();
+        const loaded = await loadDigestData(db, { forDate, now, capInr: llmSettings.budget_inr_daily, skippedPrompts: registry.skipped, staleDays: ds.staleDays, bseCaps: budget?.caps ?? null, ...promptDocInfo(registry.prompts), fx: { usdInr: llmSettings.usd_inr, gst: llmSettings.gst } });
+        const { signals } = loaded;
+        let { footer } = loaded;
         // B-26: one digest per synced tenant (only its stocks); none synced → the single digest as before
         const tenantRepo = new PrismaTenantRepo(db);
         const tenants = await tenantRepo.load();
@@ -403,8 +415,11 @@ async function main(argv: string[]): Promise<number> {
         // D67 (3): checklist blocks of stocks without a card follow the tenant's watchlist order (top-50 = market cap)
         const isins = new Map(specs.map((t) => [t.id, readWatchlistIsins(t.watchlistPath)]));
         let digests: { tenantId: string | null; digest: DigestJSON; out: string }[] = tenants.length
-          ? buildTenantDigests({ tenants: tenants.map((t) => ({ ...t, isins: isins.get(t.id) })), stocks: await tenantRepo.stocks(), forDate, now, signals, footer, ...ds, client }).map((d) => ({ ...d, out: `data/digests/${d.tenantId}/${forDate}.html` }))
-          : [{ tenantId: null, digest: buildDigest({ forDate, now, signals, footer, ...ds }), out: outFile ?? `data/digests/${forDate}.html` }];
+          ? buildTenantDigests({ tenants: tenants.map((t) => ({ ...t, isins: isins.get(t.id) })), stocks: await tenantRepo.stocks(), forDate, now, signals, footer, ...ds, client }).map((d) => ({ ...d, out: '' }))
+          : [{ tenantId: null, digest: buildDigest({ forDate, now, signals, footer, ...ds }), out: '' }];
+        // D122 (3): --out writes only there (refused inside the serve dir); without it, the serve paths
+        const outs = digestOutPaths({ tenantIds: digests.map((d) => d.tenantId), forDate, outFile });
+        digests = digests.map((d, i) => ({ ...d, out: outs[i]! }));
         // B-15: bull/base/bear + what to check next for every card's stock (one call per new signal set, shared by tenants)
         const cardSymbols = [...new Set(digests.flatMap((d) => d.digest.cards.map((c) => c.stock.symbol)))];
         const steps = digestSteps({ routing, noScenarios: values['no-scenarios'] === true, cards: cardSymbols.length, hasKey: !!process.env.ANTHROPIC_API_KEY });
@@ -412,6 +427,10 @@ async function main(argv: string[]): Promise<number> {
         else {
           const { bySymbol } = await scenarios(db, signals, now, { symbols: cardSymbols, cardThreshold: ds.cardThreshold, spend: new PrismaSpendRepo(db) });
           digests = digests.map((d) => ({ ...d, digest: withScenarios(d.digest, bySymbol) }));
+          // D122 (4): the spend read again after scenario_writer ran, so the ops footer includes it
+          const spend = await loadSpend(db, forDate);
+          footer = { ...footer, ...spend };
+          digests = digests.map((d) => ({ ...d, digest: { ...d.digest, footer: { ...d.digest.footer, ...spend } } }));
         }
         // D119: each card new or repeat against its tenant's previous sent digest (a repeat collapses to one line)
         const prev = await loadPreviousDigests(db, forDate);
@@ -434,7 +453,7 @@ async function main(argv: string[]): Promise<number> {
             console.error(`digest ${forDate}: preview -> ${base}-email.html (${Buffer.byteLength(e.html)} bytes)${e.attachments[0] ? `, ${base}.pdf (${e.attachments[0].content.length} bytes)` : ` (no PDF: ${e.fallback})`}`);
           }
           const width = widthProblems(html);
-          console.error(`digest ${forDate}${tenantId ? ` tenant=${tenantId}` : ''}: cards=${digest.cards.length} new=${digest.cards.filter((c) => c.seen === 'new').length} repeat=${digest.cards.filter((c) => c.seen === 'repeat').length} checklist_updates=${digest.checklistUpdates?.length ?? 0} overflow=${digest.overflow.length} failed=${footer.failed.length} needs_ocr=${footer.needsOcr.length} backlog=${footer.backlog} width_problems=${width.length} -> ${steps.writeFiles ? out : '(not written, --routing)'}`);
+          console.error(`digest ${forDate}${tenantId ? ` tenant=${tenantId}` : ''}: cards=${digest.cards.length} new=${digest.cards.filter((c) => c.seen === 'new').length} repeat=${digest.cards.filter((c) => c.seen === 'repeat').length} checklist_updates=${digest.checklistUpdates?.length ?? 0} overflow=${digest.overflow.length} failed=${digest.footer.failed.length} needs_ocr=${digest.footer.needsOcr.length} backlog=${digest.footer.backlog} stale=${digest.footer.staleStocks.length} discovered=${digest.footer.discovered} width_problems=${width.length} -> ${steps.writeFiles ? out : '(not written, --routing)'}`);
           for (const w of width) console.error(`  WARNING width: ${w}`);
           ok &&= width.length === 0;
         }
@@ -640,6 +659,8 @@ async function main(argv: string[]): Promise<number> {
     if (group === 'run' && cmd === 'xbrl-fetch' && values.stocks) return await xbrlQuarter(db, values, over);
     if (group === 'run' && cmd === 'xbrl-fetch') return exit(await stage.xbrl());
     if (group === 'run' && cmd === 'extract') return exit(await stage.extract());
+    // D122 (7): failed extractions (no extraction row) go through extract again, tolerant parse included; extraction only, no analysis
+    if (group === 'extract' && values['retry-failed']) return exit(await stage.extract(true));
     if (group === 'run' && cmd === 'links') return exit(await stage.links());
     if (group === 'run' && cmd === 'ocr') return exit(await stage.ocr({ ids: values.ids?.split(',').map((i) => positiveInt(i, '--ids', 0)) }));
     if (group === 'run' && cmd === 'analyse' && values.batch && values.collect) throw new WatchlistError('run analyse: --batch or --collect, not both');
@@ -1150,7 +1171,7 @@ async function scenariosCmd(db: Db, v: { date?: string; stocks?: string; 'budget
   const forDate = v.date ?? istDate(new Date());
   const now = v.date ? new Date(`${forDate}T23:59:00+05:30`) : new Date();
   const ds = loadDigestSettings();
-  const { signals } = await loadDigestData(db, { forDate, now, capInr: loadLlmSettings().budget_inr_daily, skippedPrompts: [], staleDays: ds.staleDays });
+  const { signals } = await loadDigestData(db, { forDate, now, capInr: loadLlmSettings().budget_inr_daily, skippedPrompts: [], staleDays: ds.staleDays, ...promptDocInfo(loadPromptRegistry().prompts) });
   const named = v.stocks?.split(',').map((x) => x.trim()).filter(Boolean);
   for (const m of (named ?? []).filter((s) => !signals.some((x) => x.stock.symbol === s))) console.error(`  ${m}: no stored signal in the 7-day window before ${now.toISOString()}`);
   const symbols = named ?? scenarioTargets(signals, now, { cardThreshold: ds.cardThreshold }).map((t) => t.stock.symbol);

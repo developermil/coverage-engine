@@ -1,4 +1,4 @@
-import { extractText } from 'unpdf';
+import { extractText, getDocumentProxy } from 'unpdf';
 import type { BlobStore } from '../blob/types.ts';
 import type { DocType } from '../sources/types.ts';
 
@@ -22,6 +22,8 @@ export interface Extraction {
   lowTextPages: number[];
   /** Share of pages with a usable text layer. */
   confidence: number;
+  /** D122 (7): set when pdf.js could not open the file and its pages were read from a rebuilt page tree (order = file order). */
+  recovery?: { method: 'page-tree-rebuild'; pages: number };
 }
 
 export interface Extractor {
@@ -60,8 +62,66 @@ export function splitArSections(pages: string[]): ArSections {
   return out;
 }
 
+/** D122 (7): a download cut short: no `%%EOF` in the last 1 KiB (a linearized file's first-page `%%EOF` does not count). */
+export function isTruncatedPdf(bytes: Uint8Array): boolean {
+  return !Buffer.from(bytes.subarray(Math.max(0, bytes.length - 1024))).toString('latin1').includes('%%EOF');
+}
+
+/** The page objects (`N G obj << … /Type /Page … >>`) found by scanning the bytes, in file order, each object once. */
+function pageObjects(s: string): string[] {
+  const seen = new Set<string>();
+  for (const m of s.matchAll(/(\d+)\s+(\d+)\s+obj\b/g)) {
+    const end = s.indexOf('endobj', m.index);
+    const body = s.slice(m.index + m[0].length, end < 0 ? Math.min(s.length, m.index + 20_000) : end);
+    if (/^\s*<</.test(body) && /\/Type\s*\/Page(?![s\w])/.test(body)) seen.add(`${m[1]} ${m[2]} R`);
+  }
+  return [...seen];
+}
+
+/**
+ * D122 (7): pdf.js gives up on a file whose trailer / Root / page tree is broken ("Invalid Root reference", "Invalid PDF
+ * structure"). This appends a new page tree (every page object found, in file order), a catalog and a trailer, and lets
+ * pdf.js rebuild the xref; each page that still fails reads as empty. Null when no page object is found or pdf.js still fails.
+ */
+export async function readRebuilt(bytes: Uint8Array): Promise<string[] | null> {
+  const s = Buffer.from(bytes).toString('latin1');
+  const kids = pageObjects(s);
+  if (!kids.length) return null;
+  const top = Math.max(0, ...[...s.matchAll(/(\d+)\s+\d+\s+obj\b/g)].map((m) => Number(m[1])));
+  const tail = [
+    '', `${top + 1} 0 obj`, `<</Type/Pages/Count ${kids.length}/Kids[${kids.join(' ')}]>>`, 'endobj',
+    `${top + 2} 0 obj`, `<</Type/Catalog/Pages ${top + 1} 0 R>>`, 'endobj', 'trailer', `<</Size ${top + 3}/Root ${top + 2} 0 R>>`, '%%EOF', '',
+  ].join('\n');
+  try {
+    const pdf = await getDocumentProxy(new Uint8Array(Buffer.concat([Buffer.from(bytes), Buffer.from(tail, 'latin1')])));
+    const out: string[] = [];
+    for (let i = 1; i <= pdf.numPages; i++) {
+      // the same join as unpdf's extractText
+      out.push(await pdf.getPage(i).then((p) => p.getTextContent()).then((c) => c.items.flatMap((x) => ('str' in x ? [x.str + (x.hasEOL ? '\n' : '')] : [])).join(''), () => ''));
+    }
+    return out;
+  } catch {
+    return null;
+  }
+}
+
+/** pdf.js first; on a structure error the rebuilt page tree (D122 (7)); a truncated download fails with that reason. */
+async function readPages(bytes: Uint8Array): Promise<{ text: string[]; recovery?: Extraction['recovery'] }> {
+  try {
+    return { text: (await extractText(new Uint8Array(bytes), { mergePages: false })).text }; // copy: pdf.js may detach the buffer
+  } catch (err) {
+    if (isTruncatedPdf(bytes)) {
+      const readable = (await readRebuilt(bytes))?.filter((t) => t.replace(/\s/g, '').length > 0).length ?? 0;
+      throw new Error(`truncated download: ${bytes.length} bytes, no %%EOF at the end; ${readable} page object(s) readable; re-fetch needed`, { cause: err });
+    }
+    const text = await readRebuilt(bytes);
+    if (!text) throw err;
+    return { text, recovery: { method: 'page-tree-rebuild', pages: text.length } };
+  }
+}
+
 export async function extractPdf(bytes: Uint8Array, docType: DocType): Promise<Extraction> {
-  const { text } = await extractText(new Uint8Array(bytes), { mergePages: false }); // copy: pdf.js may detach the buffer
+  const { text, recovery } = await readPages(bytes);
   const lowTextPages = text.flatMap((t, i) => (t.replace(/\s/g, '').length < LOW_TEXT_CHARS ? [i + 1] : []));
   return {
     textByPage: text,
@@ -71,6 +131,7 @@ export async function extractPdf(bytes: Uint8Array, docType: DocType): Promise<E
     ocrUsed: false,
     lowTextPages,
     confidence: text.length ? (text.length - lowTextPages.length) / text.length : 0,
+    ...(recovery && { recovery }),
   };
 }
 

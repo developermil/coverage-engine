@@ -25,21 +25,29 @@ export interface ExtractRepo extends JobLog {
   /** Upserts the extraction row and sets fetched → extracted. */
   markExtracted(id: number, row: ExtractedRow): Promise<void>;
   markFailed(id: number, error: string): Promise<void>;
+  /** D122 (7): `failed` documents with a blob and no extraction row (failed in extract, not in analyse) → `fetched`; their ids. */
+  resetFailed(): Promise<number[]>;
 }
 
 export interface ExtractReport extends StageReport {
   failed: number;
   needsOcr: number;
+  /** D122 (7): with retryFailed, the failed extractions tried again, and how many of them are extracted now. */
+  retried: number;
+  recovered: number;
 }
 
 /**
  * §2 Extract (B-16b, lifted out of demo.ts): fetched → extracted | failed. Each sha256 is parsed once per run (D21); the
  * pages are stored as a JSON blob (`text_ref`). A needs_ocr document (D22) is still `extracted`: analyse skips it, the digest footer lists it.
  */
-export async function runExtract(opts: { repo: ExtractRepo; extractor: Extractor; blobs: BlobStore; log?: (msg: string) => void }): Promise<ExtractReport> {
+export async function runExtract(opts: { repo: ExtractRepo; extractor: Extractor; blobs: BlobStore; retryFailed?: boolean; log?: (msg: string) => void }): Promise<ExtractReport> {
   const { repo, extractor, blobs, log = console.error } = opts;
   const jobRunId = await repo.startJob('extract');
-  const docs = await repo.listToExtract();
+  // D122 (7): `ce extract --retry-failed` runs only the documents whose extraction failed (extraction only: no analysis)
+  const retry = opts.retryFailed ? new Set(await repo.resetFailed()) : null;
+  const docs = (await repo.listToExtract()).filter((d) => !retry || retry.has(d.id));
+  let recovered = 0;
   const bySha = new Map<string, { ex: Extraction; textRef: string }>();
   let nOut = 0;
   let needsOcr = 0;
@@ -56,6 +64,8 @@ export async function runExtract(opts: { repo: ExtractRepo; extractor: Extractor
       const { ex, textRef } = hit;
       await repo.markExtracted(doc.id, { textRef, sections: ex.sections, needsOcr: ex.needsOcr, confidence: ex.confidence, pages: ex.textByPage.length });
       nOut++;
+      if (retry) recovered++;
+      if (ex.recovery) log(`extract: #${doc.id}: read by ${ex.recovery.method} (${ex.recovery.pages} page(s); page order = order in the file)`);
       if (ex.needsOcr) needsOcr++;
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err);
@@ -71,5 +81,5 @@ export async function runExtract(opts: { repo: ExtractRepo; extractor: Extractor
     error: failures.length ? `${failures.length} failed: ${failures.join('; ')}` : null,
   };
   await repo.finishJob(jobRunId, result);
-  return { jobRunId, ...result, failed: failures.length, needsOcr };
+  return { jobRunId, ...result, failed: failures.length, needsOcr, retried: retry?.size ?? 0, recovered };
 }

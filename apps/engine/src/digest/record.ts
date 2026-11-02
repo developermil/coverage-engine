@@ -11,7 +11,7 @@ export function digestRow(digests: { tenantId: string | null; digest: DigestJSON
     footer: {
       // D119 / D120: `list` = each card's symbol, score, first-shown date and scoring signal types (the next day's repeat check, feedback import)
       tenants: Object.fromEntries(digests.map((d) => [d.tenantId ?? '-', {
-        cards: d.digest.cards.length, checklistUpdates: d.digest.checklistUpdates?.length ?? 0, overflow: d.digest.overflow.length,
+        cards: d.digest.cards.length, staleStocks: d.digest.footer.staleStocks.length, discovered: d.digest.footer.discovered, checklistUpdates: d.digest.checklistUpdates?.length ?? 0, overflow: d.digest.overflow.length,
         list: d.digest.cards.map((c) => ({ symbol: c.stock.symbol, score: c.score, firstShown: c.firstShown ?? null, types: scoringSignals(c).map((s) => s.ruleId) })),
       }])),
       discovered: footer.discovered,
@@ -20,7 +20,8 @@ export function digestRow(digests: { tenantId: string | null; digest: DigestJSON
       needsOcr: footer.needsOcr.length,
       linkOnly: footer.linkOnly?.length ?? 0,
       sourcesUnreachable: footer.sourcesUnreachable.length,
-      staleStocks: footer.staleStocks.length,
+      // D122 (6): with tenants, the stocks stale on some tenant's watchlist (what readers see); without, the loader's list
+      staleStocks: digests.some((d) => d.tenantId) ? new Set(digests.flatMap((d) => d.digest.footer.staleStocks.map((s) => s.symbol))).size : footer.staleStocks.length,
       backlog: footer.backlog,
       spendInr: footer.spendInr,
       capInr: footer.capInr,

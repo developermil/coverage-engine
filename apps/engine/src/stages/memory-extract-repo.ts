@@ -22,4 +22,9 @@ export class MemoryExtractRepo extends MemoryJobLog implements ExtractRepo {
   async markFailed(id: number, error: string): Promise<void> {
     Object.assign(this.rows[id - 1]!, { status: 'failed', error });
   }
+  async resetFailed(): Promise<number[]> {
+    const rows = this.rows.filter((r) => r.status === 'failed' && !r.extraction && r.sha256 && r.blobPath);
+    for (const r of rows) r.status = 'fetched';
+    return rows.map((r) => r.id);
+  }
 }

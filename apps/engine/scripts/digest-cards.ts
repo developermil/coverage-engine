@@ -7,6 +7,7 @@ import { loadDigestData } from '../src/digest/prisma-repo.ts';
 import { PrismaTenantRepo } from '../src/tenants/prisma-repo.ts';
 import { rankForCards, signalTime } from '../src/signals/score.ts';
 import { buildTenantDigests, loadTenants, readWatchlistIsins } from '../src/tenants/tenants.ts';
+import { loadPromptRegistry, promptDocInfo } from '../src/llm/prompt.ts';
 
 const [dbName, tenant, ...dates] = process.argv.slice(2);
 if (!dbName || !tenant || !dates.length || !dates.every((d) => /^\d{4}-\d{2}-\d{2}$/.test(d))) throw new Error('usage: digest-cards.ts <db> <tenant> <YYYY-MM-DD>...');
@@ -20,7 +21,7 @@ try {
   for (const forDate of dates) {
     const now = new Date(`${forDate}T07:30:00+05:30`);
     const ds = loadDigestSettings();
-    const { signals, footer } = await loadDigestData(db, { forDate, now, capInr: 200, skippedPrompts: [], staleDays: ds.staleDays });
+    const { signals, footer } = await loadDigestData(db, { forDate, now, capInr: 200, skippedPrompts: [], staleDays: ds.staleDays, ...promptDocInfo(loadPromptRegistry().prompts) });
     const tenantRepo = new PrismaTenantRepo(db);
     const tenants = await tenantRepo.load();
     const specs = loadTenants();

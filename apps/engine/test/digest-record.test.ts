@@ -23,8 +23,8 @@ describe('D109 digest row: n_cards, checklist updates, overflow and footer count
       nCards: 10,
       footer: {
         tenants: {
-          'analyst-bfsi-01': { cards: 10, checklistUpdates: 17, overflow: 33, list: Array.from({ length: 10 }, (_, i) => ({ symbol: `C${i}`, score: 5, firstShown: null, types: [] })) }, // D119
-          milind: { cards: 0, checklistUpdates: 0, overflow: 0, list: [] },
+          'analyst-bfsi-01': { cards: 10, staleStocks: 1, discovered: 9, checklistUpdates: 17, overflow: 33, list: Array.from({ length: 10 }, (_, i) => ({ symbol: `C${i}`, score: 5, firstShown: null, types: [] })) }, // D119
+          milind: { cards: 0, staleStocks: 1, discovered: 9, checklistUpdates: 0, overflow: 0, list: [] }, // D122 (6): each tenant's own counts
         },
         discovered: 9, analysed: 4, failed: 1, needsOcr: 2, linkOnly: 1, sourcesUnreachable: 1, staleStocks: 1, backlog: 17, spendInr: 55.58, capInr: 200,
         bse: { api: 9, apiCap: 12, www: 2, wwwCap: 40, paused: true },

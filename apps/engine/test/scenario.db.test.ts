@@ -38,7 +38,7 @@ describe('scenario cache in Postgres (B-15)', () => {
     });
     const repo = new PrismaScenarioRepo(db);
     const run = async () => {
-      const { signals } = await loadDigestData(db, { forDate: '2026-10-26', now: NOW, capInr: 200, skippedPrompts: [], staleDays: 100 });
+      const { signals } = await loadDigestData(db, { forDate: '2026-10-26', now: NOW, capInr: 200, skippedPrompts: [], staleDays: 100, analysedDocTypes: ['RESULTS', 'TRANSCRIPT', 'INVESTOR_PPT'] });
       const targets = scenarioTargets(signals, NOW, { cardThreshold: 4 });
       return runScenarios({ targets, llm, prompt: loadPrompt('scenario_writer'), repo, settings: loadLlmSettings(), capInr: 30, log: () => {} });
     };

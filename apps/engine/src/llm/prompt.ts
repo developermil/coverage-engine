@@ -4,6 +4,7 @@ import { fileURLToPath } from 'node:url';
 import { parse } from 'yaml';
 import { z } from 'zod';
 import type { PromptSpec } from './types.ts';
+import type { DocType } from '../sources/types.ts';
 
 const PromptFile = z.strictObject({
   id: z.string().regex(/^[a-z0-9_]+$/),
@@ -146,4 +147,14 @@ export function render(template: string, inputs: Record<string, unknown>): strin
     if (v === undefined) throw new Error(`prompt input missing: ${path}`);
     return json || typeof v !== 'string' ? JSON.stringify(v) : v;
   });
+}
+
+/**
+ * D122 (1)(5): what the digest needs from the core prompts: the doc types they analyse (the backlog counts only these)
+ * and each type's max_input_pages (the smallest when two prompts read the same type).
+ */
+export function promptDocInfo(prompts: Pick<PromptSpec, 'appliesTo' | 'maxInputPages'>[]): { analysedDocTypes: DocType[]; maxInputPages: Partial<Record<DocType, number>> } {
+  const maxInputPages: Partial<Record<DocType, number>> = {};
+  for (const p of prompts) for (const t of p.appliesTo) maxInputPages[t] = Math.min(maxInputPages[t] ?? Infinity, p.maxInputPages);
+  return { analysedDocTypes: [...new Set(prompts.flatMap((p) => p.appliesTo))], maxInputPages };
 }

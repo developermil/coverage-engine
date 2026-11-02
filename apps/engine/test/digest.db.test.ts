@@ -49,7 +49,7 @@ describe('digest from Postgres (B-16 done_when, offline part)', () => {
     await db.llmSpendDaily.create({ data: { date: new Date('2026-10-24T00:00:00Z'), costInr: 46.52 } });
 
     const settings = loadDigestSettings();
-    const { signals, footer } = await loadDigestData(db, { forDate: '2026-10-24', now: NOW, capInr: 200, skippedPrompts: [], staleDays: settings.staleDays });
+    const { signals, footer } = await loadDigestData(db, { forDate: '2026-10-24', now: NOW, capInr: 200, skippedPrompts: [], staleDays: settings.staleDays, analysedDocTypes: ['RESULTS', 'TRANSCRIPT', 'INVESTOR_PPT'] });
     const digest = buildDigest({ forDate: '2026-10-24', now: NOW, signals, footer, ...settings });
     const html = await renderEmailHtml(digest);
 
@@ -73,14 +73,14 @@ describe('digest from Postgres (B-16 done_when, offline part)', () => {
     expect(width).toEqual([]);
     expect(html).not.toContain('MODEL WORDS'); // D38
     expect(footer.staleStocks.map((s) => s.symbol)).toEqual(['STK20', 'STK21', 'STK22', 'STK23']);
-    expect(html).toMatch(/₹46\.52 of ₹200\.00/);
+    expect(html).toMatch(/₹46\.52 \(scenario_writer ₹0\.00\) of ₹200\.00/); // D122 (4): the scenario_writer part is shown (none that day)
   });
 });
 
 describe('D109: the digest row keeps the counts', () => {
   it('n_cards and footer counts are written, the send claim keeps them, a rerun overwrites them', async () => {
     const settings = loadDigestSettings();
-    const { signals, footer } = await loadDigestData(db, { forDate: '2026-10-24', now: NOW, capInr: 200, skippedPrompts: [], staleDays: settings.staleDays });
+    const { signals, footer } = await loadDigestData(db, { forDate: '2026-10-24', now: NOW, capInr: 200, skippedPrompts: [], staleDays: settings.staleDays, analysedDocTypes: ['RESULTS', 'TRANSCRIPT', 'INVESTOR_PPT'] });
     const digest = buildDigest({ forDate: '2026-10-24', now: NOW, signals, footer, ...settings });
     await recordDigest(db, '2026-10-24', digestRow([{ tenantId: null, digest }], footer));
     expect(await new PrismaDigestSendRepo(db).claim('2026-10-24', new Date())).toBe(true);

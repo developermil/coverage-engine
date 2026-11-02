@@ -31,4 +31,11 @@ export class PrismaExtractRepo extends PrismaJobLog implements ExtractRepo {
   async markFailed(id: number, error: string): Promise<void> {
     await this.db.document.update({ where: { id }, data: { status: 'failed', error } });
   }
+
+  async resetFailed(): Promise<number[]> {
+    const where = { status: 'failed' as const, extraction: null, sha256: { not: null }, blobPath: { not: null } };
+    const ids = (await this.db.document.findMany({ where, select: { id: true }, orderBy: { id: 'asc' } })).map((d) => d.id);
+    if (ids.length) await this.db.document.updateMany({ where: { id: { in: ids } }, data: { status: 'fetched' } }); // error kept until the new outcome
+    return ids;
+  }
 }

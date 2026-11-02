@@ -8,6 +8,7 @@ import type { DocType } from '../sources/types.ts';
 import type { AnalysisRepo } from './analyse.ts';
 import { analyseClient, checkClientOutput, clientInputs, pickSourceDoc, quarterKey } from './client.ts';
 import { checklistFigures } from './client-report.ts';
+import { pagesAnalysed } from '../digest/labels.ts';
 
 // B-27 `ce prompt test`: a client prompt on past filings without activating it. It reads the core output from the core
 // cache (no core call), writes only analysis rows with the tenant's scope (layer client), never signals or digests.
@@ -37,7 +38,8 @@ export async function clientSection(client: ClientPromptSpec, doc: ClientDoc, ou
   const rows = await repo.metrics(doc.stockId);
   const figures = client.questions.flatMap((q) => checklistFigures(rows, q.figures ?? [], doc.filedAt).map((f) => ({ ...f, questionId: q.id })));
   const pagesSent = client.sections.includes('display_facts') && textByPage ? { pagesSent: Math.min(textByPage.length, client.prompt.maxInputPages) } : {};
-  return { promptId: client.id, version: client.version, docLabel: docLabel(doc), link: doc.url, ...check, figures, ...pagesSent };
+  const capped = pagesAnalysed(doc.pages ?? textByPage?.length, client.prompt.maxInputPages); // D122 (5)
+  return { promptId: client.id, version: client.version, docLabel: docLabel(doc), link: doc.url, ...check, figures, ...pagesSent, ...(capped && { pagesAnalysed: capped }) };
 }
 
 /**

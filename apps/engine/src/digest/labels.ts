@@ -53,3 +53,9 @@ export const KIND_TEXT = { quant: 'numbers', qual: 'text' } as const;
 
 /** "9.1 (bar 5)": one decimal for display; ranking keeps the exact value. */
 export const scoreText = (score: number, bar: number) => `${score.toFixed(1)} (bar ${bar})`;
+
+/** D122 (5): the pages a prompt read when the document is longer (real counts: document.pages, the prompt's max_input_pages). */
+export function pagesAnalysed(pages: number | null | undefined, maxInputPages: number | undefined): { sent: number; of: number } | undefined {
+  return pages && maxInputPages && pages > maxInputPages ? { sent: maxInputPages, of: pages } : undefined;
+}
+export const pagesAnalysedText = (p: { sent: number; of: number }) => `(pages 1-${p.sent} of ${p.of} analysed)`;

@@ -17,6 +17,7 @@ export interface SignalRow {
   filedAt?: Date | null; // D104: the document's exchange filing time; recency is weighed from it
   filings?: number; // D91: the filings this fact was merged from, when more than one
   soft?: 'Outlook' | 'Mgmt comment'; // D121: payload.soft_label
+  pagesAnalysed?: { sent: number; of: number }; // D122 (5): the prompt read only pages 1-sent of this document
 }
 
 /**
@@ -37,6 +38,7 @@ export function buildDigest(o: { forDate: string; now: Date; signals: SignalRow[
         ...(s.filedAt ? { filedAt: s.filedAt.toISOString() } : {}),
         ...(s.filings && s.filings > 1 ? { filings: s.filings } : {}),
         ...(s.soft ? { soft: s.soft } : {}),
+        ...(s.pagesAnalysed ? { pagesAnalysed: s.pagesAnalysed } : {}),
       })),
       why: null,
       scenarios: null,

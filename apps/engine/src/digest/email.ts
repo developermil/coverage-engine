@@ -4,7 +4,7 @@ import { createElement as h } from 'react';
 import { factText, STATUS_TEXT } from '../analyse/client-report.ts';
 import { type ClientCardSection, DISCLAIMER, type DigestCard, type DigestFooter, type DigestJSON } from './digest-json.ts';
 import { feedbackMailto } from '../feedback/feedback.ts';
-import { KIND_TEXT, scoreText, signalLabel } from './labels.ts';
+import { KIND_TEXT, pagesAnalysedText, scoreText, signalLabel } from './labels.ts';
 import { scoringSignals } from './repeats.ts';
 
 const WIDTH = 600; // px: the email body and every element in it
@@ -54,7 +54,7 @@ function signalItem(s: DigestCard['signals'][number], i: number, aud: Audience =
   return h('li', { key: i, style: { marginBottom: '6px' } },
     h('b', null, `[${s.severity}] ${labelOf(s, aud)}`), ` (${KIND_TEXT[s.kind]}): ${s.text}${s.filings ? ` (${s.filings} filings)` : ''}`,
     s.quote ? h('div', { style: { fontStyle: 'italic', color: '#333' } }, `“${s.quote}”`) : null,
-    h('div', null, h(Link, { href, style: { fontSize: '13px' } }, s.page ? `filing, page ${s.page}` : 'filing')),
+    h('div', null, h(Link, { href, style: { fontSize: '13px' } }, s.page ? `filing, page ${s.page}` : 'filing'), s.pagesAnalysed ? ` ${pagesAnalysedText(s.pagesAnalysed)}` : null), // D122 (5)
   );
 }
 
@@ -62,7 +62,7 @@ function signalItem(s: DigestCard['signals'][number], i: number, aud: Audience =
 function clientSection(s: ClientCardSection, i: number, aud: Audience = {}) {
   const analyst = aud.audience === 'analyst';
   return h('div', { key: `client-${i}`, 'data-client': s.promptId, style: { borderTop: '1px solid #eee', paddingTop: '6px', marginTop: '6px' } } as Record<string, unknown>,
-    h(Text, { style: { ...small, margin: '0 0 4px' } }, h('b', null, 'Checklist'), ` · ${s.docLabel} · `, h(Link, { href: s.link }, 'filing')),
+    h(Text, { style: { ...small, margin: '0 0 4px' } }, h('b', null, 'Checklist'), ` · ${s.docLabel}${s.pagesAnalysed ? ` ${pagesAnalysedText(s.pagesAnalysed)}` : ''} · `, h(Link, { href: s.link }, 'filing')),
     h('ol', { style: { paddingLeft: '20px', margin: '0', fontSize: '13px' } }, s.answers.map((a, j) => {
       const figs = s.figures.filter((f) => f.questionId === a.questionId);
       return h('li', { key: j, style: { marginBottom: '4px' } },
@@ -85,7 +85,7 @@ function checklistUpdate(u: NonNullable<DigestJSON['checklistUpdates']>[number],
       const answered = s.answers.filter((a) => a.status === 'answered');
       const missing = s.answers.filter((a) => a.status !== 'answered');
       return h('div', { key: j, style: { ...small, margin: '0 0 4px' } },
-        h('div', null, `${s.docLabel} · `, h(Link, { href: s.link }, 'filing')),
+        h('div', null, `${s.docLabel}${s.pagesAnalysed ? ` ${pagesAnalysedText(s.pagesAnalysed)}` : ''} · `, h(Link, { href: s.link }, 'filing')),
         h('ul', { style: { paddingLeft: '20px', margin: '0' } },
           answered.map((a, k) => h('li', { key: k }, h('b', null, a.question), `: ${a.answer} `, h(Link, { href: `${s.link}#page=${a.page}` }, `p. ${a.page}`))),
           missing.length ? h('li', { key: 'na', style: { color: '#777' } }, `Not addressed: ${missing.map((a) => `${a.question}${a.status === 'quote_failed' && !analyst ? ' (quote failed)' : ''}`).join(' · ')}`) : null),
@@ -153,6 +153,10 @@ function card(c: DigestCard, i: number, aud: Audience = {}) {
   );
 }
 
+/** D122 (4): the day's spend incl GST with its basis, and the scenario_writer part when known. */
+const spendText = (f: DigestFooter) =>
+  `${inr(f.spendInr)}${f.fx ? ` incl ${Math.round(f.fx.gst * 100)}% GST at ₹${f.fx.usdInr}/$` : ''}${f.scenarioInr === undefined ? '' : ` (scenario_writer ${inr(f.scenarioInr)})`}`;
+
 function footer(f: DigestFooter) {
   const list = (title: string, items: ReturnType<typeof h>[]) =>
     items.length ? [h(Text, { key: `${title}-t`, style: { ...small, margin: '8px 0 0' } }, title), h('ul', { key: `${title}-l`, style: { ...small, paddingLeft: '20px', margin: '0' } }, items)] : [];
@@ -163,7 +167,7 @@ function footer(f: DigestFooter) {
         `Sources unreachable: ${f.sourcesUnreachable.length} · Stale data > ${f.staleDays} days: ${f.staleStocks.length} · Prompt files skipped: ${f.skippedPrompts.length}` +
         (f.droppedSignals === undefined ? '' : ` · Qual signals dropped (quote not on page): ${f.droppedSignals}`) +
         (f.linkOnly === undefined ? '' : ` · Transcript link only: ${f.linkOnly.length}`)),
-    h(Text, { style: small }, `LLM spend today: ${inr(f.spendInr)} of ${inr(f.capInr)} · Deferred to next run (budget): ${f.backlog}`),
+    h(Text, { style: small }, `LLM spend today: ${spendText(f)} of ${inr(f.capInr)} · Deferred to next run (budget): ${f.backlog}`),
     f.bse
       ? h(Text, { style: small }, `BSE requests today (IST): api.bseindia.com ${f.bse.api} of ${f.bse.apiCap} · www.bseindia.com ${f.bse.www} of ${f.bse.wwwCap}${f.bse.pausedSince ? ` · BSE paused since ${f.bse.pausedSince}` : f.bse.paused ? ' · BSE paused today (blocked)' : ''}`)
       : null,

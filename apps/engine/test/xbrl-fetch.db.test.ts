@@ -53,7 +53,7 @@ describe('xbrl fetch stage on Postgres (B-07b done_when)', () => {
     const r1 = await run();
     const rows1 = await db.metric.count({ where: { sourceDocId: d1.id, method: { in: ['xbrl', 'computed'] } } });
     const xbrlRows = await db.metric.count({ where: { sourceDocId: d1.id, method: 'xbrl' } });
-    const { footer } = await loadDigestData(db, { forDate: '2025-01-19', now: new Date('2025-01-19T07:30:00+05:30'), capInr: 100, skippedPrompts: [], staleDays: 120 });
+    const { footer } = await loadDigestData(db, { forDate: '2025-01-19', now: new Date('2025-01-19T07:30:00+05:30'), capInr: 100, skippedPrompts: [], staleDays: 120, analysedDocTypes: ['RESULTS', 'TRANSCRIPT', 'INVESTOR_PPT'] });
     console.log(`B-07b db: run1 pending=${r1.nIn} ingested=${r1.nOut} failed=${r1.failed} rows=${r1.rows} (xbrl ${xbrlRows}) requests=${requests.length} footer_failed=${footer.failed.map((f) => f.label).join('|')}`);
     expect(r1).toMatchObject({ nIn: 2, nOut: 1, failed: 1 });
     expect(r1.rows).toBe(rows1);

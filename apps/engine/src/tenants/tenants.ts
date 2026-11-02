@@ -74,6 +74,16 @@ export function resolveTenants(tenants: Tenant[], stocks: StockKey[]): { tenants
   return { tenants: resolved, missing };
 }
 
+/**
+ * D122 (2)(6): a tenant's footer: the stale list and the discovered count of its own stocks only (the email, the log line
+ * and the digest row all read this). Without a per-stock map (older callers) the discovered count stays as given.
+ */
+export function tenantFooter(f: DigestFooter, mine: Set<string>): DigestFooter {
+  const { discoveredBySymbol, ...rest } = f;
+  const discovered = discoveredBySymbol ? Object.entries(discoveredBySymbol).reduce((n, [sym, k]) => n + (mine.has(sym) ? k : 0), 0) : f.discovered;
+  return { ...rest, discovered, staleStocks: f.staleStocks.filter((s) => mine.has(s.symbol)) };
+}
+
 /** The stocks discovery and core analysis cover: the union of the tenants' watchlists. */
 export const coreWatchlist = (tenants: Pick<ResolvedTenant, 'stockIds'>[]): Set<number> => new Set(tenants.flatMap((t) => t.stockIds));
 
@@ -100,7 +110,7 @@ export function buildTenantDigests(o: {
   const stockIdOf = (sym: string) => idBySymbol.get(sym) ?? Number.MAX_SAFE_INTEGER;
   return o.tenants.map((t) => {
     const mine = new Set(t.stockIds.map((id) => symbolOf(byId.get(id)!)));
-    const footer = { ...o.footer, staleStocks: o.footer.staleStocks.filter((s) => mine.has(s.symbol)) };
+    const footer = tenantFooter(o.footer, mine);
     const signals = o.signals.filter((s) => mine.has(s.stock.symbol));
     const digest = buildDigest({ forDate: o.forDate, now: o.now, signals, footer, maxCards: o.maxCards, cardThreshold: o.cardThreshold });
     const sections = o.client?.get(t.id);
