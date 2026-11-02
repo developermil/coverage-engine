@@ -48,6 +48,7 @@ export async function loadDigestData(
       quote: typeof ev.quote === 'string' ? ev.quote : null,
       detectedAt: s.detectedAt,
       filedAt: filedAt.get(docOf(s.evidence) as number) ?? null,
+      ...((payload.soft_label === 'Outlook' || payload.soft_label === 'Mgmt comment') && { soft: payload.soft_label }), // D121
       ...(s.dups.length && { filings: new Set([s.evidence, ...s.dups.map((d) => d.evidence)].map(docOf)).size }),
     };
   });

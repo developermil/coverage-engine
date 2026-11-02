@@ -40,7 +40,9 @@ function direction(ruleId: string, text: string): 'up' | 'down' | null {
   return m[1] === '-' ? 'down' : 'up';
 }
 
-export function signalLabel(s: { ruleId: string; text: string }): string {
+/** D121: a soft-labelled guidance_up / tone_shift shows "Outlook" / "Mgmt comment" instead of its type's label. */
+export function signalLabel(s: { ruleId: string; text: string; soft?: string }): string {
+  if (s.soft) return s.soft;
   const l = SIGNAL_LABEL[s.ruleId];
   if (!l) return s.ruleId;
   const dir = direction(s.ruleId, s.text);

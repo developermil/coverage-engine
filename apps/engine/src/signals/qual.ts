@@ -82,6 +82,30 @@ function labelReason(type: QualSignal['type'], quote: string, skip?: ReadonlySet
 }
 
 /**
+ * D121 (S47, Milind 2 Nov "rename and cap at severity 2"): a guidance_up quote with no raise wording, or a tone_shift quote
+ * with no change / comparison wording, stays (the type is unchanged, so eval labels are too) but shows a soft label and
+ * scores at most SOFT_SEVERITY_CAP, so it cannot lift a card over the bar alone. The R-G / R-T wording of D118, as a cap, not a retire.
+ */
+export const SOFT_SEVERITY_CAP = 2;
+const RAISE = /\brais(e|es|ed|ing)\b|\bupgrad|\brevis(e|es|ed|ing)\s+(it\s+|them\s+)?up(ward)?s?\b|\bupward(ly)?\s+revis|\brevis(e|es|ed|ing)\s+(\w+\s+){0,3}upward|\bhigher\s+than\s+(\w+\s+)?(earlier|guided|previous)|\bincreas(e|es|ed|ing)\s+(\w+\s+)?guidance|\bguidance\s+(is\s+|has\s+been\s+)?(raised|increased|upgraded)|\bfrom\b[^.;]{1,40}\bto\s+a\s+higher\b/i;
+const CHANGE = /\bthan\s+(the\s+)?(last|previous|earlier)\b|\bcompared\s+(to|with)\b|\bnow\s+(more|less)\b|\bturned\b|\bno\s+longer\b|\bfor\s+the\s+first\s+time\b|\bmore\s+(cautious|confident)\b|\bimproved\b|\bdeteriorated\b/i;
+export const SOFT_LABEL = { guidance_up: 'Outlook', tone_shift: 'Mgmt comment' } as const;
+export type SoftLabel = (typeof SOFT_LABEL)[keyof typeof SOFT_LABEL];
+
+export function softLabel(type: string, quote: string): { label: SoftLabel; reason: string } | null {
+  const text = quote.replace(BR, ' ').trim();
+  if (type === 'guidance_up' && !RAISE.test(text)) return { label: SOFT_LABEL.guidance_up, reason: 'S-G: guidance_up quote has no raise wording' };
+  if (type === 'tone_shift' && !CHANGE.test(text)) return { label: SOFT_LABEL.tone_shift, reason: 'S-T: tone_shift quote has no change / comparison wording' };
+  return null;
+}
+
+/** D121: the severity a signal is stored and scored at, and the soft label it shows (null = full label). */
+export function softCap(s: { type: string; severity: number; evidence_quote: string }): { severity: number; soft: { label: SoftLabel; reason: string; modelSeverity: number } | null } {
+  const soft = softLabel(s.type, s.evidence_quote);
+  return soft ? { severity: Math.min(s.severity, SOFT_SEVERITY_CAP), soft: { ...soft, modelSeverity: s.severity } } : { severity: s.severity, soft: null };
+}
+
+/**
  * D102 R3, after the model answers and before quote checks: routine disclosures are not signals. An appointment below
  * MD / CEO / CFO / whole-time director / chairman, an auditor having "reviewed" an item with no modified opinion or
  * emphasis of matter, an accounting-policy change or a re-categorisation application. (R2, re-typing forward-looking

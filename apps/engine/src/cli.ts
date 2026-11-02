@@ -1198,6 +1198,7 @@ async function evalCmd(db: Db, blobs: LocalBlobStore, v: { model?: string; 'dry-
   }
   if (v['skip-rules']) console.log(`label rules off (D118): ${v['skip-rules']}`);
   for (const [code, h] of Object.entries(r.ruleHits).sort(([a], [b]) => a.localeCompare(b))) console.log(`  rule ${code} removed ${h.true + h.false}: labelled true ${h.true}, false ${h.false}`);
+  for (const [type, n] of Object.entries(r.softCapped).sort(([a], [b]) => a.localeCompare(b))) console.log(`  D121 soft-capped ${type}: ${n} of ${r.perType[type]?.predicted ?? 0} predicted`);
   console.log(`metrics within 0.5 % of stored XBRL: ${r.metricsOk}/${r.metricsExpected}`);
   console.log(`new spend ${money(r.newInr)}; llm calls ${r.calls}; analyses cached ${r.cached}${dryRun ? `; to call ${r.toCall}, worst case ${money(r.worstCaseInr)} (dry run, nothing sent)` : ''}`);
   return r.failed.length || errors.length ? 1 : 0;

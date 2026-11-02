@@ -27,12 +27,12 @@ export interface Audience {
 }
 
 /** D116 (1d): the analyst sees a plain label; Milind's copy adds the rule id in brackets. */
-const labelOf = (s: { ruleId: string; text: string }, aud: Audience) => `${signalLabel(s)}${aud.audience === 'analyst' ? '' : ` (${s.ruleId})`}`;
+const labelOf = (s: { ruleId: string; text: string; soft?: string }, aud: Audience) => `${signalLabel(s)}${aud.audience === 'analyst' ? '' : ` (${s.ruleId})`}`;
 const scoreOf = (score: number, aud: Audience) => scoreText(score, aud.bar ?? 5);
 /** An overflow row's `top` is `<rule id>: <text>` (digest/build.ts). */
-const overflowTop = (top: string, aud: Audience) => {
+const overflowTop = (top: string, aud: Audience, soft?: string) => {
   const i = top.indexOf(': ');
-  return i < 0 ? top : `${labelOf({ ruleId: top.slice(0, i), text: top.slice(i + 2) }, aud)}: ${top.slice(i + 2)}`;
+  return i < 0 ? top : `${labelOf({ ruleId: top.slice(0, i), text: top.slice(i + 2), ...(soft && { soft }) }, aud)}: ${top.slice(i + 2)}`;
 };
 
 const DAYS = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
@@ -201,7 +201,7 @@ export function renderEmailHtml(d: DigestJSON, a: Audience = {}): Promise<string
           : null,
         d.overflow.length
           ? [h(Text, { key: 'o-t', style: { margin: '8px 0 0' } }, `More stocks with signals (${d.overflow.length}):`),
-              h('ul', { key: 'o-l', style: { ...small, ...breakable } }, d.overflow.map((o, i) => h('li', { key: i }, `${o.stock.symbol} (score ${o.score.toFixed(1)}): ${overflowTop(o.top, a)}`)))]
+              h('ul', { key: 'o-l', style: { ...small, ...breakable } }, d.overflow.map((o, i) => h('li', { key: i }, `${o.stock.symbol} (score ${o.score.toFixed(1)}): ${overflowTop(o.top, a, o.soft)}`)))]
           : null,
         a.audience === 'analyst' ? analystFooter(d.footer, a.stocks) : footer(d.footer),
       ),

@@ -6,7 +6,7 @@ import { analyseDocument, analysisSchema, docText, type AnalysisRepo } from '../
 import type { LlmSettings } from '../config/settings.ts';
 import { worstCaseInr } from '../llm/spend.ts';
 import { LlmBudgetError, type LLMClient, type PromptSpec } from '../llm/types.ts';
-import { numbersOnlyQuote, QUAL_TYPES, type QualSignal, routineReason, verifyQuotes } from '../signals/qual.ts';
+import { numbersOnlyQuote, QUAL_TYPES, type QualSignal, routineReason, softLabel, verifyQuotes } from '../signals/qual.ts';
 
 /** B-25: the doc types the eval set covers (results, concall transcripts, investor decks). */
 export const EVAL_DOC_TYPES = ['RESULTS', 'TRANSCRIPT', 'INVESTOR_PPT'] as const;
@@ -110,6 +110,8 @@ export interface EvalReport {
   perType: Record<string, TypeCounts>;
   /** D118: predictions each label rule removed, split by whether the D77 match (before the rules) paired them with a labelled signal. */
   ruleHits: Record<string, { true: number; false: number }>;
+  /** D121: predictions (after the rules) that the signals stage would soft-label and cap at 2, per type; they still count as predicted. */
+  softCapped: Record<string, number>;
 }
 
 interface TypeCounts { expected: number; predicted: number; matched: number; evidenceOk: number }
@@ -139,7 +141,7 @@ export async function runEval(o: {
   const { repo, llm, analyses, log = console.error } = o;
   const r: EvalReport = {
     labels: o.labels.length, unlabelled: 0, missing: [], scored: 0, expected: 0, predicted: 0, matched: 0, evidenceOk: 0, recall: 0, precision: 0, evidenceMatch: 0, tableRows: 0,
-    metricsExpected: 0, metricsOk: 0, calls: 0, cached: 0, toCall: 0, failed: [], deferred: [], newInr: 0, worstCaseInr: 0, perFiling: [], perType: {}, ruleHits: {},
+    metricsExpected: 0, metricsOk: 0, calls: 0, cached: 0, toCall: 0, failed: [], deferred: [], newInr: 0, worstCaseInr: 0, perFiling: [], perType: {}, ruleHits: {}, softCapped: {},
   };
   const bump = (type: string, k: keyof TypeCounts) => {
     const t = (r.perType[type] ??= { expected: 0, predicted: 0, matched: 0, evidenceOk: 0 });
@@ -218,6 +220,7 @@ export async function runEval(o: {
       if (hits[i]) bump(e.type, 'matched');
     });
     for (const p of predicted) bump(p.type, 'predicted');
+    for (const p of predicted) if (softLabel(p.type, p.evidence_quote)) r.softCapped[p.type] = (r.softCapped[p.type] ?? 0) + 1;
     for (const p of kept) bump(p.type, 'evidenceOk');
     r.scored++;
     r.expected += label.expected_signals.length;

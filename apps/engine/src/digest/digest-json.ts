@@ -18,6 +18,7 @@ const Signal = z.strictObject({
   detectedAt: z.string(), // ISO
   filedAt: z.string().optional(), // ISO, the document's exchange filing time (D104)
   filings: z.number().int().min(2).optional(), // D91: the same fact merged from this many filings
+  soft: z.enum(['Outlook', 'Mgmt comment']).optional(), // D121: shown instead of the type's label; severity already capped at 2
 });
 
 /**
@@ -95,7 +96,7 @@ export const DigestJSON = z.strictObject({
   version: z.literal(1),
   forDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
   cards: z.array(Card),
-  overflow: z.array(z.strictObject({ stock: Stock, score: z.number(), top: z.string() })),
+  overflow: z.array(z.strictObject({ stock: Stock, score: z.number(), top: z.string(), soft: z.enum(['Outlook', 'Mgmt comment']).optional() })), // D121: the top signal's soft label
   // D67 (3): the owning tenant's checklist on stocks without a card (a card shows its own), in watchlist order
   checklistUpdates: z.array(z.strictObject({ symbol: z.string(), sections: z.array(ClientCardSection).min(1) })).optional(),
   footer: DigestFooter,
