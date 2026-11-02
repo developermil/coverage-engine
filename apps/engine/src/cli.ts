@@ -25,6 +25,8 @@ import { loadDigestData } from './digest/prisma-repo.ts';
 import { digestRow, recordDigest } from './digest/record.ts';
 import type { DigestJSON } from './digest/digest-json.ts';
 import { PrismaScenarioRepo } from './digest/prisma-scenario-repo.ts';
+import { loadPreviousDigests, markRepeats } from './digest/repeats.ts';
+import { feedbackReportFrom, importFeedback, PrismaFeedbackRepo } from './feedback/store.ts';
 import { priceTargetHits, renderScenariosMarkdown, runScenarios, type ScenarioOutput, type ScenarioRunReport, scenarioTargets, withScenarios } from './digest/scenario.ts';
 import { draftLabel, type EvalLabel, labelSheet, mergeDraft,loadEvalLabels, pickFilings, runEval } from './eval/eval.ts';
 import { PrismaEvalRepo } from './eval/prisma-repo.ts';
@@ -198,6 +200,11 @@ const USAGE = `usage (any command takes --db <name>: the same server as DATABASE
                                                        --max-nse: ≤ n www.nseindia.com requests incl. warm-up, no retry)
   ce doctor                                           (B-18: invariants I1–I7 PASS/FAIL, keys set or not, today's spend; exit 1 on a FAIL;
                                                        no exchange or LLM request)
+  ce feedback import <file> [--tenant t] [--date YYYY-MM-DD]
+                                                      (D120: a pasted reply to "Rate today's cards": lines SYMBOL: Y/N; date from
+                                                       the subject unless --date; unknown symbols / unreadable answers listed, not
+                                                       guessed; the same reply imported twice adds nothing)
+  ce feedback report                                  (D120: Y / N counts per card, per tenant, per signal type; no weights)
   ce shadow-report [--days N]                         (D92: per IST day of the last N (default 2): BSE requests per host and slot vs the
                                                        daily caps, blocks, XBRL ingested, filings found only on BSE; 0 requests)
   ce serve                                            (B-17: node-cron (Asia/Kolkata) → pg-boss jobs: sweep 05:30 = discover → fetch
@@ -241,7 +248,7 @@ async function main(argv: string[]): Promise<number> {
   const { positionals, values } = parseArgs({ args: argv, allowPositionals: true, options: OPTIONS });
   const [group, cmd, arg] = positionals;
   if (group === 'nse' && cmd === 'probe') return nseProbe(values.date, values);
-  const groups = ['watchlist', 'run', 'xbrl', 'g0', 'discover', 'nse', 'dedupe', 'digest', 'backfill', 'backfill-history', 'doctor', 'tenants', 'serve', 'prompt', 'scenarios', 'eval', 'audit', 'shadow-report'];
+  const groups = ['watchlist', 'run', 'xbrl', 'g0', 'discover', 'nse', 'dedupe', 'digest', 'backfill', 'backfill-history', 'doctor', 'tenants', 'serve', 'prompt', 'scenarios', 'eval', 'audit', 'shadow-report', 'feedback'];
   const noCmd = ['g0', 'discover', 'dedupe', 'digest', 'backfill', 'backfill-history', 'doctor', 'serve', 'scenarios', 'eval', 'audit', 'shadow-report'];
   if (!groups.includes(group ?? '') || (!noCmd.includes(group!) && !cmd)) {
     console.error(USAGE);
@@ -406,6 +413,9 @@ async function main(argv: string[]): Promise<number> {
           const { bySymbol } = await scenarios(db, signals, now, { symbols: cardSymbols, cardThreshold: ds.cardThreshold, spend: new PrismaSpendRepo(db) });
           digests = digests.map((d) => ({ ...d, digest: withScenarios(d.digest, bySymbol) }));
         }
+        // D119: each card new or repeat against its tenant's previous sent digest (a repeat collapses to one line)
+        const prev = await loadPreviousDigests(db, forDate);
+        digests = digests.map((d) => ({ ...d, digest: markRepeats(d.digest, prev.get(d.tenantId ?? '-') ?? null) }));
         let ok = true;
         const emails: (TenantEmail & { digest: DigestJSON })[] = [];
         const stockCount = new Map(tenants.map((t) => [t.id, t.stockIds.length]));
@@ -417,14 +427,14 @@ async function main(argv: string[]): Promise<number> {
             writeFileSync(out, html);
           }
           if (steps.writeFiles && values.pdf) { // D111 preview: what serve would send (short email + PDF), never sent here
-            const e = await composeDigestEmail({ digest, tenantId, stockCount: tenantId ? (stockCount.get(tenantId) ?? 0) : 0, bar: ds.cardThreshold, renderPdf: systemPdf() });
+            const e = await composeDigestEmail({ digest, tenantId, stockCount: tenantId ? (stockCount.get(tenantId) ?? 0) : 0, bar: ds.cardThreshold, renderPdf: systemPdf(), feedbackTo: process.env.SMTP_USER || undefined });
             const base = out.replace(/\.html$/, '');
             writeFileSync(`${base}-email.html`, e.html);
             if (e.attachments[0]) writeFileSync(`${base}.pdf`, e.attachments[0].content);
             console.error(`digest ${forDate}: preview -> ${base}-email.html (${Buffer.byteLength(e.html)} bytes)${e.attachments[0] ? `, ${base}.pdf (${e.attachments[0].content.length} bytes)` : ` (no PDF: ${e.fallback})`}`);
           }
           const width = widthProblems(html);
-          console.error(`digest ${forDate}${tenantId ? ` tenant=${tenantId}` : ''}: cards=${digest.cards.length} checklist_updates=${digest.checklistUpdates?.length ?? 0} overflow=${digest.overflow.length} failed=${footer.failed.length} needs_ocr=${footer.needsOcr.length} backlog=${footer.backlog} width_problems=${width.length} -> ${steps.writeFiles ? out : '(not written, --routing)'}`);
+          console.error(`digest ${forDate}${tenantId ? ` tenant=${tenantId}` : ''}: cards=${digest.cards.length} new=${digest.cards.filter((c) => c.seen === 'new').length} repeat=${digest.cards.filter((c) => c.seen === 'repeat').length} checklist_updates=${digest.checklistUpdates?.length ?? 0} overflow=${digest.overflow.length} failed=${footer.failed.length} needs_ocr=${footer.needsOcr.length} backlog=${footer.backlog} width_problems=${width.length} -> ${steps.writeFiles ? out : '(not written, --routing)'}`);
           for (const w of width) console.error(`  WARNING width: ${w}`);
           ok &&= width.length === 0;
         }
@@ -502,7 +512,7 @@ async function main(argv: string[]): Promise<number> {
           // D111: short email + the full digest as a PDF; a failed or slow (> 60 s) render sends the full HTML email instead
           const emails = async () => {
             const composed = [];
-            for (const e of built.emails) composed.push({ ...e, ...(await composeDigestEmail({ digest: e.digest, tenantId: e.tenantId, stockCount: e.stockCount, bar: loadDigestSettings().cardThreshold, renderPdf: systemPdf() })) });
+            for (const e of built.emails) composed.push({ ...e, ...(await composeDigestEmail({ digest: e.digest, tenantId: e.tenantId, stockCount: e.stockCount, bar: loadDigestSettings().cardThreshold, renderPdf: systemPdf(), feedbackTo: smtp.user })) }); // D120: reply address at render time, never logged
             return routeEmails({ emails: composed, live: loadDeliverySettings().live, smtpUser: smtp.user });
           };
           await sendDigestOnce({ repo: new PrismaDigestSendRepo(db), forDate: date, emails, send: (subject, html, e) => sendEmail(smtp, subject, html, e) });
@@ -537,6 +547,19 @@ async function main(argv: string[]): Promise<number> {
     if (group === 'prompt' && cmd === 'test') return await promptTest(db, blobs, values);
     if (group === 'scenarios') return await scenariosCmd(db, values);
     if (group === 'audit') return await audit(db, await wl.list(), values, over);
+    if (group === 'feedback' && cmd === 'import') {
+      if (!arg) throw new WatchlistError('ce feedback import <file>: the pasted reply text');
+      if (values.date !== undefined && !/^\d{4}-\d{2}-\d{2}$/.test(values.date)) throw new WatchlistError('--date must be YYYY-MM-DD');
+      const r = await importFeedback({ repo: new PrismaFeedbackRepo(db), text: readFileSync(arg, 'utf8'), date: values.date, tenant: values.tenant });
+      console.log(`feedback ${r.date} tenant=${r.tenant}: votes read ${r.votes.length} (Y ${r.votes.filter((v) => v.vote === 'Y').length}, N ${r.votes.filter((v) => v.vote === 'N').length}); rows added ${r.inserted}${r.inserted < r.votes.length ? ` (${r.votes.length - r.inserted} already imported)` : ''}`);
+      for (const l of r.unknown) console.log(`  skipped, unknown symbol: ${l}`);
+      for (const l of r.unreadable) console.log(`  skipped, unreadable answer: ${l}`);
+      return 0;
+    }
+    if (group === 'feedback' && cmd === 'report') {
+      console.log(await feedbackReportFrom(new PrismaFeedbackRepo(db)));
+      return 0;
+    }
     if (group === 'eval' && cmd === 'draft') return await evalDraft(db, blobs, values);
     if (group === 'eval' && !cmd) return await evalCmd(db, blobs, values);
     if (group === 'digest') {

@@ -3,7 +3,9 @@ import { createTransport } from 'nodemailer';
 import { createElement as h } from 'react';
 import { factText, STATUS_TEXT } from '../analyse/client-report.ts';
 import { type ClientCardSection, DISCLAIMER, type DigestCard, type DigestFooter, type DigestJSON } from './digest-json.ts';
+import { feedbackMailto } from '../feedback/feedback.ts';
 import { KIND_TEXT, scoreText, signalLabel } from './labels.ts';
+import { scoringSignals } from './repeats.ts';
 
 const WIDTH = 600; // px: the email body and every element in it
 const small = { fontSize: '13px', color: '#555', lineHeight: '1.4' };
@@ -20,6 +22,8 @@ export interface Audience {
   stocks?: number;
   /** The card bar shown beside each score (settings card_threshold; D110: 5). */
   bar?: number;
+  /** D120: the reply address for "Rate today's cards" (SMTP_USER, read by the caller at render time; never logged). */
+  feedbackTo?: string;
 }
 
 /** D116 (1d): the analyst sees a plain label; Milind's copy adds the rule id in brackets. */
@@ -102,12 +106,35 @@ function citeText(c: DigestCard, ids: number[], aud: Audience = {}) {
   return ` (signal${refs.length > 1 ? 's' : ''} ${refs.join(', ')})`;
 }
 
+/** D120: one "Rate today's cards" mailto per digest, near the top; only when the caller passes the reply address. */
+function feedbackLink(d: DigestJSON, aud: Audience) {
+  if (!aud.feedbackTo || !d.cards.length) return null;
+  const href = feedbackMailto(aud.feedbackTo, d.forDate, d.cards.map((c) => c.stock.symbol));
+  return h(Text, { style: { ...small, margin: '0 0 8px' } }, h(Link, { href, style: { fontWeight: 'bold' } }, "Rate today's cards"), ': reply Y (useful) or N (noise) next to each card.');
+}
+
+const NEW_TAG = h('span', { style: { fontSize: '12px', color: '#fff', backgroundColor: '#1a7f37', borderRadius: '3px', padding: '1px 5px', marginLeft: '6px', verticalAlign: 'middle' } }, 'New today');
+
+/** D119: full cards (new or unclassified) and the repeats, each in score order. */
+const splitRepeats = (d: DigestJSON) => ({ full: d.cards.filter((c) => c.seen !== 'repeat'), repeats: d.cards.filter((c) => c.seen === 'repeat') });
+
+/** D119: a repeat card in one line: symbol, score, scoring signal types, first shown. */
+function repeatLines(repeats: DigestCard[], aud: Audience) {
+  if (!repeats.length) return null;
+  return [
+    h(Text, { key: 'r-t', style: { margin: '12px 0 0' } }, `Shown before, no new filing (${repeats.length}):`),
+    h('ul', { key: 'r-l', style: { ...small, ...breakable } }, repeats.map((c, i) =>
+      h('li', { key: i, 'data-repeat': c.stock.symbol } as Record<string, unknown>,
+        `${c.stock.symbol} · score ${scoreOf(c.score, aud)} · ${scoringSignals(c).map((s) => labelOf(s, aud)).join(', ')} · ${c.firstShown ? `first shown ${digestDay(c.firstShown)}` : 'first shown: not on record'}`))),
+  ];
+}
+
 function card(c: DigestCard, i: number, aud: Audience = {}) {
   const analyst = aud.audience === 'analyst';
   const sc = c.scenarios;
   const cell = { verticalAlign: 'top', borderTop: '1px solid #eee', ...breakable };
   return h(Section, { key: i, 'data-card': c.stock.symbol, style: { border: '1px solid #ddd', borderRadius: '6px', padding: '12px', margin: '12px 0', ...breakable } } as Record<string, unknown>,
-    h(Heading, { as: 'h3', style: { margin: '0 0 8px' } }, `${c.stock.symbol} · ${c.stock.name} · score ${scoreOf(c.score, aud)}`),
+    h(Heading, { as: 'h3', style: { margin: '0 0 8px' } }, `${c.stock.symbol} · ${c.stock.name} · score ${scoreOf(c.score, aud)}`, c.seen === 'new' ? NEW_TAG : null),
     h('ol', { style: { paddingLeft: '20px', margin: '0 0 8px' } }, c.signals.map((s, j) => signalItem(s, j, aud))),
     c.why ? h(Text, null, `Why it might be happening: ${c.why.join(' ')}`) : null,
     sc
@@ -165,7 +192,9 @@ export function renderEmailHtml(d: DigestJSON, a: Audience = {}): Promise<string
     h(Body, { style: { fontFamily: 'Arial, sans-serif', backgroundColor: '#ffffff', margin: '0', padding: '0' } },
       h(Container, { style: { maxWidth: `${WIDTH}px`, width: '100%', padding: '0 8px' } },
         h(Heading, { as: 'h2' }, heading(d)),
-        d.cards.length ? d.cards.map((c, i) => card(c, i, a)) : h(Text, null, 'No stock reached the card threshold today.'),
+        feedbackLink(d, a),
+        d.cards.length ? splitRepeats(d).full.map((c, i) => card(c, i, a)) : h(Text, null, 'No stock reached the card threshold today.'),
+        repeatLines(splitRepeats(d).repeats, a),
         d.checklistUpdates?.length
           ? [h(Heading, { key: 'cu-t', as: 'h3', style: { margin: '16px 0 4px' } }, `Checklist updates (${d.checklistUpdates.length})`),
               ...d.checklistUpdates.map((u, i) => checklistUpdate(u, i, a))]
@@ -193,16 +222,20 @@ export function renderShortEmailHtml(d: DigestJSON, a: Audience = {}): Promise<s
     const href = s.page ? `${s.link}#page=${s.page}` : s.link;
     return [` · [${s.severity}] ${labelOf(s, a)} · `, h(Link, { key: 'l', href }, s.page ? `p. ${s.page}` : 'filing')];
   };
+  const { full, repeats } = splitRepeats(d);
+  const marked = d.cards.some((c) => c.seen);
   const doc = h(Html, { lang: 'en' },
     h(Head, null),
     h(Body, { style: { fontFamily: 'Arial, sans-serif', backgroundColor: '#ffffff', margin: '0', padding: '0' } },
       h(Container, { style: { maxWidth: `${WIDTH}px`, width: '100%', padding: '0 8px' } },
         h(Heading, { as: 'h2' }, heading(d)),
-        h(Text, null, `${d.cards.length} card(s). The full digest (quotes, scenarios, checklist, overflow) is in the attached PDF.`),
-        d.cards.length
-          ? h('ol', { style: { paddingLeft: '20px', fontSize: '14px', ...breakable } }, d.cards.map((c, i) =>
-              h('li', { key: i, 'data-short-card': c.stock.symbol, style: { marginBottom: '4px' } } as Record<string, unknown>, h('b', null, c.stock.symbol), ` score ${scoreOf(c.score, a)}`, reason(c))))
-          : h(Text, null, 'No stock reached the card bar today.'),
+        feedbackLink(d, a),
+        h(Text, null, `${d.cards.length} card(s)${marked ? `, ${full.length} new` : ''}. The full digest (quotes, scenarios, checklist, overflow) is in the attached PDF.`),
+        full.length
+          ? h('ol', { style: { paddingLeft: '20px', fontSize: '14px', ...breakable } }, full.map((c, i) =>
+              h('li', { key: i, 'data-short-card': c.stock.symbol, style: { marginBottom: '4px' } } as Record<string, unknown>, h('b', null, c.stock.symbol), ` score ${scoreOf(c.score, a)}`, reason(c), c.seen === 'new' ? NEW_TAG : null)))
+          : d.cards.length ? null : h(Text, null, 'No stock reached the card bar today.'),
+        repeatLines(repeats, a),
         h(Text, { style: small }, `Checklist updates: ${d.checklistUpdates?.length ?? 0} · More stocks with signals: ${d.overflow.length}`),
         a.audience === 'analyst' ? analystFooter(d.footer, a.stocks) : footer(d.footer), // D116: Milind's copy keeps every ops row and list
       ),

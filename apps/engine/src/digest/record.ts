@@ -1,5 +1,6 @@
 import type { PrismaClient } from '@ce/db';
 import type { DigestFooter, DigestJSON } from './digest-json.ts';
+import { scoringSignals } from './repeats.ts';
 
 type Db = Pick<PrismaClient, 'digest'>;
 
@@ -8,7 +9,11 @@ export function digestRow(digests: { tenantId: string | null; digest: DigestJSON
   return {
     nCards: digests.reduce((n, d) => n + d.digest.cards.length, 0),
     footer: {
-      tenants: Object.fromEntries(digests.map((d) => [d.tenantId ?? '-', { cards: d.digest.cards.length, checklistUpdates: d.digest.checklistUpdates?.length ?? 0, overflow: d.digest.overflow.length }])),
+      // D119 / D120: `list` = each card's symbol, score, first-shown date and scoring signal types (the next day's repeat check, feedback import)
+      tenants: Object.fromEntries(digests.map((d) => [d.tenantId ?? '-', {
+        cards: d.digest.cards.length, checklistUpdates: d.digest.checklistUpdates?.length ?? 0, overflow: d.digest.overflow.length,
+        list: d.digest.cards.map((c) => ({ symbol: c.stock.symbol, score: c.score, firstShown: c.firstShown ?? null, types: scoringSignals(c).map((s) => s.ruleId) })),
+      }])),
       discovered: footer.discovered,
       analysed: footer.analysed,
       failed: footer.failed.length,

@@ -15,7 +15,7 @@ export interface DigestSendRepo {
 }
 
 /** D116: an SMTP error may echo the address it refused; a log line never shows it. */
-const scrub = (m: string) => m.replace(/<?[^\s<>"',;:]+@[^\s<>"',;:]+>?/g, '<address>');
+export const scrubAddresses = (m: string) => m.replace(/<?[^\s<>"',;:]+@[^\s<>"',;:]+>?/g, '<address>');
 
 export async function sendDigestOnce<E extends { subject: string; html: string; tenantId?: string | null; tag?: string }>(o: {
   repo: DigestSendRepo;
@@ -44,7 +44,7 @@ export async function sendDigestOnce<E extends { subject: string; html: string; 
       } catch (err) {
         failed++;
         first ??= err;
-        log(`${who} send failed: ${scrub(err instanceof Error ? err.message : String(err))}`);
+        log(`${who} send failed: ${scrubAddresses(err instanceof Error ? err.message : String(err))}`);
       }
     }
   } catch (err) {

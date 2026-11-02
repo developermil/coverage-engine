@@ -62,6 +62,10 @@ const Card = z.strictObject({
   scenarios: z.strictObject({ bull: Scenario, base: Scenario, bear: Scenario }).nullable(), // null: not generated (no LLM, budget, or invalid output)
   whatToCheck: z.array(z.string()).max(3),
   client: z.array(ClientCardSection).optional(), // B-27: the tenant's client layer; absent for tenants without one
+  // D119: new = a scoring signal filed since the tenant's previous sent digest, or the score rose; repeat = collapsed to one
+  // line. Absent = not classified (every card full, no tag). firstShown: the date this card's current run began (null: unknown).
+  seen: z.enum(['new', 'repeat']).optional(),
+  firstShown: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).nullable().optional(),
 });
 
 const Doc = z.strictObject({ label: z.string(), url: z.string() });
