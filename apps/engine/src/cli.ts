@@ -179,7 +179,7 @@ const USAGE = `usage (any command takes --db <name>: the same server as DATABASE
   ce backfill --quarters <N> --dry-run [--since <YYYY-MM-DD>] [--bytes-per-page 3000] [--max-doc-bytes 140000]
                                                       (the NSE-first chain (D35) with requests per stage and the LLM calls and
                                                        D39 worst case ₹ per prompt; 0 requests, 0 LLM calls)
-  ce eval [--model <id>] [--dry-run] [--dir eval/filings]
+  ce eval [--model <id>] [--dry-run] [--skip-rules R-Q,R-G] [--dir eval/filings]
                                                       (B-25: the core prompts on each labelled filing, from the analysis cache when
                                                        (sha, prompt@version, model) is stored, else under budget_inr_daily (D39);
                                                        signal recall / precision (D77 match), evidence-match %, metrics vs XBRL,
@@ -230,7 +230,7 @@ const OPTIONS = {
   until: { type: 'string' }, save: { type: 'string' }, from: { type: 'string' }, source: { type: 'string' }, 'include-linked': { type: 'boolean' }, 'include-other': { type: 'boolean' },
   backfill: { type: 'boolean' }, out: { type: 'string' }, quarters: { type: 'string' },
   tenant: { type: 'string' }, prompt: { type: 'string' }, 'last-quarter': { type: 'boolean' }, docs: { type: 'string' }, ids: { type: 'string' }, stocks: { type: 'string' }, quarter: { type: 'string' }, 'max-requests': { type: 'string' }, 'budget-inr': { type: 'string' },
-  'no-cooldown': { type: 'boolean' }, db: { type: 'string' }, 'dry-run': { type: 'boolean' }, 'no-scenarios': { type: 'boolean' }, routing: { type: 'boolean' }, pdf: { type: 'boolean' },
+  'no-cooldown': { type: 'boolean' }, db: { type: 'string' }, 'dry-run': { type: 'boolean' }, 'skip-rules': { type: 'string' }, 'no-scenarios': { type: 'boolean' }, routing: { type: 'boolean' }, pdf: { type: 'boolean' },
   'max-api': { type: 'string' }, 'max-www': { type: 'string' }, 'max-nse': { type: 'string' }, 'nse-results': { type: 'string' }, groups: { type: 'string' },
   days: { type: 'string' }, sample: { type: 'string' }, seed: { type: 'string' },
   model: { type: 'string' }, n: { type: 'string' }, dir: { type: 'string' }, 'bytes-per-page': { type: 'string' }, 'max-doc-bytes': { type: 'string' },
@@ -376,7 +376,7 @@ async function main(argv: string[]): Promise<number> {
       },
       signals: async () => {
         const r = await runSignals({ repo: new PrismaSignalsRepo(db, blobs, new Map(loadPromptRegistry().prompts.map((p) => [p.id, p.version]))), config: loadSignalsConfig() });
-        console.error(`signals: job_run ${r.jobRunId} ok=${r.ok} candidates=${r.nIn} inserted=${r.inserted} qual=${r.qual} quant=${r.quant} qual_dropped=${r.droppedQual} retired=${r.retired} unretired=${r.unretired} merged=${r.merged} stock_mismatch=${r.flaggedDocs} mismatch_cleared=${r.unflaggedDocs}${r.error ? ` error=${r.error}` : ''}`);
+        console.error(`signals: job_run ${r.jobRunId} ok=${r.ok} candidates=${r.nIn} inserted=${r.inserted} qual=${r.qual} quant=${r.quant} qual_dropped=${r.droppedQual} retired=${r.retired}${Object.keys(r.retiredRules).length ? ` (${Object.entries(r.retiredRules).map(([c, n]) => `${c} ${n}`).join(", ")})` : ""} unretired=${r.unretired} merged=${r.merged} stock_mismatch=${r.flaggedDocs} mismatch_cleared=${r.unflaggedDocs}${r.error ? ` error=${r.error}` : ''}`);
         return r.ok;
       },
       digest: async (date?: string, outFile?: string) => (await stage.digestFiles(date, outFile)).ok,
@@ -1147,7 +1147,7 @@ async function scenariosCmd(db: Db, v: { date?: string; stocks?: string; 'budget
 
 
 /** B-25 `ce eval --model X`: scores the labelled filings; prints recall, precision, evidence match, metrics and new ₹. */
-async function evalCmd(db: Db, blobs: LocalBlobStore, v: { model?: string; 'dry-run'?: boolean; dir?: string }): Promise<number> {
+async function evalCmd(db: Db, blobs: LocalBlobStore, v: { model?: string; 'dry-run'?: boolean; 'skip-rules'?: string; dir?: string }): Promise<number> {
   const dir = v.dir ?? EVAL_DIR;
   if (!existsSync(dir)) throw new WatchlistError(`${dir}: no eval labels (run ce eval draft first)`);
   const { labels, errors } = loadEvalLabels(dir);
@@ -1161,7 +1161,7 @@ async function evalCmd(db: Db, blobs: LocalBlobStore, v: { model?: string; 'dry-
     settings: evalSettings, spend: new PrismaSpendRepo(db),
     ...(dryRun && { create: () => Promise.reject(new Error('dry run: no call')) }),
   });
-  const r = await runEval({ labels: labels.map((l) => l.label), repo: new PrismaEvalRepo(db, blobs), llm, prompts: loadPromptRegistry().prompts, analyses: new PrismaAnalysisRepo(db), settings: evalSettings, dryRun });
+  const r = await runEval({ labels: labels.map((l) => l.label), repo: new PrismaEvalRepo(db, blobs), llm, prompts: loadPromptRegistry().prompts, analyses: new PrismaAnalysisRepo(db), settings: evalSettings, dryRun, skipRules: new Set((v['skip-rules'] ?? '').split(',').map((x) => x.trim()).filter(Boolean)) });
   const labelled = r.labels - r.unlabelled;
   console.log(`eval: model ${model}; ${labels.length} file(s) in ${dir}: ${labelled} labelled, ${r.unlabelled} not labelled yet, ${errors.length} invalid`);
   for (const m of r.missing) console.log(`  missing: ${m}`);
@@ -1173,6 +1173,8 @@ async function evalCmd(db: Db, blobs: LocalBlobStore, v: { model?: string; 'dry-
   for (const [type, t] of Object.entries(r.perType).sort(([a], [b]) => a.localeCompare(b))) {
     console.log(`  ${type.padEnd(22)} ${t.expected} / ${t.predicted} / ${t.matched} / ${t.evidenceOk}  recall ${t.expected ? pct(t.matched / t.expected) : '—'}, precision ${t.predicted ? pct(t.matched / t.predicted) : '—'}`);
   }
+  if (v['skip-rules']) console.log(`label rules off (D118): ${v['skip-rules']}`);
+  for (const [code, h] of Object.entries(r.ruleHits).sort(([a], [b]) => a.localeCompare(b))) console.log(`  rule ${code} removed ${h.true + h.false}: labelled true ${h.true}, false ${h.false}`);
   console.log(`metrics within 0.5 % of stored XBRL: ${r.metricsOk}/${r.metricsExpected}`);
   console.log(`new spend ${money(r.newInr)}; llm calls ${r.calls}; analyses cached ${r.cached}${dryRun ? `; to call ${r.toCall}, worst case ${money(r.worstCaseInr)} (dry run, nothing sent)` : ''}`);
   return r.failed.length || errors.length ? 1 : 0;

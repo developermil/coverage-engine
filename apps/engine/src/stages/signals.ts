@@ -77,6 +77,8 @@ export interface SignalsReport extends StageReport {
   /** D101: stored qual rows retired this run (the latest analysis of their document no longer yields them) and brought back. */
   retired: number;
   unretired: number;
+  /** D118: of the rows retired this run, how many each label rule (R-Q … R-N) stopped yielding. */
+  retiredRules: Record<string, number>;
   /** D91: qual rows newly marked dup_of another (same fact) this run, in total and per stock id. */
   merged: number;
   mergedStocks: Record<number, number>;
@@ -109,6 +111,8 @@ export async function runSignals(opts: { repo: SignalsRepo; config: SignalsConfi
   // D101: documents whose latest analyses were all read this run; their stored qual rows these analyses no longer yield are retired
   const read = new Set<string>();
   const unread = new Set<string>();
+  // D118: the stored key a routine-dropped signal would have, with its reason, for the retire log
+  const routineByKey = new Map<string, string>();
 
   for (const a of await repo.listAnalyses()) {
     const raw = (a.output as { qual_signals?: unknown } | null)?.qual_signals ?? [];
@@ -135,6 +139,7 @@ export async function runSignals(opts: { repo: SignalsRepo; config: SignalsConfi
       if (!checked.has(a.docId) && (await repo.clearMismatch(a.docId))) unflagged++;
       checked.add(a.docId);
       const routine = parsed.data.flatMap((signal) => { const reason = routineReason(signal, a.sector); return reason ? [{ signal, reason }] : []; }); // D102 R3
+      for (const s of verifyQuotes(routine.map((d) => ({ ...d.signal, why: d.reason })), pages, { prose: true }).kept) routineByKey.set(qualKey(a, s.type, s.evidence_quote), s.why);
       const v = verifyQuotes(parsed.data.filter((s) => !routineReason(s, a.sector)), pages, { prose: true });
       droppedQual += routine.length + v.dropped.length;
       for (const d of [...routine, ...v.dropped]) log(`signals: analysis ${a.analysisId}: qual ${d.signal.type} p.${d.signal.evidence_page} dropped: ${d.reason}`);
@@ -193,7 +198,13 @@ export async function runSignals(opts: { repo: SignalsRepo; config: SignalsConfi
   const toRestore = storedKeys.filter((k) => k.retired && yielded.has(k.dedupeKey)).map((k) => k.dedupeKey);
   await repo.setRetired(toRetire, new Date());
   await repo.setRetired(toRestore, null);
-  for (const k of toRetire) log(`signals: qual ${k} retired: the latest analysis of its document no longer yields it`);
+  const retiredRules: Record<string, number> = {};
+  for (const k of toRetire) {
+    const why = routineByKey.get(k);
+    const code = why?.match(/^(R-[A-Z])/)?.[1];
+    if (code) retiredRules[code] = (retiredRules[code] ?? 0) + 1;
+    log(`signals: qual ${k} retired: ${why ?? 'the latest analysis of its document no longer yields it'}`);
+  }
 
   // D91: before scoring, one row per fact: the others are marked dup_of it (kept in the table, not scored or shown)
   const stored = await repo.listQual();
@@ -215,5 +226,5 @@ export async function runSignals(opts: { repo: SignalsRepo; config: SignalsConfi
     error: failures.length ? `${failures.length} failed: ${failures.join('; ')}` : null,
   };
   await repo.finishJob(jobRunId, result);
-  return { jobRunId, ...result, inserted, qual: nAnalyses, quant: rows.length - nAnalyses, droppedQual, retired: toRetire.length, unretired: toRestore.length, flaggedDocs: flagged.size, unflaggedDocs: unflagged, merged, mergedStocks, rows };
+  return { jobRunId, ...result, inserted, qual: nAnalyses, quant: rows.length - nAnalyses, droppedQual, retired: toRetire.length, unretired: toRestore.length, retiredRules, flaggedDocs: flagged.size, unflaggedDocs: unflagged, merged, mergedStocks, rows };
 }
